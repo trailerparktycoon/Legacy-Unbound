@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.35.c .data 0x00123170 0x00123230
+#@ var ctl_label_pos 0x00123170 0xC0
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int ctl_label_pos[0x30] = {${u32@0x00123170:x}, ${u32@0x00123174:x}, ${u32@0x00123178:x}, ${u32@0x0012317C:x}, ${u32@0x00123180:x}, ${u32@0x00123184:x}, ${u32@0x00123188:x}, ${u32@0x0012318C:x}, ${u32@0x00123190:x}, ${u32@0x00123194:x}, ${u32@0x00123198:x}, ${u32@0x0012319C:x}, ${u32@0x001231A0:x}, ${u32@0x001231A4:x}, ${u32@0x001231A8:x}, ${u32@0x001231AC:x}, ${u32@0x001231B0:x}, ${u32@0x001231B4:x}, ${u32@0x001231B8:x}, ${u32@0x001231BC:x}, ${u32@0x001231C0:x}, ${u32@0x001231C4:x}, ${u32@0x001231C8:x}, ${u32@0x001231CC:x}, ${u32@0x001231D0:x}, ${u32@0x001231D4:x}, ${u32@0x001231D8:x}, ${u32@0x001231DC:x}, ${u32@0x001231E0:x}, ${u32@0x001231E4:x}, ${u32@0x001231E8:x}, ${u32@0x001231EC:x}, ${u32@0x001231F0:x}, ${u32@0x001231F4:x}, ${u32@0x001231F8:x}, ${u32@0x001231FC:x}, ${u32@0x00123200:x}, ${u32@0x00123204:x}, ${u32@0x00123208:x}, ${u32@0x0012320C:x}, ${u32@0x00123210:x}, ${u32@0x00123214:x}, ${u32@0x00123218:x}, ${u32@0x0012321C:x}, ${u32@0x00123220:x}, ${u32@0x00123224:x}, ${u32@0x00123228:x}, ${u32@0x0012322C:x}}; /* int[0x3][0x10] */

@@ -1,0 +1,13 @@
+#@ datagen 1
+#@ unit src/data/code/game/select.2.c .data 0x00125B98 0x00125BA8
+#@ var specialty_names 0x00125B98 0x10
+/* Initialised data of code/game/select.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00125B54[];
+extern char lbl_00125B68[];
+extern char lbl_00125B78[];
+extern char lbl_00125B88[];
+
+char *specialty_names[0x4] = {lbl_00125B54, lbl_00125B68, lbl_00125B78, lbl_00125B88}; /* not in the PDB; every word is an address or 0, so a pointer table */

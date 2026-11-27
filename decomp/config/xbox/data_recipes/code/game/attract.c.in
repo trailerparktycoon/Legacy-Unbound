@@ -1,0 +1,20 @@
+#@ datagen 1
+#@ unit src/data/code/game/attract.c .data 0x00117270 0x00117298
+#@ var attract_wave 0x00117270 0x4
+#@ var loading_model 0x00117274 0x4
+#@ var preload_model 0x00117278 0x4
+#@ var loading_wave 0x0011727C 0x4
+#@ var preload_wave 0x00117280 0x4
+#@ var attract_movie_idx 0x00117284 0x4
+#@ var musictab 0x00117288 0x10
+/* Initialised data of code/game/attract.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int attract_wave[0x1] = {${u32@0x00117270:x}}; /* type not in the PDB */
+int loading_model = ${i32@0x00117274:d};
+int preload_model = ${i32@0x00117278:d};
+int loading_wave = ${i32@0x0011727C:d};
+int preload_wave = ${i32@0x00117280:d};
+int attract_movie_idx = ${i32@0x00117284:d};
+int musictab[0x4] = {${u32@0x00117288:d}, ${u32@0x0011728C:d}, ${u32@0x00117290:d}, ${u32@0x00117294:d}};

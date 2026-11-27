@@ -1,0 +1,226 @@
+/* The port's platform layer: window, GL context, clock and audio device.
+ * The XDK replacement modules (docs/architecture.md) build on these. */
+#ifndef GDL_PLATFORM_H
+#define GDL_PLATFORM_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Settings read once at startup: the environment, then gdl.ini in the user
+ * folder (src/platform/sdl/config.c, docs/pc-settings.md). */
+typedef struct GdlConfig {
+    int headless;     /* GDL_HEADLESS=1: hidden window, dummy audio, no pads */
+    int fixed_clock;  /* GDL_FIXED_CLOCK, on by default when headless */
+    int max_frames;   /* GDL_FRAMES=N: quit after N frames (0 = run until closed) */
+    int width, height; /* window size; 0 picks one from the desktop */
+    int fullscreen;    /* GDL_FULLSCREEN=1: start in desktop fullscreen */
+    int scale;          /* GDL_SCALE: internal resolution, N x 640x480; 0 = fit the window */
+    int filter_nearest; /* GDL_FILTER=nearest: sharp pixels when presenting */
+    float aspect;       /* GDL_ASPECT=W:H wider than 4:3: Hor+ widescreen; 0 = the game's own */
+    int stretch;        /* GDL_ASPECT=stretch: fill the window, distorted */
+    int aspect_auto;    /* GDL_ASPECT=auto (windowed default): as wide as the window */
+    int volume;         /* GDL_VOLUME: master volume, 0-100 */
+    int vsync;          /* GDL_VSYNC=1: frames end at a vblank (gdl_platform_set_vsync) */
+    int anisotropy;     /* GDL_ANISOTROPY: anisotropic texture filtering, 1 = off */
+    int msaa;           /* GDL_MSAA: multisample anti-aliasing samples, 0 = off */
+    int interpolate;    /* GDL_INTERPOLATE=1: a frame drawn between each two of the game's */
+    int net;            /* GDL_NET: 0 off, 1 host, 2 join a LAN session (include/gdl_net.h) */
+} GdlConfig;
+
+extern GdlConfig gdl_config;
+
+void gdl_config_load(void);
+/* GDL_ASPECT's value (auto, stretch, W:H; NULL or "" for the default) into
+ * gdl_config's aspect, aspect_auto and stretch. The renderer takes a new
+ * one from the next frame (gdl_d3d_present). */
+void gdl_config_set_aspect(const char *value);
+/* 1 if the HD texture pack is off for this run (hd_textures = off when it
+ * started; src/platform/gl/gl_d3d.c, docs/hd-textures.md). */
+int gdl_hd_textures_off(void);
+/* A log line on the pack's textures: how many came from it, its memory on
+ * the GPU, and the time reading them took (nothing without a pack). */
+void gdl_hd_textures_report(void);
+/* A setting by its environment name: the environment, else gdl.ini, else
+ * NULL. Valid until the next gdl_config_load. */
+const char *gdl_setting(const char *env);
+/* The value a new gdl.ini gets for it, or NULL for an unknown name. */
+const char *gdl_setting_default(const char *env);
+/* gdl_setting, or the default when neither the environment nor the file
+ * sets it (a new or unwritable gdl.ini, a setting the file predates). */
+const char *gdl_setting_or_default(const char *env);
+/* The settings file in use, or "" when none (headless runs). */
+const char *gdl_config_path(void);
+/* 1 if the last gdl_config_load found no file and wrote a new one. */
+int gdl_config_is_new(void);
+
+/* The settings table, for the launcher (launcher/), which edits the same
+ * file and so can never offer a setting the game doesn't read. */
+typedef struct GdlSetting {
+    const char *env;     /* the environment variable, which wins */
+    const char *section; /* [section] and key in gdl.ini */
+    const char *key;
+    const char *def;     /* written to a new file */
+    const char *help;    /* the comment above it */
+} GdlSetting;
+int gdl_setting_count(void);
+const GdlSetting *gdl_setting_at(int i);
+/* The file's value, ignoring the environment, else the default; NULL for
+ * an unknown name. */
+const char *gdl_setting_saved(const char *env);
+/* Sets one setting and writes the whole file (through a temporary file, so
+ * a crash never leaves half of one). 0 on success. */
+int gdl_setting_save(const char *env, const char *value);
+/* The same for n settings at once, with one write. */
+int gdl_setting_save_many(const char *const *envs, const char *const *values, int n);
+
+/* SDL, window, GL 3.3 core context and the audio device. Returns 0 on
+ * success. Headless runs keep going without GL if the host has no display. */
+int gdl_platform_init(void);
+void gdl_platform_shutdown(void);
+
+/* Pumps events; returns 0 once the window is closed. Alt+Enter and F11
+ * toggle fullscreen here and never reach the pad layer. */
+int gdl_platform_poll(void);
+
+/* Desktop fullscreen on or off. The game image keeps its aspect either way,
+ * letterboxed in the window (gdl_d3d_present). Headless runs only resize
+ * the hidden window to the desktop, so nothing is ever shown. */
+void gdl_platform_set_fullscreen(int on);
+int gdl_platform_fullscreen(void);
+
+/* Ends a frame: presents and advances the clock by one frame, then calls
+ * gdl_frame_hook if one is set. The game builds (src/game/entry.c) set it
+ * for GDL_FRAMES and the progress lines, as the game's own loop runs the
+ * frames there. */
+void gdl_platform_end_frame(void);
+/* GDL_INTERPOLATE: shows the game's frame held back at the last frame end,
+ * if any; GetTickCount calls it half a frame on. */
+void gdl_platform_mid_frame(void);
+extern void (*gdl_frame_hook)(void);
+/* Set by the game builds (src/game/entry.c), whose own loop never calls
+ * gdl_platform_poll: the frame end pumps the events then, so pads, the
+ * keyboard, HOME and closing the window reach the port. */
+extern int gdl_platform_end_frame_polls;
+
+/* Vsync for a game that paces itself at 34 ms (29.4 fps). On, the swap
+ * interval is the number of vblanks closest to 34 ms (2 at 60 Hz, 5 at
+ * 144 Hz) when that is within 3% of it, and the live GetTickCount is
+ * shaped to it (gdl_vsync_game_us); else, or off, the interval is 0.
+ * Returns the frame period in microseconds, or 0 with vsync off. */
+uint64_t gdl_platform_set_vsync(int on);
+
+/* The host's screen and lifecycle, which gdl_platform_poll handles itself.
+ * On the Switch, HOME and sleep pause the audio device, rumble and the
+ * clock, and poll waits until the port has focus again; docking resizes
+ * the window (docs/switch.md). Other hosts say "desktop" and never
+ * suspend. */
+typedef struct GdlHostStatus {
+    const char *mode;  /* "handheld", "docked" or "desktop" */
+    int width, height; /* the window's drawable size; 0 without one */
+    unsigned suspends, resumes, wakes, mode_changes;
+} GdlHostStatus;
+void gdl_platform_status(GdlHostStatus *st);
+
+/* Rumble on a host with its own motor API (the Switch's HD rumble) for an
+ * SDL joystick instance id, motors 0-65535; 0 if it took it, -1 to use
+ * SDL_GameControllerRumble. */
+int gdl_host_rumble(int joystick, unsigned low, unsigned high);
+
+/* GL renderer (src/platform/gl). gdl_gl_ready is 0 when no context exists. */
+int gdl_gl_init(void);
+int gdl_gl_ready(void);
+void gdl_gl_begin_frame(int width, int height);
+/* The window's framebuffer as last drawn, to a binary PPM. 0 on success. */
+int gdl_gl_save_window(const char *path, int width, int height);
+/* The D3D back buffer's size in GL pixels: the game's 640x480 times the
+ * internal scale. Returns 0 when there is no device. */
+int gdl_gl_back_buffer_size(int *w, int *h);
+
+/* Game time. With the fixed clock every frame is exactly 1/60 s, so the
+ * same input always gives the same run. */
+#define GDL_FRAME_RATE 60
+uint64_t gdl_clock_us(void);
+uint64_t gdl_clock_frame(void);
+void gdl_clock_init(int fixed);
+void gdl_clock_advance_frame(void);
+/* The fixed clock's step: 0 (the default) is 1/60 s a frame; netplay sets
+ * the game's own 34 ms (src/platform/xdk/xapi/net.c), so game time, timers
+ * and the audio mixed each frame match real time at 29.4 fps. Set before
+ * the first frame. gdl_clock_frame_start_us is frame N's start in game
+ * time under the fixed clock. */
+void gdl_clock_set_frame_us(uint64_t us);
+uint64_t gdl_clock_frame_us(void);
+uint64_t gdl_clock_frame_start_us(uint64_t frame);
+/* While suspended the real clock stands still, so the game doesn't see
+ * one long frame after HOME or sleep. The fixed clock ignores both. */
+void gdl_clock_pause(void);
+void gdl_clock_resume(void);
+/* Takes time the process spent frozen, found afterwards, out of the real
+ * clock. */
+void gdl_clock_skip_us(uint64_t us);
+/* The display's frame period under vsync (gdl_platform_set_vsync), or 0. */
+void gdl_clock_set_vsync(uint64_t period_us);
+uint64_t gdl_clock_vsync_us(void);
+/* The display's vblanks, where the host can see them (the Switch,
+ * nx_vsync.c, from its own thread): gdl_clock_note_vblank at each one,
+ * gdl_clock_forget_vblank when they stop. gdl_clock_last_vblank_us gives
+ * the last one on gdl_clock_us's scale and returns 1, or returns 0 with
+ * none known. */
+void gdl_clock_note_vblank(void);
+void gdl_clock_forget_vblank(void);
+int gdl_clock_last_vblank_us(uint64_t *us);
+
+/* The x87 control word game code runs under (src/platform/sdl/fpu.c):
+ * 53-bit precision, round to nearest, every exception masked, as the Xbox
+ * C runtime sets it. gdl_platform_init sets it on the calling thread, and
+ * gdl_platform_end_frame puts it back if something changed it. Each
+ * returns -1 / does nothing on builds without game code on the x87. */
+#define GDL_X87_CW_XBOX 0x027F
+int gdl_fpu_init(void);           /* sets it (or GDL_X87_CW); returns the word read back */
+int gdl_fpu_control_word(void);   /* this thread's word */
+int gdl_fpu_check(int *was);      /* 1 if it had changed (old word in *was) and was restored */
+
+/* Hooks the XDK modules in src/platform/xdk give the platform layer, so the
+ * SDL code here stays the same as they grow. Each module owns its hooks. */
+
+/* audio: fills the SDL audio stream (S16 stereo, 48 kHz). Runs on SDL's
+ * audio thread; the headless dummy driver calls it too. */
+void gdl_audio_mix(void *stream, int len);
+/* audio: once per frame before the clock advances, for lock-step mixing
+ * under the fixed clock. */
+void gdl_audio_frame(void);
+/* audio: times the device ran dry since the start (a gap heard). */
+unsigned long gdl_audio_dry_count(void);
+/* pad: every SDL event gdl_platform_poll sees (an SDL_Event pointer). */
+void gdl_pad_event(const void *sdl_event);
+/* timer: once per frame before the clock advances (timeSetEvent). */
+void gdl_timer_frame(void);
+/* timer: the game time that has passed elapsed_us into a frame under
+ * vsync with this period. The game's 34 ms wait ends 3 ms before the
+ * vblank the frame is due at, then the count holds at 34 ms so the swap
+ * can wait for it; a frame that runs a whole period late sees real time
+ * again. A frame on time is exactly 34 ms of game time. */
+uint64_t gdl_vsync_game_us(uint64_t elapsed_us, uint64_t period_us);
+/* The same with the wait ending lead_us before the vblank. */
+uint64_t gdl_vsync_game_lead_us(uint64_t elapsed_us, uint64_t period_us, uint64_t lead_us);
+/* The first vblank after now_us on the grid of vblank_us plus whole
+ * intervals (interval 0: now_us). */
+uint64_t gdl_vsync_next_vblank(uint64_t now_us, uint64_t vblank_us, uint64_t interval_us);
+/* GDL_INTERPOLATE paced by the vblanks (the Switch): how long before the
+ * vblank the game's wait ends now, or 0 when not paced that way. */
+uint64_t gdl_vsync_lead_us(void);
+/* Paced that way: the vblank this frame's in-between picture shows at, on
+ * the clock (0 when not), and in *late how many held pictures so far went
+ * out a vblank late, a sign the in-between one before missed its vblank. */
+uint64_t gdl_vsync_shown_us(unsigned *late);
+/* Time spent waiting for the GPU at frame ends so paced, in all. */
+extern uint64_t gdl_gpu_wait_us;
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GDL_PLATFORM_H */

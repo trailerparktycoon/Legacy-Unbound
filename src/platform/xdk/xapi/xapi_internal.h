@@ -1,0 +1,115 @@
+/* Shared by the xapi sources and their tests; not part of the XDK API. */
+#ifndef GDL_XAPI_INTERNAL_H
+#define GDL_XAPI_INTERNAL_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#define GDL_PATH_MAX 1024
+
+/* Host file system (hostfs.c). Paths use '/' on every host. */
+int gdl_host_is_dir(const char *path);
+int gdl_host_is_file(const char *path);
+int gdl_host_mkdir(const char *path);       /* 0 if made or already there */
+int gdl_host_mkdirs(const char *path);      /* every missing parent too */
+int gdl_host_remove_tree(const char *path); /* 0 if gone */
+int64_t gdl_host_mtime(const char *path);   /* seconds since 1970, or 0 */
+/* Calls fn for every entry but . and ..; stops early if fn returns nonzero. */
+int gdl_host_list(const char *dir, int (*fn)(const char *name, int is_dir, void *ctx), void *ctx);
+/* Appends name to dir/, matching an existing entry case-insensitively, so
+ * Xbox paths work on case-sensitive hosts. Returns 1 if the entry exists. */
+int gdl_host_join_ci(char *out, size_t n, const char *dir, const char *name);
+int gdl_host_seek(FILE *f, int64_t pos);
+int64_t gdl_host_size(FILE *f);
+
+/* XDVDFS images (xiso.c). */
+typedef struct GdlXiso {
+    FILE *fp;
+    uint64_t base; /* byte offset of the XDVDFS partition in the file */
+    uint32_t root_sector, root_size;
+} GdlXiso;
+
+typedef struct GdlXisoEntry {
+    uint32_t sector, size;
+    uint8_t attributes; /* 0x10: directory */
+} GdlXisoEntry;
+
+#define GDL_XISO_SECTOR 2048
+#define GDL_XISO_ATTR_DIRECTORY 0x10
+
+int gdl_xiso_open(GdlXiso *iso, const char *path);
+void gdl_xiso_close(GdlXiso *iso);
+/* Looks a '\' or '/' separated path up from the root, case-insensitively.
+ * The empty path is the root. Returns 0 if found. */
+int gdl_xiso_lookup(GdlXiso *iso, const char *path, GdlXisoEntry *out);
+
+/* Path mapping (file.c). */
+typedef enum GdlPathKind {
+    GDL_PATH_HOST,  /* host_path is a file in the user folder or GDL_DISC_DIR */
+    GDL_PATH_IMAGE, /* image_path is inside GDL_DISC_IMAGE */
+} GdlPathKind;
+
+typedef struct GdlPath {
+    GdlPathKind kind;
+    int disc;      /* D:\, read-only */
+    char drive;    /* upper case */
+    char host_path[GDL_PATH_MAX];
+    char image_path[GDL_PATH_MAX];
+} GdlPath;
+
+/* 0 on success; -1 with SetLastError on a malformed path or no disc. */
+int gdl_xapi_resolve(const char *xbox_path, GdlPath *out);
+
+/* Crash-safe saves (hostfs.c). gdl_host_copy copies a file (0 on
+ * success). gdl_host_sync pushes a written file to the disk.
+ * gdl_host_commit puts tmp in place of path, keeping the old path as
+ * bak: no moment leaves neither a whole old copy nor a whole new one. */
+int gdl_host_copy(const char *from, const char *to);
+void gdl_host_sync(FILE *f);
+int gdl_host_commit(const char *tmp, const char *path, const char *bak);
+const char *gdl_xapi_user_dir(void);
+GdlXiso *gdl_xapi_disc_image(void);
+
+/* Pad bindings (pad.c): a comma-separated list of SDL key names to
+ * scancodes, or of SDL game controller names to buttons (axis 0) and axes
+ * (axis 1). Return how many, or -1 - i when entry i names nothing. */
+int gdl_pad_parse_keys(const char *list, int *codes, int max);
+int gdl_pad_parse_buttons(const char *list, int *axis, int *ids, int max);
+
+/* One pad's state, as XInputGetState gives it. */
+typedef struct GdlPadState {
+    uint16_t buttons;
+    uint8_t analog[8];
+    int16_t lx, ly, rx, ry;
+} GdlPadState;
+
+/* A pad's own buttons, by SDL game controller button and axis number
+ * (positions, Xbox names): 0 or 255, the triggers 0-255. */
+#define GDL_PHYS_BUTTONS 32
+#define GDL_PHYS_AXES 8
+typedef struct GdlPhys {
+    uint8_t button[GDL_PHYS_BUTTONS];
+    uint8_t axis[GDL_PHYS_AXES];
+} GdlPhys;
+
+/* bindings.c: the game's controls from a player's pad buttons, and from
+ * the keyboard's keys (SDL's key state array); the sticks are the
+ * caller's. gdl_bind_xbox_phys gives the pad presses that make an Xbox pad
+ * state with the default bindings (a pad script line as a real pad).
+ * gdl_bind_holding: the port waits for a rebinding press and reads as
+ * nothing pressed. */
+void gdl_bind_pad(int player, const GdlPhys *ph, GdlPadState *st);
+void gdl_bind_keys(const uint8_t *keys, int nkeys, int alt, GdlPadState *st);
+void gdl_bind_xbox_phys(const GdlPadState *st, GdlPhys *ph);
+int gdl_bind_holding(int port);
+/* Forgets what was read from the settings, so the next use reads them
+ * again (tests). */
+void gdl_bind_reload(void);
+
+/* pad.c, for rebinding: a port's pad buttons now (0 if it has none), and
+ * the keyboard's state (NULL if there is no live keyboard). */
+int gdl_pad_phys(int port, GdlPhys *ph);
+const uint8_t *gdl_pad_keys(int *nkeys);
+
+#endif

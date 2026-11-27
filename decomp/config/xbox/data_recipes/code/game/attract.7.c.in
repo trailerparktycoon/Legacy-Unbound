@@ -1,0 +1,51 @@
+#@ datagen 1
+#@ unit src/data/code/game/attract.7.c .data 0x00118488 0x0011852C
+#@ var credit_text2 0x00118488 0xA0
+#@ var lbl_00118528 0x00118528 0x4
+/* Initialised data of code/game/attract.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_001181B8[];
+extern char lbl_001181BC[];
+extern char lbl_001181D8[];
+extern char lbl_001181DC[];
+extern char lbl_001181E8[];
+extern char lbl_001181F8[];
+extern char lbl_0011820C[];
+extern char lbl_0011821C[];
+extern char lbl_00118230[];
+extern char lbl_00118240[];
+extern char lbl_00118250[];
+extern char lbl_00118260[];
+extern char lbl_00118270[];
+extern char lbl_00118280[];
+extern char lbl_00118290[];
+extern char lbl_001182B0[];
+extern char lbl_001182C0[];
+extern char lbl_001182D0[];
+extern char lbl_001182DC[];
+extern char lbl_001182EC[];
+extern char lbl_0011830C[];
+extern char lbl_0011831C[];
+extern char lbl_00118330[];
+extern char lbl_00118340[];
+extern char lbl_00118350[];
+extern char lbl_00118360[];
+extern char lbl_00118370[];
+extern char lbl_00118374[];
+extern char lbl_00118390[];
+extern char lbl_001183B4[];
+extern char lbl_001183C8[];
+extern char lbl_001183DC[];
+extern char lbl_00118400[];
+extern char lbl_00118414[];
+extern char lbl_00118424[];
+extern char lbl_00118434[];
+extern char lbl_00118444[];
+extern char lbl_00118458[];
+extern char lbl_00118468[];
+extern char lbl_00118474[];
+
+char *credit_text2[0x28] = {lbl_001181B8, lbl_001181BC, lbl_001181D8, lbl_001181DC, lbl_001181E8, lbl_001181F8, lbl_0011820C, lbl_0011821C, lbl_00118230, lbl_00118240, lbl_00118250, lbl_00118260, lbl_00118270, lbl_00118280, lbl_00118290, lbl_001182B0, lbl_001182C0, lbl_001182D0, lbl_001182DC, lbl_001182EC, lbl_0011830C, lbl_0011831C, lbl_00118330, lbl_00118340, lbl_00118350, lbl_00118360, lbl_00118370, lbl_00118374, lbl_00118390, lbl_001183B4, lbl_001183C8, lbl_001183DC, lbl_00118400, lbl_00118414, lbl_00118424, lbl_00118434, lbl_00118444, lbl_00118458, lbl_00118468, lbl_00118474}; /* every word is an address or 0, so a pointer table */
+unsigned int lbl_00118528[0x1] = {${u32@0x00118528:x}}; /* type not in the PDB */

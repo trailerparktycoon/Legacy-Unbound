@@ -1,0 +1,27 @@
+#@ datagen 1
+#@ unit src/data/code/game/attract.5.c .data 0x00117904 0x00117938
+#@ var acknowledge_choices_00117904 0x00117904 0x4
+#@ var create_continue_choices_00117908 0x00117908 0x8
+#@ var yes_no_choices_00117910 0x00117910 0xC
+#@ var format_retry_continue_choices_0011791C 0x0011791C 0xC
+#@ var continue_retry_manage_choices_00117928 0x00117928 0xC
+#@ var retry_vmu_check_00117934 0x00117934 0x4
+/* Initialised data of code/game/attract.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_001178A8[];
+extern char lbl_001178C0[];
+extern char lbl_001178C8[];
+extern char lbl_001178DC[];
+extern char lbl_001178E0[];
+extern char lbl_001178E4[];
+extern char lbl_001178EC[];
+extern char lbl_001178F0[];
+
+char *acknowledge_choices_00117904[0x1] = {lbl_001178EC}; /* every word is an address or 0, so a pointer table */
+char *create_continue_choices_00117908[0x2] = {lbl_001178F0, lbl_001178A8}; /* every word is an address or 0, so a pointer table */
+char *yes_no_choices_00117910[0x3] = {lbl_001178DC, lbl_001178E0, ${u32@0x00117918:d}}; /* every word is an address or 0, so a pointer table */
+char *format_retry_continue_choices_0011791C[0x3] = {lbl_001178E4, lbl_001178C0, lbl_001178A8}; /* every word is an address or 0, so a pointer table */
+char *continue_retry_manage_choices_00117928[0x3] = {lbl_001178A8, lbl_001178C0, lbl_001178C8}; /* every word is an address or 0, so a pointer table */
+int retry_vmu_check_00117934 = ${u32@0x00117934:d};

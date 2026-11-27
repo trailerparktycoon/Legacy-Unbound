@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/tutorial.c .data 0x00129E68 0x00129E80
+#@ var announcer_interval_tab 0x00129E68 0x18
+/* Initialised data of code/game/tutorial.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int announcer_interval_tab[0x6] = {${u32@0x00129E68:d}, ${u32@0x00129E6C:d}, ${u32@0x00129E70:d}, ${u32@0x00129E74:d}, ${u32@0x00129E78:d}, ${i32@0x00129E7C:d}};

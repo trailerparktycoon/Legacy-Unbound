@@ -1,0 +1,3747 @@
+# Translation units of default.xbe, by address (decomp-toolkit layout).
+# See docs/build.md. Bytes no unit owns become generated asm units, so this
+# file starts empty: every section is one asm unit.
+#
+# src/game/example.c:
+# 	.text       start:0x00011000 end:0x00011230
+
+src/code/game/action.c:
+	.text       start:0x00012340 end:0x00012410
+
+src/code/game/action.4.c:
+	.text       start:0x00012410 end:0x000124D0
+
+src/code/game/action.5.c:
+	.text       start:0x000124D0 end:0x00013F20
+
+src/code/game/action.3.c:
+	.text       start:0x00013F20 end:0x00014570
+
+src/code/game/anim.c:
+	.text       start:0x00014570 end:0x000148C0
+	.bss        start:0x0013309C end:0x001330A0
+
+src/code/game/anim.2.c:
+	.text       start:0x000148C0 end:0x00014A80
+
+src/code/game/anim_2.c:
+	.text       start:0x00014A80 end:0x00014DC0
+
+src/code/game/anim_play.c:
+	.text       start:0x00014DC0 end:0x000150A0
+	.bss        start:0x001330A0 end:0x001334A0
+
+src/code/game/anim_play_2.c:
+	.text       start:0x00015750 end:0x00015930
+
+src/code/game/atree.c:
+	.text       start:0x00015930 end:0x00016480
+	.bss        start:0x001334A0 end:0x0013352C
+
+src/code/game/atree.2.c:
+	.text       start:0x00016480 end:0x00016550
+
+src/code/game/atree_5.c:
+	.text       start:0x00016550 end:0x00016D40
+
+src/code/game/attract.c:
+	.text       start:0x00016D40 end:0x00017420
+
+src/code/game/attract.1b.c:
+	.text       start:0x00017420 end:0x000176B0
+
+src/code/game/attract_4.c:
+	.text       start:0x000176B0 end:0x00017870
+
+src/code/game/attract.3.c:
+	.text       start:0x00017870 end:0x00017B70
+
+src/code/game/attract_2.c:
+	.text       start:0x00017B70 end:0x00017C80
+
+src/code/game/attract_3.c:
+	.text       start:0x00017C80 end:0x00018430
+
+src/code/game/audio.c:
+	.text       start:0x00018430 end:0x00018440
+
+src/code/game/audio.2.c:
+	.text       start:0x00018440 end:0x000184F0
+
+src/code/game/audio_2.c:
+	.text       start:0x000184F0 end:0x00018550
+
+src/code/game/audio_1b.c:
+	.text       start:0x00018550 end:0x000185C0
+
+src/code/game/audio_3.c:
+	.text       start:0x000185C0 end:0x00018B00
+
+src/code/game/audio_4.c:
+	.text       start:0x00018C40 end:0x00018C60
+
+src/code/game/audio.5.c:
+	.text       start:0x00018C60 end:0x00018EC0
+
+src/code/game/audio_5.c:
+	.text       start:0x00018EC0 end:0x00018F40
+
+src/code/game/audio.6.c:
+	.text       start:0x00018F40 end:0x00019020
+
+src/code/game/audio.10.c:
+	.text       start:0x00019020 end:0x00019120
+
+src/code/game/audio_6.c:
+	.text       start:0x00019120 end:0x00019A60
+
+src/code/game/audio_6b.c:
+	.text       start:0x00019A60 end:0x00019AE0
+
+src/code/game/audio_7.c:
+	.text       start:0x00019AE0 end:0x00019E50
+
+src/code/game/audio_8.c:
+	.text       start:0x00019E50 end:0x0001A520
+
+src/code/game/audio_8b.c:
+	.text       start:0x0001A520 end:0x0001A640
+
+src/code/game/audio_9.c:
+	.text       start:0x0001A640 end:0x0001A700
+
+src/code/game/auxanim.c:
+	.text       start:0x0001A700 end:0x0001A830
+
+src/code/game/auxanim.2.c:
+	.text       start:0x0001A830 end:0x0001A9C0
+
+src/code/game/auxanim_2.c:
+	.text       start:0x0001A9C0 end:0x0001AC60
+
+src/code/game/auxanim.3.c:
+	.text       start:0x0001AC60 end:0x0001ACF0
+
+src/code/game/auxanim_3.c:
+	.text       start:0x0001ACF0 end:0x0001B020
+	.bss        start:0x00133A60 end:0x00133C20
+
+src/code/game/auxscreen_3.c:
+	.text       start:0x0001B020 end:0x0001B630
+
+src/code/game/auxscreen.2.c:
+	.text       start:0x0001B630 end:0x0001B8B0
+
+src/code/game/auxscreen.c:
+	.text       start:0x0001B8B0 end:0x0001B9A0
+
+src/code/game/auxscreen_2.c:
+	.text       start:0x0001B9A0 end:0x0001BB50
+
+src/code/game/auxscreen.3.c:
+	.text       start:0x0001BB50 end:0x0001BCC0
+
+src/code/game/auxscreen.3b.c:
+	.text       start:0x0001BCC0 end:0x0001BDD0
+
+src/code/game/auxscreen_4.c:
+	.text       start:0x0001BDD0 end:0x0001BEA0
+
+src/code/game/auxscreen_4b.c:
+	.text       start:0x0001BEA0 end:0x0001C6C0
+
+src/code/game/boss.c:
+	.text       start:0x0001C6C0 end:0x0001C750
+
+src/code/game/boss.1b.c:
+	.text       start:0x0001C750 end:0x0001C840
+
+src/code/game/boss_2.c:
+	.text       start:0x0001C840 end:0x0001CBA0
+
+src/code/game/boss_2b.c:
+	.text       start:0x0001CBA0 end:0x0001CE90
+
+src/code/game/boss_3.c:
+	.text       start:0x0001CE90 end:0x0001CF80
+
+src/code/game/boss_3b.c:
+	.text       start:0x0001CF80 end:0x0001D140
+
+src/code/game/boss_4.c:
+	.text       start:0x0001D140 end:0x0001D4E0
+
+src/code/game/bosscam.7.c:
+	.text       start:0x0001D4E0 end:0x0001D690
+
+src/code/game/bosscam.c:
+	.text       start:0x0001D690 end:0x0001D6D0
+
+src/code/game/bosscam.8.c:
+	.text       start:0x0001D6D0 end:0x0001DCC0
+
+src/code/game/bosscam.1b.c:
+	.text       start:0x0001DCC0 end:0x0001DE80
+
+src/code/game/bosscam.12.c:
+	.text       start:0x0001DE80 end:0x0001E420
+
+src/code/game/bosscam.6.c:
+	.text       start:0x0001E420 end:0x0001E550
+
+src/code/game/bosscam.1c.c:
+	.text       start:0x0001E550 end:0x0001E570
+
+src/code/game/bosscam.2.c:
+	.text       start:0x0001E570 end:0x0001E6D0
+
+src/code/game/bosscam.9.c:
+	.text       start:0x0001E6D0 end:0x0001E930
+
+src/code/game/bosscam.2b.c:
+	.text       start:0x0001E930 end:0x0001E9F0
+
+src/code/game/bosscam.3.c:
+	.text       start:0x0001E9F0 end:0x0001ECB0
+
+src/code/game/bosscam.10.c:
+	.text       start:0x0001ECB0 end:0x0001ED50
+
+src/code/game/bosscam.10b.c:
+	.text       start:0x0001ED50 end:0x0001F040
+
+src/code/game/bosscam.11.c:
+	.text       start:0x0001F040 end:0x0001FA60
+
+src/code/game/bosscam.5.c:
+	.text       start:0x0001FA60 end:0x0001FD90
+
+src/code/game/btext.c:
+	.text       start:0x0001FD90 end:0x000210B0
+	.bss        start:0x00134228 end:0x00134270
+
+src/code/game/btext.2.c:
+	.text       start:0x000210B0 end:0x000211D0
+
+src/code/game/btext_2.c:
+	.text       start:0x000211D0 end:0x000213E0
+
+src/code/game/btricol.3.c:
+	.text       start:0x000213E0 end:0x00021980
+
+src/code/game/btricol.3b.c:
+	.text       start:0x00021980 end:0x00021AD0
+
+src/code/game/btricol.c:
+	.text       start:0x00021AD0 end:0x00021C80
+
+src/code/game/btricol.4.c:
+	.text       start:0x00021C80 end:0x00022390
+
+src/code/game/btricol.2.c:
+	.text       start:0x00022390 end:0x00022670
+
+src/code/game/clock.c:
+	.text       start:0x0002C700 end:0x0002C940
+	.bss        start:0x00134394 end:0x001343B0
+
+src/code/game/combat.c:
+	.text       start:0x0002C940 end:0x0002C960
+
+src/code/game/combat.2.c:
+	.text       start:0x0002C960 end:0x0002CCB0
+
+src/code/game/combat_2.c:
+	.text       start:0x0002CCB0 end:0x0002CDD0
+
+src/code/game/combat_3.c:
+	.text       start:0x0002CDD0 end:0x0002D020
+
+src/code/game/combat_3b.c:
+	.text       start:0x0002D020 end:0x0002D420
+
+src/code/game/combat_4.c:
+	.text       start:0x0002D420 end:0x0002D990
+
+src/code/game/combat.4.c:
+	.text       start:0x0002D990 end:0x0002DAB0
+
+src/code/game/combat_5.c:
+	.text       start:0x0002DAB0 end:0x0002E280
+
+src/code/game/controls_5.c:
+	.text       start:0x0002E280 end:0x0002E430
+
+src/code/game/controls.2.c:
+	.text       start:0x0002E430 end:0x0002E5C0
+
+src/code/game/controls_6.c:
+	.text       start:0x0002E5C0 end:0x0002EEB0
+
+src/code/game/controls_3.c:
+	.text       start:0x0002EEB0 end:0x0002EF00
+
+src/code/game/controls.6.c:
+	.text       start:0x0002EF00 end:0x0002F0E0
+
+src/code/game/controls_4.c:
+	.text       start:0x0002F0E0 end:0x0002F110
+
+src/code/game/controls_9.c:
+	.text       start:0x0002F110 end:0x0002F590
+
+src/code/game/controls_7.c:
+	.text       start:0x0002F980 end:0x0002FB50
+
+src/code/game/controls.c:
+	.text       start:0x0002FB50 end:0x0002FE40
+
+src/code/game/controls.5.c:
+	.text       start:0x0002FE40 end:0x0002FF30
+
+src/code/game/controls_2.c:
+	.text       start:0x0002FF30 end:0x0002FFB0
+
+src/code/game/controls_8.c:
+	.text       start:0x0002FFB0 end:0x00030E00
+
+src/code/game/critter.0b.c:
+	.text       start:0x00030E00 end:0x00030EA0
+
+src/code/game/critter.c:
+	.text       start:0x00030EA0 end:0x00031280
+
+src/code/game/critter.18.c:
+	.text       start:0x00031280 end:0x000312C0
+
+src/code/game/critter.18b.c:
+	.text       start:0x000312C0 end:0x00031930
+
+src/code/game/critter.1c.c:
+	.text       start:0x00031930 end:0x00031950
+
+src/code/game/critter.19.c:
+	.text       start:0x00031950 end:0x00031AA0
+
+src/code/game/critter.2.c:
+	.text       start:0x00031AA0 end:0x00031AC0
+
+src/code/game/critter.2a.c:
+	.text       start:0x00031AC0 end:0x00031B90
+
+src/code/game/critter.2b.c:
+	.text       start:0x00031B90 end:0x00031BD0
+
+src/code/game/critter.2d.c:
+	.text       start:0x00031BD0 end:0x00031D00
+
+src/code/game/critter.2e.c:
+	.text       start:0x00031D00 end:0x00031F20
+
+src/code/game/critter.39.c:
+	.text       start:0x00031F20 end:0x00031F80
+
+src/code/game/critter.39b.c:
+	.text       start:0x00031F80 end:0x00032090
+
+src/code/game/critter.39c.c:
+	.text       start:0x00032090 end:0x00032290
+
+src/code/game/critter.3.c:
+	.text       start:0x00032290 end:0x000323B0
+
+src/code/game/critter.3b.c:
+	.text       start:0x000323B0 end:0x00032570
+
+src/code/game/critter.3c.c:
+	.text       start:0x00032570 end:0x00032950
+
+src/code/game/critter.3d.c:
+	.text       start:0x00032950 end:0x00032AE0
+
+src/code/game/critter.3e.c:
+	.text       start:0x00032AE0 end:0x00032C10
+
+src/code/game/critter.41.c:
+	.text       start:0x00032C10 end:0x00032D50
+
+src/code/game/critter.41b.c:
+	.text       start:0x00032D50 end:0x00032DC0
+
+src/code/game/critter.41c.c:
+	.text       start:0x00032DC0 end:0x00032F80
+
+src/code/game/critter.32.c:
+	.text       start:0x00032F80 end:0x00033310
+
+src/code/game/critter.4.c:
+	.text       start:0x00033310 end:0x00033400
+
+src/code/game/critter.33.c:
+	.text       start:0x00033400 end:0x000338D0
+
+src/code/game/critter.5.c:
+	.text       start:0x000338D0 end:0x00033E10
+
+src/code/game/critter.43.c:
+	.text       start:0x00033E10 end:0x00033FA0
+
+src/code/game/critter.43b.c:
+	.text       start:0x00033FA0 end:0x000341E0
+
+src/code/game/critter.43c.c:
+	.text       start:0x000341E0 end:0x00034480
+
+src/code/game/critter.6.c:
+	.text       start:0x00034480 end:0x00034540
+
+src/code/game/critter.23.c:
+	.text       start:0x00034540 end:0x00034620
+
+src/code/game/critter.23b.c:
+	.text       start:0x00034620 end:0x00034700
+
+src/code/game/critter.23c.c:
+	.text       start:0x00034700 end:0x00034850
+
+src/code/game/critter.23d.c:
+	.text       start:0x00034850 end:0x000348E0
+
+src/code/game/critter.6b.c:
+	.text       start:0x000348E0 end:0x00034BC0
+
+src/code/game/critter.7.c:
+	.text       start:0x00034BC0 end:0x000350A0
+
+src/code/game/critter.34.c:
+	.text       start:0x000350A0 end:0x00035240
+
+src/code/game/critter.34b.c:
+	.text       start:0x00035240 end:0x00035500
+
+src/code/game/critter.47.c:
+	.text       start:0x00035500 end:0x00035560
+
+src/code/game/critter.24.c:
+	.text       start:0x00035560 end:0x00035750
+
+src/code/game/critter.47b.c:
+	.text       start:0x00035800 end:0x00035970
+
+src/code/game/critter.47c.c:
+	.text       start:0x00035B40 end:0x00035DB0
+
+src/code/game/critter.25.c:
+	.text       start:0x00035DB0 end:0x00035FD0
+
+src/code/game/critter.9.c:
+	.text       start:0x00035FD0 end:0x00036040
+
+src/code/game/critter.48.c:
+	.text       start:0x00036040 end:0x00036120
+
+src/code/game/critter.48b.c:
+	.text       start:0x00036120 end:0x00036180
+
+src/code/game/critter.48c.c:
+	.text       start:0x00036180 end:0x00036780
+
+src/code/game/critter.48d.c:
+	.text       start:0x00036A10 end:0x00036B20
+
+src/code/game/critter.48e.c:
+	.text       start:0x00036B20 end:0x00036C30
+
+src/code/game/critter.27.c:
+	.text       start:0x00036C30 end:0x00036DF0
+
+src/code/game/critter.27b.c:
+	.text       start:0x00036DF0 end:0x00036FF0
+
+src/code/game/critter.10.c:
+	.text       start:0x00036FF0 end:0x00037200
+
+src/code/game/critter.27c.c:
+	.text       start:0x00037200 end:0x00037500
+
+src/code/game/critter.28.c:
+	.text       start:0x00037500 end:0x00037FA0
+
+src/code/game/critter.50.c:
+	.text       start:0x00037FA0 end:0x00038090
+
+src/code/game/critter.51.c:
+	.text       start:0x000383C0 end:0x000386A0
+
+src/code/game/critter.51b.c:
+	.text       start:0x000386A0 end:0x00038840
+
+src/code/game/critter.52.c:
+	.text       start:0x00038E90 end:0x00038F80
+
+src/code/game/critter.15.c:
+	.text       start:0x00039870 end:0x0003A1D0
+
+src/code/game/critter.37.c:
+	.text       start:0x0003A1D0 end:0x0003A7F0
+
+src/code/game/critter.16.c:
+	.text       start:0x0003A7F0 end:0x0003A840
+
+src/code/game/dcs_ps2.c:
+	.text       start:0x0003A840 end:0x0003B140
+	.bss        start:0x00134AB8 end:0x00134F5C
+
+src/code/game/dyngrid.c:
+	.text       start:0x0003B140 end:0x0003B6D0
+	.bss        start:0x00134FAC end:0x00134FE4
+
+src/code/game/dynobjgrid.c:
+	.text       start:0x0003B880 end:0x0003BF80
+	.bss        start:0x00134FE4 end:0x0013500C
+
+src/code/game/enemy.c:
+	.text       start:0x0003BF80 end:0x0003C050
+
+src/code/game/enemy.1c.c:
+	.text       start:0x0003C050 end:0x0003C170
+
+src/code/game/enemy.19.c:
+	.text       start:0x0003C170 end:0x0003C680
+
+src/code/game/enemy.1b.c:
+	.text       start:0x0003C680 end:0x0003C8D0
+
+src/code/game/enemy.2.c:
+	.text       start:0x0003C8D0 end:0x0003C9D0
+
+src/code/game/enemy.2b.c:
+	.text       start:0x0003CA30 end:0x0003CD00
+
+src/code/game/enemy.26.c:
+	.text       start:0x0003CD00 end:0x0003CEF0
+
+src/code/game/enemy.3.c:
+	.text       start:0x0003CEF0 end:0x0003CF50
+
+src/code/game/enemy.27.c:
+	.text       start:0x0003CF50 end:0x0003D190
+
+src/code/game/enemy.27b.c:
+	.text       start:0x0003D190 end:0x0003D4E0
+
+src/code/game/enemy.27c.c:
+	.text       start:0x0003D4E0 end:0x0003D820
+
+src/code/game/enemy.3e.c:
+	.text       start:0x0003D820 end:0x0003D930
+
+src/code/game/enemy.3b.c:
+	.text       start:0x0003D930 end:0x0003D990
+
+src/code/game/enemy.28.c:
+	.text       start:0x0003D990 end:0x0003DD70
+
+src/code/game/enemy.28b.c:
+	.text       start:0x0003DD70 end:0x0003E420
+
+src/code/game/enemy.4.c:
+	.text       start:0x0003E420 end:0x0003E470
+
+src/code/game/enemy.29.c:
+	.text       start:0x0003E470 end:0x0003E5B0
+
+src/code/game/enemy.4b.c:
+	.text       start:0x0003E5B0 end:0x0003EA40
+
+src/code/game/enemy.5.c:
+	.text       start:0x0003EA40 end:0x0003EEE0
+
+src/code/game/enemy.30.c:
+	.text       start:0x0003EEE0 end:0x0003EFF0
+
+src/code/game/enemy.5b.c:
+	.text       start:0x0003EFF0 end:0x0003F1C0
+
+src/code/game/enemy.6.c:
+	.text       start:0x0003F1C0 end:0x0003F3F0
+
+src/code/game/enemy.6d.c:
+	.text       start:0x0003F3F0 end:0x0003F4E0
+
+src/code/game/enemy.6b.c:
+	.text       start:0x0003F4E0 end:0x0003F550
+
+src/code/game/enemy.21.c:
+	.text       start:0x0003F550 end:0x0003F650
+
+src/code/game/enemy.6c.c:
+	.text       start:0x0003F650 end:0x0003F730
+
+src/code/game/enemy.22.c:
+	.text       start:0x0003F730 end:0x0003F7F0
+
+src/code/game/enemy.8b.c:
+	.text       start:0x0003F7F0 end:0x0003F8A0
+
+src/code/game/enemy.8d.c:
+	.text       start:0x0003F8A0 end:0x0003F9B0
+
+src/code/game/enemy.7.c:
+	.text       start:0x0003F9B0 end:0x0003FB70
+
+src/code/game/enemy.7b.c:
+	.text       start:0x0003FB70 end:0x0003FDD0
+
+src/code/game/enemy.23.c:
+	.text       start:0x0003FDD0 end:0x0003FFA0
+
+src/code/game/enemy.8c.c:
+	.text       start:0x0003FFA0 end:0x000402D0
+
+src/code/game/enemy.8.c:
+	.text       start:0x000402D0 end:0x000405F0
+
+src/code/game/enemy.31.c:
+	.text       start:0x000405F0 end:0x00040EC0
+
+src/code/game/enemy.9b.c:
+	.text       start:0x00040EC0 end:0x000411C0
+
+src/code/game/enemy.32.c:
+	.text       start:0x000411C0 end:0x00041340
+
+src/code/game/enemy.32n.c:
+	.text       start:0x00041340 end:0x000416E0
+
+src/code/game/enemy.32t.c:
+	.text       start:0x000416E0 end:0x00041770
+
+src/code/game/enemy.32c.c:
+	.text       start:0x00041770 end:0x00041830
+
+src/code/game/enemy.32b.c:
+	.text       start:0x00041830 end:0x000419C0
+
+src/code/game/enemy.32d.c:
+	.text       start:0x000419C0 end:0x00041CF0
+
+src/code/game/enemy.11.c:
+	.text       start:0x00041CF0 end:0x00042790
+
+src/code/game/enemy.12.c:
+	.text       start:0x00042790 end:0x00042A40
+
+src/code/game/enemy.12b.c:
+	.text       start:0x00042A40 end:0x00043210
+
+src/code/game/enemy.13.c:
+	.text       start:0x00043210 end:0x00043940
+
+src/code/game/enemy.14.c:
+	.text       start:0x00043940 end:0x000441D0
+
+src/code/game/enemy.34.c:
+	.text       start:0x000441D0 end:0x000447F0
+
+src/code/game/enemy.34c.c:
+	.text       start:0x000447F0 end:0x00044C30
+
+src/code/game/enemy.34b.c:
+	.text       start:0x00044C30 end:0x00044DA0
+
+src/code/game/enemy.35.c:
+	.text       start:0x00044DA0 end:0x00044F50
+
+src/code/game/enemy.35b.c:
+	.text       start:0x00044F50 end:0x000450C0
+
+src/code/game/enemy.16.c:
+	.text       start:0x000450C0 end:0x00045210
+
+src/code/game/enemy.45.c:
+	.text       start:0x00045210 end:0x00045480
+
+src/code/game/enemy.16b.c:
+	.text       start:0x00045480 end:0x00045630
+
+src/code/game/enemy.17.c:
+	.text       start:0x00045630 end:0x00045990
+
+src/code/game/enemy.37.c:
+	.text       start:0x00045990 end:0x00045B30
+
+src/code/game/enemy.18.c:
+	.text       start:0x00045B30 end:0x00046350
+
+src/code/game/gamedefs.c:
+	.text       start:0x00046350 end:0x00046410
+
+src/code/game/gamemain.5.c:
+	.text       start:0x00046410 end:0x000465B0
+
+src/code/game/gamemain.6.c:
+	.text       start:0x000465B0 end:0x00046920
+
+src/code/game/gamemain.13.c:
+	.text       start:0x00046920 end:0x00046B50
+
+src/code/game/gamemain.7.c:
+	.text       start:0x00046B50 end:0x00046F40
+
+src/code/game/gamemain.c:
+	.text       start:0x00046F40 end:0x000470D0
+
+src/code/game/gamemain.9b.c:
+	.text       start:0x000470D0 end:0x000471A0
+
+src/code/game/gamemain.8.c:
+	.text       start:0x000471A0 end:0x00047250
+
+src/code/game/gamemain.2.c:
+	.text       start:0x00047250 end:0x00047440
+
+src/code/game/gamemain.3.c:
+	.text       start:0x00047440 end:0x00047DB0
+
+src/code/game/gamemain.9.c:
+	.text       start:0x00047DB0 end:0x00047EF0
+
+src/code/game/gauntworld.3.c:
+	.text       start:0x00048E40 end:0x00049940
+
+src/code/game/gauntworld.1b.c:
+	.text       start:0x00049940 end:0x000499A0
+
+src/code/game/gauntworld.c:
+	.text       start:0x000499A0 end:0x00049A70
+
+src/code/game/gauntworld.4.c:
+	.text       start:0x00049A70 end:0x00049B10
+
+src/code/game/gauntworld.4c.c:
+	.text       start:0x00049B10 end:0x00049D30
+
+src/code/game/glue.c:
+	.text       start:0x0004B5D0 end:0x0004B790
+
+src/code/game/glue_1b.c:
+	.text       start:0x0004B790 end:0x0004B810
+
+src/code/game/glue_2.c:
+	.text       start:0x0004B810 end:0x0004B870
+
+src/code/game/hiscore.c:
+	.text       start:0x0004B870 end:0x0004B950
+
+src/code/game/hiscore.4.c:
+	.text       start:0x0004B950 end:0x0004BCA0
+
+src/code/game/hiscore_2.c:
+	.text       start:0x0004BCA0 end:0x0004BDD0
+
+src/code/game/items.c:
+	.text       start:0x0004BDD0 end:0x0004C060
+
+src/code/game/items.2.c:
+	.text       start:0x0004C250 end:0x0004C460
+
+src/code/game/items.18.c:
+	.text       start:0x0004C460 end:0x0004C5F0
+
+src/code/game/items.3.c:
+	.text       start:0x0004C5F0 end:0x0004CF90
+
+src/code/game/items.35.c:
+	.text       start:0x0004CF90 end:0x0004D120
+
+src/code/game/items.5.c:
+	.text       start:0x0004D120 end:0x0004D150
+
+src/code/game/items.15.c:
+	.text       start:0x0004D5E0 end:0x0004D6A0
+
+src/code/game/items.15b.c:
+	.text       start:0x0004D6A0 end:0x0004D880
+
+src/code/game/items.6.c:
+	.text       start:0x0004D880 end:0x0004DAC0
+
+src/code/game/items.7.c:
+	.text       start:0x0004DBE0 end:0x0004DDB0
+
+src/code/game/items.8.c:
+	.text       start:0x0004DE40 end:0x0004DFD0
+
+src/code/game/items.9.c:
+	.text       start:0x0004EB10 end:0x0004EB50
+
+src/code/game/items.49.c:
+	.text       start:0x0004EB50 end:0x0004EFA0
+
+src/code/game/items.10.c:
+	.text       start:0x0004EFA0 end:0x0004F480
+
+src/code/game/items.11.c:
+	.text       start:0x0004FDE0 end:0x000500C0
+
+src/code/game/items.40.c:
+	.text       start:0x000500C0 end:0x00050C10
+
+src/code/game/items.41.c:
+	.text       start:0x00050C10 end:0x00050EC0
+
+src/code/game/items.20.c:
+	.text       start:0x00050EC0 end:0x00051040
+
+src/code/game/lights.c:
+	.text       start:0x00056380 end:0x000563B0
+
+src/code/game/lights_1b.c:
+	.text       start:0x000563B0 end:0x00056500
+
+src/code/game/lights_2.c:
+	.text       start:0x00056500 end:0x000565B0
+
+src/code/game/main.c:
+	.text       start:0x000565B0 end:0x00056C20
+
+src/code/game/memcard.c:
+	.text       start:0x00057260 end:0x00057280
+
+src/code/game/memcard.7.c:
+	.text       start:0x00057280 end:0x000572F0
+
+src/code/game/memcard.7a.c:
+	.text       start:0x000572F0 end:0x00057410
+
+src/code/game/memcard.7b.c:
+	.text       start:0x00057410 end:0x000574D0
+
+src/code/game/memcard.2.c:
+	.text       start:0x000574D0 end:0x00057550
+
+src/code/game/memcard.8.c:
+	.text       start:0x00057550 end:0x000575E0
+
+src/code/game/memcard.3.c:
+	.text       start:0x000575E0 end:0x000575F0
+
+src/code/game/memcard.9.c:
+	.text       start:0x000575F0 end:0x00057B20
+
+src/code/game/memcard.12.c:
+	.text       start:0x00057B20 end:0x00057B60
+
+src/code/game/memcard.12b.c:
+	.text       start:0x00057B60 end:0x00057C70
+
+src/code/game/memcard.4.c:
+	.text       start:0x00057C70 end:0x00057CF0
+
+src/code/game/memcard.10.c:
+	.text       start:0x00057CF0 end:0x00057DB0
+
+src/code/game/menu.4.c:
+	.text       start:0x00057DB0 end:0x00057EB0
+
+src/code/game/menu.4b.c:
+	.text       start:0x00057EB0 end:0x00057F10
+
+src/code/game/menu.c:
+	.text       start:0x00057F10 end:0x00057F50
+
+src/code/game/menu.1b.c:
+	.text       start:0x00057F50 end:0x00057FB0
+
+src/code/game/menu.2.c:
+	.text       start:0x00057FB0 end:0x00058170
+
+src/code/game/menu.8.c:
+	.text       start:0x00058170 end:0x00058350
+
+src/code/game/menu.5.c:
+	.text       start:0x00058350 end:0x00058C10
+
+src/code/game/menu.3.c:
+	.text       start:0x00058C10 end:0x00058C40
+
+src/code/game/message.c:
+	.text       start:0x00058C40 end:0x00058C60
+
+src/code/game/camera.19.c:
+	.text       start:0x00022670 end:0x00022DD0
+
+src/code/game/camera.c:
+	.text       start:0x00022DD0 end:0x00022DF0
+
+src/code/game/camera.26.c:
+	.text       start:0x00022DF0 end:0x00022FC0
+
+src/code/game/camera.2.c:
+	.text       start:0x00022FC0 end:0x000232A0
+
+src/code/game/camera.2b.c:
+	.text       start:0x000232A0 end:0x00023400
+
+src/code/game/camera.20.c:
+	.text       start:0x00023400 end:0x00023CB0
+
+src/code/game/camera.3.c:
+	.text       start:0x00023CB0 end:0x00023DD0
+
+src/code/game/camera.27.c:
+	.text       start:0x00023DD0 end:0x00023E10
+
+src/code/game/camera.3b.c:
+	.text       start:0x00023E10 end:0x00023E40
+
+src/code/game/camera.3c.c:
+	.text       start:0x00023E40 end:0x00023F60
+
+src/code/game/camera.4.c:
+	.text       start:0x00023F60 end:0x00024000
+
+src/code/game/camera.28.c:
+	.text       start:0x00024000 end:0x00024080
+
+src/code/game/camera.28c.c:
+	.text       start:0x00024080 end:0x00024630
+
+src/code/game/camera.28b.c:
+	.text       start:0x00024630 end:0x000247E0
+
+src/code/game/camera.46.c:
+	.text       start:0x000247E0 end:0x00024CB0
+
+src/code/game/camera.29.c:
+	.text       start:0x00024CB0 end:0x00024EE0
+
+src/code/game/camera.5.c:
+	.text       start:0x00024EE0 end:0x00024F00
+
+src/code/game/camera.22d.c:
+	.text       start:0x00024F00 end:0x00024F80
+
+src/code/game/camera.22.c:
+	.text       start:0x00024F80 end:0x000250E0
+
+src/code/game/camera.22a.c:
+	.text       start:0x000250E0 end:0x000251B0
+
+src/code/game/camera.22b.c:
+	.text       start:0x000251B0 end:0x00025390
+
+src/code/game/camera.22c.c:
+	.text       start:0x00025390 end:0x000257E0
+
+src/code/game/camera.6.c:
+	.text       start:0x000257E0 end:0x00025A50
+
+src/code/game/camera.30.c:
+	.text       start:0x00025A50 end:0x00025F90
+
+src/code/game/camera.7.c:
+	.text       start:0x00025F90 end:0x00026220
+
+src/code/game/camera.7b.c:
+	.text       start:0x00026220 end:0x000269D0
+
+src/code/game/camera.31.c:
+	.text       start:0x000269D0 end:0x00026B40
+
+src/code/game/camera.8.c:
+	.text       start:0x00026B40 end:0x00026C40
+
+src/code/game/camera.23.c:
+	.text       start:0x00026C40 end:0x00026D70
+
+src/code/game/camera.23b.c:
+	.text       start:0x00026D70 end:0x00027680
+
+src/code/game/camera.9.c:
+	.text       start:0x00027680 end:0x000276D0
+
+src/code/game/camera.24.c:
+	.text       start:0x000276D0 end:0x00027810
+
+src/code/game/camera.9b.c:
+	.text       start:0x00027810 end:0x00027940
+
+src/code/game/camera.10.c:
+	.text       start:0x00027940 end:0x000279D0
+
+src/code/game/camera.32.c:
+	.text       start:0x000279D0 end:0x00027B30
+
+src/code/game/camera.10b.c:
+	.text       start:0x00027B30 end:0x00027BB0
+
+src/code/game/camera.33.c:
+	.text       start:0x00027BB0 end:0x00027E40
+
+src/code/game/camera.11.c:
+	.text       start:0x00027E40 end:0x000288B0
+
+src/code/game/message.6.c:
+	.text       start:0x00058C60 end:0x00058EC0
+src/code/game/camera.12.c:
+	.text       start:0x000288B0 end:0x00029420
+
+src/code/game/camera.13.c:
+	.text       start:0x00029420 end:0x000298A0
+
+src/code/game/camera.14.c:
+	.text       start:0x000298A0 end:0x0002A1E0
+
+src/code/game/camera.15.c:
+	.text       start:0x0002A1E0 end:0x0002AAF0
+
+src/code/game/camera.25.c:
+	.text       start:0x0002AAF0 end:0x0002AE70
+
+src/code/game/camera.17.c:
+	.text       start:0x0002AE70 end:0x0002BC00
+
+src/code/game/camera.18.c:
+	.text       start:0x0002BC00 end:0x0002C700
+
+src/code/game/message.2.c:
+	.text       start:0x00058EC0 end:0x00059030
+
+src/code/game/message.7d.c:
+	.text       start:0x00059030 end:0x00059140
+
+src/code/game/message.7.c:
+	.text       start:0x00059140 end:0x000591F0
+
+src/code/game/message.7b.c:
+	.text       start:0x000591F0 end:0x00059810
+
+src/code/game/message.7c.c:
+	.text       start:0x00059810 end:0x00059890
+
+src/code/game/message.3.c:
+	.text       start:0x00059890 end:0x000598E0
+
+src/code/game/message.14.c:
+	.text       start:0x000598E0 end:0x00059960
+
+src/code/game/message.8.c:
+	.text       start:0x00059960 end:0x00059A10
+
+src/code/game/message.9.c:
+	.text       start:0x0005A2B0 end:0x0005ACC0
+
+src/code/game/message.4.c:
+	.text       start:0x0005ACC0 end:0x0005AD90
+
+src/code/game/message.10.c:
+	.text       start:0x0005AD90 end:0x0005B1C0
+
+src/code/game/newcam.c:
+	.text       start:0x0005B1C0 end:0x0005B310
+	.data       start:0x00120E5C end:0x00120EA4
+	.bss        start:0x00136550 end:0x001368DC
+
+src/code/game/newcam.6.1b.c:
+	.text       start:0x0005B310 end:0x0005B860
+
+src/code/game/newcam.6.c:
+	.text       start:0x0005B860 end:0x0005B9F0
+
+src/code/game/newcam.6.1c.c:
+	.text       start:0x0005B9F0 end:0x0005BB20
+
+src/code/game/newcam.7.c:
+	.text       start:0x0005BB20 end:0x0005BCF0
+
+src/code/game/newcam.6.1d.c:
+	.text       start:0x0005BCF0 end:0x0005BDC0
+
+src/code/game/newcam.4.c:
+	.text       start:0x0005BDC0 end:0x0005C400
+
+src/code/game/newcam.7b.c:
+	.text       start:0x0005C400 end:0x0005CE10
+
+src/code/game/newcam.2.c:
+	.text       start:0x0005CE10 end:0x0005D040
+
+src/code/game/newcam.8.c:
+	.text       start:0x0005D040 end:0x0005D340
+
+src/code/game/newcam.3.c:
+	.text       start:0x0005D340 end:0x0005DDA0
+
+src/code/game/options.c:
+	.text       start:0x0005DDA0 end:0x0005DE30
+
+src/code/game/options.11.c:
+	.text       start:0x0005DE30 end:0x0005DEC0
+
+src/code/game/options.16.c:
+	.text       start:0x0005DEC0 end:0x0005E380
+
+src/code/game/options.3.c:
+	.text       start:0x0005E380 end:0x0005E6C0
+	.data       start:0x00120FB0 end:0x001210B8
+
+src/code/game/options.2.c:
+	.text       start:0x0005FEC0 end:0x0005FEE0
+
+src/code/game/player.c:
+	.text       start:0x00061390 end:0x00061530
+
+src/code/game/player.1n.c:
+	.text       start:0x00061530 end:0x000615B0
+
+src/code/game/player.1o.c:
+	.text       start:0x000615B0 end:0x00061800
+
+src/code/game/playerb.c:
+	.text       start:0x00061800 end:0x00061890
+
+src/code/game/player.2.c:
+	.text       start:0x00061890 end:0x00061980
+
+src/code/game/player.26.c:
+	.text       start:0x00061980 end:0x000619D0
+
+src/code/game/player.2b.c:
+	.text       start:0x000619D0 end:0x00062140
+
+src/code/game/player.3.c:
+	.text       start:0x00062140 end:0x000626D0
+
+src/code/game/player.3b.c:
+	.text       start:0x000626D0 end:0x00062890
+
+src/code/game/player.19.c:
+	.text       start:0x00062890 end:0x00062A30
+
+src/code/game/player.19b.c:
+	.text       start:0x00062A30 end:0x00062DA0
+
+src/code/game/player.3c.c:
+	.text       start:0x00062DA0 end:0x00062E10
+
+src/code/game/player.4.c:
+	.text       start:0x00062E10 end:0x00063200
+
+src/code/game/player.27.c:
+	.text       start:0x00063200 end:0x00063410
+
+src/code/game/player.4b.c:
+	.text       start:0x00063410 end:0x000634D0
+
+src/code/game/player.5.c:
+	.text       start:0x000634D0 end:0x000646F0
+
+src/code/game/player.6.c:
+	.text       start:0x000646F0 end:0x00064980
+
+src/code/game/player.6c.c:
+	.text       start:0x00064980 end:0x00064E00
+
+src/code/game/player.6b.c:
+	.text       start:0x00064E00 end:0x00065210
+
+src/code/game/player.7.c:
+	.text       start:0x00065210 end:0x00065A10
+
+src/code/game/player.8.c:
+	.text       start:0x00065A10 end:0x00066030
+
+src/code/game/player.8n.c:
+	.text       start:0x00066030 end:0x00066190
+
+src/code/game/player.8b.c:
+	.text       start:0x00066190 end:0x00066200
+
+src/code/game/player.8d.c:
+	.text       start:0x00066200 end:0x00066350
+
+src/code/game/player.8c.c:
+	.text       start:0x00066350 end:0x000663A0
+
+src/code/game/player.9.c:
+	.text       start:0x000663A0 end:0x000667E0
+
+src/code/game/player.9c.c:
+	.text       start:0x000667E0 end:0x00066EC0
+
+src/code/game/player.9b.c:
+	.text       start:0x00066EC0 end:0x00066F90
+
+src/code/game/player.28.c:
+	.text       start:0x00066F90 end:0x00067070
+
+src/code/game/player.10.c:
+	.text       start:0x00067070 end:0x00067130
+
+src/code/game/player.29.c:
+	.text       start:0x00067130 end:0x00067170
+
+src/code/game/player.29b.c:
+	.text       start:0x00067170 end:0x000671E0
+
+src/code/game/player.29c.c:
+	.text       start:0x000671E0 end:0x00067510
+
+src/code/game/player.10b.c:
+	.text       start:0x00067510 end:0x000675F0
+
+src/code/game/player.16b.c:
+	.text       start:0x000675F0 end:0x00067740
+src/code/game/player.11a.c:
+	.text       start:0x00067740 end:0x000679A0
+
+src/code/game/player.11.c:
+	.text       start:0x000679A0 end:0x000679E0
+src/code/game/player.31.c:
+	.text       start:0x000679E0 end:0x00067A30
+
+src/code/game/player.31b.c:
+	.text       start:0x00067A30 end:0x00067B60
+
+src/code/game/player.31c.c:
+	.text       start:0x00067B60 end:0x00067D80
+
+src/code/game/player.31d.c:
+	.text       start:0x00067D80 end:0x00067E00
+
+src/code/game/player.11b.c:
+	.text       start:0x00067E00 end:0x00067EC0
+
+src/code/game/player.32.c:
+	.text       start:0x00067EC0 end:0x000687E0
+
+src/code/game/player.32b.c:
+	.text       start:0x000687E0 end:0x0006895C
+
+src/code/game/player.12c.c:
+	.text       start:0x00068960 end:0x00068A60
+
+src/code/game/player.13.c:
+	.text       start:0x00068A60 end:0x00068B10
+
+src/code/game/player.13a.c:
+	.text       start:0x00068B10 end:0x00068B60
+
+src/code/game/player.13b.c:
+	.text       start:0x00068B60 end:0x00068D80
+
+src/code/game/player.13c.c:
+	.text       start:0x00068D80 end:0x000691B0
+
+src/code/game/player.14.c:
+	.text       start:0x000691B0 end:0x00069540
+
+src/code/game/player.14c.c:
+	.text       start:0x00069540 end:0x00069AA0
+
+src/code/game/player.14b.c:
+	.text       start:0x00069AA0 end:0x00069C00
+
+src/code/game/player.35.c:
+	.text       start:0x00069C00 end:0x0006A030
+
+src/code/game/player.15.c:
+	.text       start:0x0006A030 end:0x0006A190
+
+src/code/game/player.24.c:
+	.text       start:0x0006A190 end:0x0006A270
+
+src/code/game/player.24b.c:
+	.text       start:0x0006A270 end:0x0006A3F0
+
+src/code/game/player.16.c:
+	.text       start:0x0006A3F0 end:0x0006B330
+
+src/code/game/player.17.c:
+	.text       start:0x0006B330 end:0x0006B470
+
+src/code/game/psfx.c:
+	.text       start:0x00072D90 end:0x00073060
+
+src/code/game/psfx.2.c:
+	.text       start:0x00073060 end:0x00073210
+src/code/game/pmotion.17.c:
+	.text       start:0x0006B470 end:0x0006B530
+
+src/code/game/pmotion.17b.c:
+	.text       start:0x0006B530 end:0x0006BBA0
+
+src/code/game/pmotion.17c.c:
+	.text       start:0x0006BBA0 end:0x0006BD40
+
+src/code/game/pmotion.c:
+	.text       start:0x0006BD40 end:0x0006BDA0
+
+src/code/game/pmotion.8.c:
+	.text       start:0x0006BDA0 end:0x0006C330
+
+src/code/game/pmotion.15.c:
+	.text       start:0x0006C330 end:0x0006C3D0
+
+src/code/game/pmotion.15b.c:
+	.text       start:0x0006C3D0 end:0x0006C500
+
+src/code/game/pmotion.8b.c:
+	.text       start:0x0006C500 end:0x0006C880
+
+src/code/game/psfx_4.c:
+	.text       start:0x00073210 end:0x00073410
+
+src/code/game/psfx.9.c:
+	.text       start:0x00073410 end:0x000735E0
+
+src/code/game/psfx_5.c:
+	.text       start:0x000735E0 end:0x00073660
+
+src/code/game/psfx.4.c:
+	.text       start:0x00073660 end:0x00073B00
+
+src/code/game/psfx_3.c:
+	.text       start:0x00073B00 end:0x00074080
+src/code/game/pmotion.3.c:
+	.text       start:0x0006C880 end:0x0006CA50
+
+src/code/game/pmotion.18.c:
+	.text       start:0x0006CA50 end:0x0006CBF0
+
+src/code/game/pmotion.18b.c:
+	.text       start:0x0006CBF0 end:0x0006CC30
+
+src/code/game/pmotion.18c.c:
+	.text       start:0x0006CC30 end:0x0006CF40
+
+src/code/game/pmotion.18d.c:
+	.text       start:0x0006CF40 end:0x0006D450
+
+src/code/game/pmotion.19.c:
+	.text       start:0x0006D630 end:0x0006D7E0
+
+src/code/game/pmotion.19b.c:
+	.text       start:0x0006DAE0 end:0x0006DC20
+
+src/code/game/pmotion.20.c:
+	.text       start:0x0006DE00 end:0x0006E050
+
+src/code/game/pmotion.4.c:
+	.text       start:0x0006DD90 end:0x0006DE00
+
+src/code/game/pmotion.5.c:
+	.text       start:0x0006E050 end:0x0006E100
+
+src/code/game/psfx.8.c:
+	.text       start:0x00074080 end:0x00074270
+src/code/game/pmotion.16.c:
+	.text       start:0x0006E100 end:0x0006EB50
+
+src/code/game/pmotion.6.c:
+	.text       start:0x0006EB50 end:0x00072D90
+
+src/code/game/psfx_6.c:
+	.text       start:0x00074270 end:0x000742B0
+
+src/code/game/psfx_6b.c:
+	.text       start:0x000742B0 end:0x000744A0
+
+src/code/game/psfx_2.c:
+	.text       start:0x000744A0 end:0x00074510
+
+src/code/game/shop_3.c:
+	.text       start:0x0007EAE0 end:0x0007ED70
+
+src/code/game/shop.c:
+	.text       start:0x0007ED70 end:0x0007EDE0
+
+src/code/game/shop.2.c:
+	.text       start:0x0007EDE0 end:0x0007F450
+
+src/code/game/shop_4.c:
+	.text       start:0x0007F450 end:0x0007F530
+
+src/code/game/shop.3.c:
+	.text       start:0x0007F530 end:0x0007FF50
+
+src/code/game/shop_2.c:
+	.text       start:0x0007FF50 end:0x00080570
+
+src/code/game/shop_10.c:
+	.text       start:0x00080570 end:0x000807B0
+
+src/code/game/shop.4.c:
+	.text       start:0x000807B0 end:0x000809B0
+
+src/code/game/shop_5.c:
+	.text       start:0x000809B0 end:0x00080A00
+
+src/code/game/shop.5.c:
+	.text       start:0x00080A00 end:0x00080B50
+
+src/code/game/shop_6.c:
+	.text       start:0x00080B50 end:0x00080BA0
+
+src/code/game/shop_8.c:
+	.text       start:0x00080BA0 end:0x00081390
+
+src/code/game/shop_7.c:
+	.text       start:0x00081390 end:0x00081740
+
+src/code/game/sounds.2.c:
+	.text       start:0x00081B20 end:0x00081B90
+
+src/code/game/psx2.c:
+	.text       start:0x00074510 end:0x000747D0
+	.bss        start:0x00136B10 end:0x00136B14
+
+src/code/game/recorder.c:
+	.text       start:0x000747D0 end:0x00074C20
+
+src/code/game/recorder.1b.c:
+	.text       start:0x00074C20 end:0x00074D70
+
+src/code/game/recorder_2.c:
+	.text       start:0x00074D70 end:0x00074E70
+
+src/code/game/sfx.c:
+	.text       start:0x00078FA0 end:0x00079180
+
+src/code/game/sfx.1b.c:
+	.text       start:0x00079180 end:0x00079B10
+
+src/code/game/sfx.12.c:
+	.text       start:0x00079B10 end:0x00079BD0
+
+src/code/game/sfx.2.c:
+	.text       start:0x00079BD0 end:0x00079D60
+
+src/code/game/sfx.35.c:
+	.text       start:0x00079D60 end:0x00079FE0
+
+src/code/game/sfx.13.c:
+	.text       start:0x00079FE0 end:0x0007A0F0
+
+src/code/game/sfx.2b.c:
+	.text       start:0x0007A0F0 end:0x0007A1D0
+
+src/code/game/sfx.3.c:
+	.text       start:0x0007A1D0 end:0x0007A210
+
+src/code/game/sfx.14.c:
+	.text       start:0x0007A210 end:0x0007A270
+
+src/code/game/sfx.3b.c:
+	.text       start:0x0007A270 end:0x0007A3C0
+
+src/code/game/sfx.3c.c:
+	.text       start:0x0007A3C0 end:0x0007A4C0
+
+src/code/game/sfx.15.c:
+	.text       start:0x0007A4C0 end:0x0007A670
+
+src/code/game/sfx.3d.c:
+	.text       start:0x0007A670 end:0x0007A6D0
+
+src/code/game/sfx.16.c:
+	.text       start:0x0007A6D0 end:0x0007A7F0
+
+src/code/game/sfx.4.c:
+	.text       start:0x0007A7F0 end:0x0007AA90
+
+src/code/game/sfx.5c.c:
+	.text       start:0x0007AA90 end:0x0007AC60
+
+src/code/game/sfx.5d.c:
+	.text       start:0x0007AC60 end:0x0007AD50
+
+src/code/game/sfx.17.c:
+	.text       start:0x0007AD50 end:0x0007AF60
+
+src/code/game/sfx.5t.c:
+	.text       start:0x0007AF60 end:0x0007B0B0
+
+src/code/game/sfx.5b.c:
+	.text       start:0x0007B0B0 end:0x0007B150
+
+src/code/game/sfx.28.c:
+	.text       start:0x0007B150 end:0x0007B2D0
+
+src/code/game/sfx.5.c:
+	.text       start:0x0007B2D0 end:0x0007B460
+
+src/code/game/sfx.19.c:
+	.text       start:0x0007B460 end:0x0007B560
+
+src/code/game/sfx.6.c:
+	.text       start:0x0007B560 end:0x0007B5D0
+
+src/code/game/sfx.20.c:
+	.text       start:0x0007BB00 end:0x0007BC10
+
+src/code/game/sfx.30.c:
+	.text       start:0x0007B5D0 end:0x0007B8C0
+
+src/code/game/sfx.6e.c:
+	.text       start:0x0007B8C0 end:0x0007BB00
+
+src/code/game/sfx.31.c:
+	.text       start:0x0007BC10 end:0x0007BD40
+
+src/code/game/sfx.6b.c:
+	.text       start:0x0007BD40 end:0x0007BE90
+
+src/code/game/sfx.21.c:
+	.text       start:0x0007BE90 end:0x0007C020
+
+src/code/game/sfx.6c.c:
+	.text       start:0x0007C020 end:0x0007C050
+
+src/code/game/sfx.22.c:
+	.text       start:0x0007C050 end:0x0007C130
+
+src/code/game/sfx.22b.c:
+	.text       start:0x0007C130 end:0x0007C210
+
+src/code/game/sfx.7.c:
+	.text       start:0x0007C210 end:0x0007C280
+
+src/code/game/sfx.23.c:
+	.text       start:0x0007C280 end:0x0007C3B0
+
+src/code/game/sfx.7b.c:
+	.text       start:0x0007C3B0 end:0x0007C4E0
+
+src/code/game/sfx.34.c:
+	.text       start:0x0007C4E0 end:0x0007C6A0
+
+src/code/game/sfx.24.c:
+	.text       start:0x0007C6A0 end:0x0007C730
+
+src/code/game/sfx.8.c:
+	.text       start:0x0007C730 end:0x0007C780
+
+src/code/game/sfx.9.c:
+	.text       start:0x0007C780 end:0x0007EA90
+
+src/code/game/sfx.10.c:
+	.text       start:0x0007EA90 end:0x0007EAE0
+
+src/code/game/select.7b.c:
+	.text       start:0x00074E70 end:0x00074EF0
+
+src/code/game/select.7c.c:
+	.text       start:0x00075210 end:0x000752D0
+
+src/code/game/select.7d.c:
+	.text       start:0x00075340 end:0x00075380
+
+src/code/game/select.7e.c:
+	.text       start:0x00075380 end:0x000759A0
+
+src/code/game/select.1b.c:
+	.text       start:0x000759A0 end:0x00075A00
+
+src/code/game/select.2.c:
+	.text       start:0x00075A00 end:0x00075AA0
+
+src/code/game/select.9a.c:
+	.text       start:0x00075AA0 end:0x00075BF0
+
+src/code/game/select.9.c:
+	.text       start:0x00075BF0 end:0x00075CA0
+
+src/code/game/select.9c.c:
+	.text       start:0x00075CA0 end:0x00075EA0
+
+src/code/game/select.9b.c:
+	.text       start:0x00075EA0 end:0x00075FA0
+
+src/code/game/select.9d.c:
+	.text       start:0x00075FA0 end:0x000760E0
+
+src/code/game/select.8.c:
+	.text       start:0x000760E0 end:0x00077290
+
+src/code/game/select.4.c:
+	.text       start:0x00077290 end:0x00077490
+
+src/code/game/select.5.c:
+	.text       start:0x00077490 end:0x00078C80
+
+src/code/game/select.6.c:
+	.text       start:0x00078C80 end:0x00078CE0
+
+src/code/game/select.10.c:
+	.text       start:0x00078CE0 end:0x00078FA0
+
+src/code/game/sounds_7.c:
+	.text       start:0x00081B90 end:0x00081CC0
+
+src/code/game/sounds.3.c:
+	.text       start:0x00081CC0 end:0x00081F30
+
+src/code/game/sounds_8.c:
+	.text       start:0x00081F30 end:0x000829E0
+
+src/code/game/sounds.13.c:
+	.text       start:0x000829E0 end:0x00082BE0
+
+src/code/game/sounds.13b.c:
+	.text       start:0x00082BE0 end:0x00082C20
+
+src/code/game/sounds.14.c:
+	.text       start:0x00082C20 end:0x00082D50
+
+src/code/game/sounds.4.c:
+	.text       start:0x00082D50 end:0x00082DD0
+
+src/code/game/sounds_10.c:
+	.text       start:0x00082DD0 end:0x00082E50
+
+src/code/game/sounds.12.c:
+	.text       start:0x00082E50 end:0x00082E80
+
+src/code/game/sounds.5.c:
+	.text       start:0x00082E80 end:0x00082F20
+
+src/code/game/sounds_3.c:
+	.text       start:0x00082F20 end:0x00083270
+
+src/code/game/sounds.6.c:
+	.text       start:0x00083270 end:0x000832F0
+
+src/code/game/sounds_4.c:
+	.text       start:0x000832F0 end:0x00084180
+
+src/code/game/sounds_5.c:
+	.text       start:0x00084180 end:0x000844B0
+
+src/code/game/sounds.7.c:
+	.text       start:0x000844B0 end:0x00084630
+
+src/code/game/sounds_2.c:
+	.text       start:0x00084630 end:0x000847B0
+
+src/code/game/sounds.8.c:
+	.text       start:0x000847B0 end:0x00084950
+
+src/code/game/sounds.c:
+	.text       start:0x00084950 end:0x00084EF0
+
+src/code/game/sounds.9.c:
+	.text       start:0x00084EF0 end:0x00085100
+
+src/code/game/sounds_9.c:
+	.text       start:0x00085100 end:0x00085200
+
+src/code/game/sounds.10.c:
+	.text       start:0x00085200 end:0x00085240
+
+src/code/game/sounds_6.c:
+	.text       start:0x00085240 end:0x000856B0
+
+src/code/game/stats.c:
+	.text       start:0x000856B0 end:0x000856E0
+
+src/code/game/timing.c:
+	.text       start:0x000856E0 end:0x00085700
+
+src/code/game/tower.c:
+	.text       start:0x00085700 end:0x00085850
+
+src/code/game/tower_2.c:
+	.text       start:0x00085BE0 end:0x000860D0
+
+src/code/game/tower_3.c:
+	.text       start:0x000860D0 end:0x00086710
+
+src/code/game/tower_4.c:
+	.text       start:0x00086710 end:0x00086C40
+
+src/code/game/tower_5.c:
+	.text       start:0x00086C40 end:0x00086F10
+
+src/code/game/tower.4.c:
+	.text       start:0x00086F10 end:0x000872A0
+
+src/code/game/tower_7.c:
+	.text       start:0x000872A0 end:0x00087770
+
+src/code/game/tower.5.c:
+	.text       start:0x00087770 end:0x00088480
+
+src/code/game/tower.6.c:
+	.text       start:0x00088480 end:0x00088C70
+
+src/code/game/tower.2.c:
+	.text       start:0x00085850 end:0x000858C0
+
+src/code/game/tower_6.c:
+	.text       start:0x000858C0 end:0x00085B10
+
+src/code/game/tower.3.c:
+	.text       start:0x00085B10 end:0x00085BE0
+
+src/code/game/tutorial.c:
+	.text       start:0x00088C70 end:0x000898F0
+
+src/code/game/view.4.c:
+	.text       start:0x000898F0 end:0x00089AA0
+
+src/code/game/view_2.c:
+	.text       start:0x00089AA0 end:0x00089AF0
+
+src/code/game/view.5.c:
+	.text       start:0x00089AF0 end:0x00089B80
+
+src/code/game/view_3.c:
+	.text       start:0x00089B80 end:0x00089C20
+
+src/code/game/view.6.c:
+	.text       start:0x00089C20 end:0x00089E30
+
+src/code/game/view.12.c:
+	.text       start:0x00089E30 end:0x00089F40
+
+src/code/game/view.12b.c:
+	.text       start:0x00089F40 end:0x0008A280
+
+src/code/game/view.12c.c:
+	.text       start:0x0008A280 end:0x0008A760
+
+src/code/game/view.6b.c:
+	.text       start:0x0008A760 end:0x0008A800
+
+src/code/game/view.7.c:
+	.text       start:0x0008ADF0 end:0x0008AF30
+
+src/code/game/view.14.c:
+	.text       start:0x0008AF30 end:0x0008B6C0
+
+src/code/game/view.8.c:
+	.text       start:0x0008B6C0 end:0x0008B6F0
+
+src/code/game/view.c:
+	.text       start:0x0008B6F0 end:0x0008B7B0
+
+src/code/game/view.9.c:
+	.text       start:0x0008B7B0 end:0x0008BBC0
+
+src/code/game/view.15.c:
+	.text       start:0x0008BBC0 end:0x0008C660
+
+src/code/game/view.10.c:
+	.text       start:0x0008C660 end:0x0008C670
+
+src/code/game/world.c:
+	.text       start:0x0008C670 end:0x0008C980
+
+src/code/game/world.1b.c:
+	.text       start:0x0008C980 end:0x0008CC70
+
+src/code/game/world_2.c:
+	.text       start:0x0008CC70 end:0x0008D420
+	.bss        start:0x001382D0 end:0x001382E4
+
+src/code/game/world_3.c:
+	.text       start:0x0008D420 end:0x0008D4F0
+
+src/code/game/world.3.c:
+	.text       start:0x0008D4F0 end:0x0008D8D0
+
+src/code/game/worldcol_2.c:
+	.text       start:0x0008D8D0 end:0x0008DB60
+
+src/code/game/worldcol.2.c:
+	.text       start:0x0008DB60 end:0x0008DD80
+
+src/code/game/worldcol.c:
+	.text       start:0x0008DD80 end:0x0008E350
+	.bss        start:0x001382E4 end:0x00138314
+
+src/code/game/worldcol_3.c:
+	.text       start:0x0008EAA0 end:0x0008F030
+
+src/code/fakeps2/fakelib.c:
+	.text       start:0x0008F030 end:0x0008FCC0
+
+src/code/fakeps2/vucode.c:
+	.text       start:0x0008FCC0 end:0x0008FD10
+
+src/code/mb/adler32.c:
+	.text       start:0x0008FD10 end:0x0008FE40
+
+src/code/mb/infblock.c:
+	.text       start:0x0008FE40 end:0x00090B20
+
+src/code/mb/infcodes.c:
+	.text       start:0x00090B20 end:0x00091280
+
+src/code/mb/inffast.c:
+	.text       start:0x00091280 end:0x000915B0
+
+src/code/mb/inflate.c:
+	.text       start:0x000915B0 end:0x00091B40
+
+src/code/mb/inftrees.c:
+	.text       start:0x00091B40 end:0x00092340
+
+src/code/mb/infutil.c:
+	.text       start:0x00092340 end:0x00092470
+
+src/code/mb/mb_blit.cpp:
+	.text       start:0x00092470 end:0x00092520
+
+src/code/mb/mb_blit.2.cpp:
+	.text       start:0x00092740 end:0x00092970
+
+src/code/mb/mb_blit.3.cpp:
+	.text       start:0x00092970 end:0x00092FA0
+
+src/code/mb/mb_blit.4.cpp:
+	.text       start:0x00092FA0 end:0x000930E0
+
+src/code/mb/mb_blit.4b.c:
+	.text       start:0x000930E0 end:0x00093220
+
+src/code/mb/mb_blit.5.cpp:
+	.text       start:0x00093220 end:0x00093500
+
+src/code/mb/mb_blit.7.cpp:
+	.text       start:0x00093500 end:0x00094240
+
+src/code/mb/mb_blit.8.cpp:
+	.text       start:0x00094240 end:0x00094490
+
+src/code/mb/mb_blit.6.cpp:
+	.text       start:0x00094490 end:0x00094690
+	.data       start:0x0012CA14 end:0x0012CAB0
+	.bss        start:0x00139978 end:0x001418B4
+
+src/code/mb/mb_blit.9.c:
+	.text       start:0x00094690 end:0x00094850
+
+src/code/mb/mb_camera.2.c:
+	.text       start:0x00094850 end:0x00094A80
+
+src/code/mb/mb_camera.c:
+	.text       start:0x00094A80 end:0x00094C90
+
+src/code/mb/mb_camera.4.c:
+	.text       start:0x00094C90 end:0x00094D90
+
+src/code/mb/mb_font.c:
+	.text       start:0x00094D90 end:0x00095050
+
+src/code/mb/mb_font.1b.c:
+	.text       start:0x00095050 end:0x000952B0
+
+src/code/mb/mb_font.2.c:
+	.text       start:0x000952B0 end:0x00095340
+
+src/code/mb/mb_font.2b.c:
+	.text       start:0x00095340 end:0x00095380
+
+src/code/mb/mb_font.3.c:
+	.text       start:0x00095380 end:0x000953E0
+
+src/code/mb/mb_font.3b.c:
+	.text       start:0x000953E0 end:0x000958A0
+
+src/code/mb/mb_font.4.c:
+	.text       start:0x000958A0 end:0x00095B00
+
+src/code/mb/mb_font.4b.c:
+	.text       start:0x00095B00 end:0x00095D50
+
+src/code/mb/mb_lights.c:
+	.text       start:0x00095D50 end:0x00095F10
+
+src/code/mb/mb_main.cpp:
+	.text       start:0x00095F10 end:0x00096180
+
+src/code/mb/mb_math.c:
+	.text       start:0x00096180 end:0x00096370
+
+src/code/mb/mb_model.5.c:
+	.text       start:0x00096370 end:0x000963F0
+
+src/code/mb/mb_model.6.c:
+	.text       start:0x000963F0 end:0x000965B0
+
+src/code/mb/mb_model.c:
+	.text       start:0x000965B0 end:0x000967D0
+
+src/code/mb/mb_model.2.c:
+	.text       start:0x000967D0 end:0x00096A70
+
+src/code/mb/mb_model.8.c:
+	.text       start:0x00096A70 end:0x00096BD0
+
+src/code/mb/mb_model.3.c:
+	.text       start:0x00096BD0 end:0x00096D60
+
+src/code/mb/mb_model.9.c:
+	.text       start:0x00096D60 end:0x00096D80
+
+src/code/mb/mb_model.4.c:
+	.text       start:0x00096D80 end:0x00096E70
+
+src/code/mb/mb_model.4b.c:
+	.text       start:0x00096E70 end:0x00097050
+
+src/code/mb/mb_objects.c:
+	.text       start:0x00097050 end:0x00097A40
+
+src/code/mb/mb_particle.cpp:
+	.text       start:0x00097E20 end:0x00098CF0
+
+src/code/mb/mb_particle.7.cpp:
+	.text       start:0x00098CF0 end:0x00098DB0
+
+src/code/mb/mb_particle.5.cpp:
+	.text       start:0x00098DB0 end:0x00098F90
+
+src/code/mb/mb_particle.2.cpp:
+	.text       start:0x00099680 end:0x00099790
+
+src/code/mb/mb_particle.3.cpp:
+	.text       start:0x00099A00 end:0x00099A40
+
+src/code/mb/mb_particle.8.cpp:
+	.text       start:0x00099A40 end:0x00099A90
+
+src/code/mb/mb_particle.4.cpp:
+	.text       start:0x00099A90 end:0x0009A740
+
+src/code/mb/mb_particle.6.cpp:
+	.text       start:0x0009B6B0 end:0x0009B6F0
+	.bss        start:0x00148238 end:0x00148440
+
+src/code/mb/mb_particle.9.cpp:
+	.text       start:0x0009B6F0 end:0x0009C220
+
+src/code/mb/mb_poly.cpp:
+	.text       start:0x0009C220 end:0x0009C8E0
+
+src/code/mb/mb_poly.3.cpp:
+	.text       start:0x0009C8E0 end:0x0009CBB0
+
+src/code/mb/mb_poly.2.cpp:
+	.text       start:0x0009CBB0 end:0x0009CC60
+
+src/code/mb/mb_stats.c:
+	.text       start:0x0009CC60 end:0x0009CCE0
+
+src/code/mb/mb_struct.c:
+	.text       start:0x0009CCE0 end:0x0009CE40
+
+src/code/mb/mb_tree.7.c:
+	.text       start:0x0009CE40 end:0x0009CE70
+
+src/code/mb/mb_tree.c:
+	.text       start:0x0009CE70 end:0x0009CF40
+
+src/code/mb/mb_tree.5.c:
+	.text       start:0x0009CF40 end:0x0009CFF0
+
+src/code/mb/mb_tree.8.c:
+	.text       start:0x0009CFF0 end:0x0009D070
+
+src/code/mb/mb_tree.2.c:
+	.text       start:0x0009D070 end:0x0009D0D0
+
+src/code/mb/mb_tree.6.c:
+	.text       start:0x0009D0D0 end:0x0009D320
+
+src/code/mb/mb_tree.3.c:
+	.text       start:0x0009D320 end:0x0009D740
+
+src/code/mb/mb_tree.3b.c:
+	.text       start:0x0009D740 end:0x0009D7B0
+
+src/code/mb/mb_tree.4.c:
+	.text       start:0x0009D7B0 end:0x0009D9C0
+
+src/code/mb/mb_tree.11.c:
+	.text       start:0x0009D9C0 end:0x0009DAC0
+
+src/code/mb/mb_util.c:
+	.text       start:0x0009DAC0 end:0x0009DBC0
+
+src/code/mb/mb_window.1a.c:
+	.text       start:0x0009DBC0 end:0x0009DCF0
+
+src/code/mb/mb_window.1b.c:
+	.text       start:0x0009DCF0 end:0x0009DDA0
+
+src/code/mb/mb_window.2.c:
+	.text       start:0x0009DDA0 end:0x0009DE90
+
+src/code/mb/mb_window.c:
+	.text       start:0x0009DE90 end:0x0009E0C0
+
+src/code/mb/mb_window.3.c:
+	.text       start:0x0009E0C0 end:0x0009E390
+
+src/code/mb/ml_error.c:
+	.text       start:0x0009E390 end:0x0009E500
+
+src/code/mb/ml_error.3.c:
+	.text       start:0x0009E500 end:0x0009E5E0
+
+src/code/mb/ml_error.2.c:
+	.text       start:0x0009E5E0 end:0x0009E680
+
+src/code/mb/ml_ffsincos.c:
+	.text       start:0x0009E680 end:0x0009E7F0
+
+src/code/mb/ml_fmath.5.c:
+	.text       start:0x0009E7F0 end:0x0009E820
+
+src/code/mb/ml_fmath.c:
+	.text       start:0x0009E820 end:0x0009E8F0
+
+src/code/mb/ml_fmath.6.c:
+	.text       start:0x0009EAF0 end:0x0009EBB0
+
+src/code/mb/ml_fmath.8.c:
+	.text       start:0x0009E8F0 end:0x0009EAF0
+
+src/code/mb/ml_fmath.9.c:
+	.text       start:0x0009EBB0 end:0x0009EC40
+
+src/code/mb/ml_fmath.6b.c:
+	.text       start:0x0009EC40 end:0x0009ECD0
+
+src/code/mb/ml_fmath.2.c:
+	.text       start:0x0009ECD0 end:0x0009F560
+
+src/code/mb/ml_fmath.7.c:
+	.text       start:0x0009F560 end:0x0009F860
+
+src/code/mb/ml_fmath.3.c:
+	.text       start:0x0009F860 end:0x0009FD80
+
+src/code/mb/ml_fmath.10.c:
+	.text       start:0x0009FD80 end:0x0009FEE0
+
+src/code/mb/ml_fmath.4.c:
+	.text       start:0x0009FEE0 end:0x0009FF20
+
+src/code/mb/ml_mem.c:
+	.text       start:0x0009FF20 end:0x000A0B40
+	.bss        start:0x0014E330 end:0x0014E5BC
+
+src/code/mb/ml_text.c:
+	.text       start:0x000A0B40 end:0x000A0F00
+
+src/code/mb/ml_timer.c:
+	.text       start:0x000A0F00 end:0x000A0F30
+
+src/code/mb/ml_timer.3.c:
+	.text       start:0x000A0F30 end:0x000A1510
+
+src/code/mb/ml_timer.2.c:
+	.text       start:0x000A1510 end:0x000A15A0
+
+src/code/mb/optmath.c:
+	.text       start:0x000A15A0 end:0x000A1BA0
+
+src/code/mb/pb_attribute.c:
+	.text       start:0x000A1BA0 end:0x000A20C0
+	.data       start:0x0012EB9C end:0x0012EBD8
+
+src/code/mb/pb_attribute.2.c:
+	.text       start:0x000A20C0 end:0x000A21F0
+
+src/code/mb/pb_blit.c:
+	.text       start:0x000A21F0 end:0x000A2260
+
+src/code/mb/pb_diag.c:
+	.text       start:0x000A2260 end:0x000A2280
+
+src/code/mb/pb_dma.c:
+	.text       start:0x000A2280 end:0x000A2370
+
+src/code/mb/pb_error.c:
+	.text       start:0x000A2370 end:0x000A2470
+
+src/code/mb/pb_error.2.c:
+	.text       start:0x000A2470 end:0x000A2660
+
+src/code/mb/pb_frame.c:
+	.text       start:0x000A2660 end:0x000A3240
+
+src/code/mb/pb_frame.2.c:
+	.text       start:0x000A3240 end:0x000A3270
+
+src/code/mb/pb_frame.4.c:
+	.text       start:0x000A3270 end:0x000A3F80
+
+src/code/mb/pb_frame.3.c:
+	.text       start:0x000A3F80 end:0x000A4150
+
+src/code/mb/pb_geom.c:
+	.text       start:0x000A4150 end:0x000A4180
+
+src/code/mb/pb_global.c:
+	.text       start:0x000A4180 end:0x000A4420
+
+src/code/mb/pb_irqhandle.c:
+	.text       start:0x000A4420 end:0x000A4430
+
+src/code/mb/pb_mem.c:
+	.text       start:0x000A4430 end:0x000A4510
+
+src/code/mb/pb_mem.2.c:
+	.text       start:0x000A4530 end:0x000A4580
+
+src/code/mb/pb_model.c:
+	.text       start:0x000A4580 end:0x000A45C0
+
+src/code/mb/pb_objects.c:
+	.text       start:0x000A45C0 end:0x000A4C00
+
+src/code/mb/pb_objregs.cpp:
+	.text       start:0x000A4C00 end:0x000A5810
+
+src/code/mb/pb_objregs.2.cpp:
+	.text       start:0x000A59B0 end:0x000A5F30
+
+src/code/mb/pb_objregs.3.cpp:
+	.text       start:0x000A6C70 end:0x000A7040
+
+src/code/mb/pb_render.c:
+	.text       start:0x000A7040 end:0x000A7070
+
+src/code/mb/pb_screen.c:
+	.text       start:0x000A7070 end:0x000A70A0
+
+src/code/mb/pb_stats.c:
+	.text       start:0x000A70A0 end:0x000A70D0
+
+src/code/mb/pb_text.c:
+	.text       start:0x000A70D0 end:0x000A7100
+
+src/code/mb/pb_texture.5.cpp:
+	.text       start:0x000A7100 end:0x000A7130
+
+src/code/mb/pb_texture.cpp:
+	.text       start:0x000A7130 end:0x000A7280
+
+src/code/mb/pb_texture.2.cpp:
+	.text       start:0x000A7280 end:0x000A7540
+
+src/code/mb/pb_texture.3.cpp:
+	.text       start:0x000A80F0 end:0x000A8100
+
+src/code/mb/pb_texture.4.cpp:
+	.text       start:0x000A8B10 end:0x000A8D60
+	.bss        start:0x00150B90 end:0x00150FB0
+
+src/code/mb/pb_tree.c:
+	.text       start:0x000A8D60 end:0x000A92E0
+
+src/code/mb/pb_utils.c:
+	.text       start:0x000A92E0 end:0x000A9310
+
+src/code/mb/pb_utils.1b.c:
+	.text       start:0x000A9310 end:0x000A9390
+
+src/code/mb/pb_utils.2.c:
+	.text       start:0x000A9390 end:0x000A9440
+
+src/code/mb/pb_window.c:
+	.text       start:0x000A9440 end:0x000A9650
+
+src/code/mb/pb_window.2.c:
+	.text       start:0x000A9650 end:0x000AA8F0
+	.bss        start:0x001526F8 end:0x00152E24
+
+src/code/mb/uncompr.c:
+	.text       start:0x000AA8F0 end:0x000AA980
+
+src/code/mb/vsprintf.c:
+	.text       start:0x000AA980 end:0x000AA9B0
+
+src/code/mb/vsprintf.3.c:
+	.text       start:0x000AA9B0 end:0x000AAB10
+
+src/code/mb/vsprintf.3b.c:
+	.text       start:0x000AAB10 end:0x000AB140
+
+src/code/mb/vsprintf.2.c:
+	.text       start:0x000AB140 end:0x000ABC30
+
+src/code/mb/zutil.c:
+	.text       start:0x000ABC30 end:0x000ABC50
+
+src/code/g3dmain.cpp:
+	.text       start:0x00011000 end:0x00011870
+
+src/code/g3dmain.3.cpp:
+	.text       start:0x00011870 end:0x000118B0
+
+src/code/g3dmain.2.cpp:
+	.text       start:0x000118B0 end:0x00011C10
+
+src/code/g3dmain.4.cpp:
+	.text       start:0x00011C10 end:0x00012340
+	.text$x     start:0x000C06E0 end:0x000C0700
+	.rdata$x    start:0x001162A4 end:0x001162C8
+
+src/code/g3dmain.5.cpp:
+	.text$x     start:0x000C0750 end:0x000C07B0
+
+src/code/game/gamemain.4.c:
+	.text       start:0x00047EF0 end:0x00047F20
+
+src/code/game/gamemain.4b.c:
+	.text       start:0x00047F20 end:0x00047FA0
+
+src/code/game/gamemain.10.c:
+	.text       start:0x00047FA0 end:0x000482B0
+
+src/code/game/gamemain.11.c:
+	.text       start:0x000482B0 end:0x00048620
+
+src/code/game/gamemain.12.c:
+	.text       start:0x00048620 end:0x00048E40
+
+src/code/game/gauntworld.2.c:
+	.text       start:0x00049D30 end:0x00049F30
+
+src/code/game/gauntworld.2b.c:
+	.text       start:0x00049F30 end:0x0004A210
+
+src/code/game/gauntworld.4b.c:
+	.text       start:0x0004A210 end:0x0004A5A0
+
+src/code/game/gauntworld.5.c:
+	.text       start:0x0004A5A0 end:0x0004A650
+
+src/code/game/gauntworld.5b.c:
+	.text       start:0x0004A650 end:0x0004A930
+
+src/code/game/gauntworld.5c.c:
+	.text       start:0x0004A930 end:0x0004AFC0
+
+src/code/game/gauntworld.6.c:
+	.text       start:0x0004AFC0 end:0x0004B040
+
+src/code/game/gauntworld.6b.c:
+	.text       start:0x0004B040 end:0x0004B150
+
+src/code/game/gauntworld.7.c:
+	.text       start:0x0004B150 end:0x0004B5D0
+
+src/code/game/items.21.c:
+	.text       start:0x0004C060 end:0x0004C100
+
+src/code/game/items.4b.c:
+	.text       start:0x0004C100 end:0x0004C250
+
+src/code/game/items.22.c:
+	.text       start:0x0004D150 end:0x0004D5E0
+
+src/code/game/items.23.c:
+	.text       start:0x0004DAC0 end:0x0004DBE0
+
+src/code/game/items.31.c:
+	.text       start:0x0004DDB0 end:0x0004DE40
+
+src/code/game/items.32.c:
+	.text       start:0x0004DFD0 end:0x0004E200
+
+src/code/game/items.47.c:
+	.text       start:0x0004E200 end:0x0004E460
+
+src/code/game/items.33.c:
+	.text       start:0x0004E460 end:0x0004E5D0
+
+src/code/game/items.48.c:
+	.text       start:0x0004E5D0 end:0x0004EB10
+
+src/code/game/items.39.c:
+	.text       start:0x0004F480 end:0x0004FD90
+
+src/code/game/items.24.c:
+	.text       start:0x0004FD90 end:0x0004FDE0
+
+src/code/game/items.25.c:
+	.text       start:0x00051040 end:0x000510D0
+
+src/code/game/items.12.c:
+	.text       start:0x000510D0 end:0x000511B0
+
+src/code/game/items.53.c:
+	.text       start:0x000511B0 end:0x00051410
+
+src/code/game/items.13.c:
+	.text       start:0x00051410 end:0x00051720
+
+src/code/game/items.14.c:
+	.text       start:0x00051720 end:0x00051BC0
+
+src/code/game/items.30.c:
+	.text       start:0x00051BC0 end:0x00052C60
+
+src/code/game/items.16.c:
+	.text       start:0x00052C60 end:0x00052D10
+
+src/code/game/items.26.c:
+	.text       start:0x00052D10 end:0x00052DE0
+
+src/code/game/items.17.c:
+	.text       start:0x00052DE0 end:0x00052EB0
+
+src/code/game/items.27.c:
+	.text       start:0x00052EB0 end:0x00053040
+
+src/code/game/items.34.c:
+	.text       start:0x00053040 end:0x00054A40
+
+src/code/game/items.55b.c:
+	.text       start:0x00054A40 end:0x00054D40
+
+src/code/game/items.55.c:
+	.text       start:0x00054D40 end:0x00055440
+
+src/code/game/items.28.c:
+	.text       start:0x00055440 end:0x000555B0
+
+src/code/game/items.46.c:
+	.text       start:0x000555B0 end:0x00055EB0
+
+src/code/game/items.29.c:
+	.text       start:0x00055EB0 end:0x00056300
+
+src/code/game/items.19.c:
+	.text       start:0x00056300 end:0x00056380
+
+src/code/game/memcard.1b.c:
+	.text       start:0x00056C20 end:0x00056C30
+
+src/code/game/memcard.5.c:
+	.text       start:0x00056C30 end:0x00057260
+
+src/code/game/message.5.c:
+	.text       start:0x00059A10 end:0x0005A2B0
+
+src/code/game/options.4.c:
+	.text       start:0x0005E6C0 end:0x0005E830
+
+src/code/game/options.9.c:
+	.text       start:0x0005E830 end:0x0005F420
+
+src/code/game/options.5.c:
+	.text       start:0x0005F420 end:0x0005F9F0
+	.bss        start:0x001368E0 end:0x001369F0
+
+src/code/game/options.13.c:
+	.text       start:0x0005F9F0 end:0x0005FAE0
+
+src/code/game/options.6.c:
+	.text      start:0x0005FAE0 end:0x0005FEC0
+
+src/code/game/options.14.c:
+	.text       start:0x0005FEE0 end:0x0005FF30
+
+src/code/game/options.7.c:
+	.text       start:0x0005FF30 end:0x000602A0
+
+src/code/game/options.10.c:
+	.text       start:0x000602A0 end:0x000612F0
+
+src/code/game/options.8.c:
+	.text       start:0x000612F0 end:0x00061390
+
+src/shell3d/g3d.cpp:
+	.text       start:0x000ABCB0 end:0x000ABD90
+
+src/shell3d/gcontrolpads.cpp:
+	.text       start:0x000ABD90 end:0x000ABFD0
+
+src/bigape/g3dfrustum.cpp:
+	.text       start:0x000ABFD0 end:0x000AC070
+
+src/bigape/g3dmath3d.cpp:
+	.text       start:0x000AC070 end:0x000AC190
+
+src/bigape/g3dmath3d.2.cpp:
+	.text       start:0x000AC190 end:0x000AC290
+
+src/bigape/g3dmath3d.3.cpp:
+	.text       start:0x000AC290 end:0x000AC3B0
+
+src/bigape/g3dobj.cpp:
+	.text       start:0x000AC3C0 end:0x000AC410
+
+src/code/iop/adstream.9.c:
+	.text       start:0x000AC430 end:0x000AC630
+
+src/code/iop/adstream.c:
+	.text       start:0x000AC630 end:0x000ACC70
+
+src/code/iop/adstream.7.c:
+	.text       start:0x000ACC70 end:0x000ACEB0
+
+src/code/iop/adstream.2.c:
+	.text       start:0x000ACEB0 end:0x000AD0E0
+	.bss        start:0x001598B0 end:0x00159A2C
+
+src/code/iop/adstream.3.c:
+	.text       start:0x000AD0E0 end:0x000AD160
+
+src/code/iop/adstream.8.c:
+	.text       start:0x000AD160 end:0x000AD410
+
+src/code/iop/adstream.4.c:
+	.text       start:0x000AD410 end:0x000AD760
+
+src/code/iop/adstream.5.c:
+	.text       start:0x000AD760 end:0x000AD880
+
+src/code/iop/bank.15.c:
+	.text       start:0x000AD880 end:0x000ADA10
+
+src/code/iop/bank.5.c:
+	.text       start:0x000ADA10 end:0x000ADB00
+
+src/code/iop/bank.16.c:
+	.text       start:0x000ADB00 end:0x000ADD40
+
+src/code/iop/bank.6.c:
+	.text       start:0x000ADD40 end:0x000ADF60
+
+src/code/iop/bank.10.c:
+	.text       start:0x000ADF60 end:0x000AE010
+
+src/code/iop/bank.7.c:
+	.text       start:0x000AE010 end:0x000AE0A0
+
+src/code/iop/bank.11.c:
+	.text       start:0x000AE0A0 end:0x000AE4B0
+
+src/code/iop/bank.c:
+	.text       start:0x000AE4B0 end:0x000AE6A0
+	.bss        start:0x00159A30 end:0x00185BF0
+
+src/code/iop/bank.12.c:
+	.text       start:0x000AE6A0 end:0x000AEB70
+
+src/code/iop/bank.4.c:
+	.text       start:0x000AEB70 end:0x000AF0F0
+
+src/code/iop/bank.13.c:
+	.text       start:0x000AF0F0 end:0x000AF4B0
+
+src/code/iop/bank.2.c:
+	.text       start:0x000AF4B0 end:0x000AF780
+
+src/code/iop/bank.14.c:
+	.text       start:0x000AF780 end:0x000AF9A0
+
+src/code/iop/bank.3.c:
+	.text       start:0x000AF9A0 end:0x000AFAF0
+
+src/code/iop/buffile.c:
+	.text       start:0x000AFAF0 end:0x000AFDD0
+	.bss        start:0x00185BF0 end:0x001A5C34
+
+src/code/iop/buffile.4.c:
+	.text       start:0x000AFDD0 end:0x000AFEB0
+
+src/code/iop/buffile.2.c:
+	.text       start:0x000AFEB0 end:0x000AFF60
+
+src/code/iop/buffile.5.c:
+	.text       start:0x000AFF60 end:0x000AFFE0
+
+src/code/iop/dcs.c:
+	.text       start:0x000AFFE0 end:0x000B090E
+	.bss        start:0x001A5C34 end:0x001A5C74
+
+src/code/iop/intq.c:
+	.text       start:0x000B0910 end:0x000B0950
+
+src/code/iop/mempool.c:
+	.text       start:0x000B0950 end:0x000B13A0
+	.bss        start:0x001A5C98 end:0x001A7CAC
+
+src/common/sTempARAMSimulation.c:
+	.bss        start:0x001A8400 end:0x00B88400
+
+src/bss/code/game/view.c:
+	.bss        start:0x00137C20 end:0x001382D0
+
+src/bss/code/game/recorder.c:
+	.bss        start:0x00136B18 end:0x00136D50
+
+src/bss/code/game/shop.c:
+	.bss        start:0x00137340 end:0x00137464
+
+src/common/sort_objects.c:
+	.bss        start:0x00B93960 end:0x00BA6960
+
+src/common/psys_objects.c:
+	.bss        start:0x00B8ED40 end:0x00B93940
+
+src/common/dist_objects.c:
+	.bss        start:0x00B8A120 end:0x00B8ED20
+
+src/common/ScratchPadRAM.c:
+	.bss        start:0x00BA7F80 end:0x00BABF80
+
+src/common/itemtype.c:
+	.bss        start:0x00BB3D20 end:0x00BB4D20
+
+src/common/player_shop_states.c:
+	.bss        start:0x00BACEE0 end:0x00BADAE0
+
+src/common/pb_global_attribute.c:
+	.bss        start:0x00B88960 end:0x00B88FD8
+
+src/common/game_timers.c:
+	.bss        start:0x00BAC5C0 end:0x00BACA60
+
+src/common/INVSQRTAB.c:
+	.bss        start:0x00BA6EA0 end:0x00BA7E48
+
+src/common/MB_tex_shift_tex.c:
+	.bss        start:0x00B898A0 end:0x00B89CA0
+
+src/common/MB_tex_shift_node.c:
+	.bss        start:0x00B89CA0 end:0x00B8A0A0
+
+src/bss/code/game/controls.c:
+	.bss        start:0x001343B0 end:0x00134A78
+
+src/bss/code/game/sounds.c:
+	.bss        start:0x00137468 end:0x00137B74
+
+src/bss/code/game/auxscreen.c:
+	.bss        start:0x00133C20 end:0x00134184
+
+src/bss/code/game/gauntworld.c:
+	.bss        start:0x001354E0 end:0x00135650
+
+src/bss/code/game/tower.c:
+	.bss        start:0x00137B7C end:0x00137C1C
+
+src/bss/code/mb/mb_font.c:
+	.bss        start:0x001418C8 end:0x00147FE4
+
+src/bss/code/mb/pb_global.c:
+	.bss        start:0x0014EA68 end:0x0014EAB4
+
+src/bss/code/game/select.c:
+	.bss        start:0x00136D50 end:0x0013733C
+
+src/bss/code/game/gamemain.c:
+	.bss        start:0x00135450 end:0x001354E0
+
+src/bss/code/game/enemy.c:
+	.bss        start:0x00135010 end:0x00135444
+
+src/bss/code/game/boss.c:
+	.bss        start:0x00134184 end:0x0013420A
+
+src/bss/code/mb/mb_poly.c:
+	.bss        start:0x00148440 end:0x0014D75C
+
+src/bss/code/mb/ml_text.c:
+	.bss        start:0x0014E5BC end:0x0014E5D8
+
+src/bss/code/mb/pb_utils.c:
+	.bss        start:0x001526DC end:0x001526F4
+
+src/bss/code/mb/mb_tree.c:
+	.bss        start:0x0014D764 end:0x0014D780
+
+src/bss/code/game/psfx.c:
+	.bss        start:0x00136A98 end:0x00136B10
+
+src/bss/shell3d/g3d.c:
+	.bss        start:0x001592D0 end:0x00159644
+
+src/bss/code/mb/pb_mem.c:
+	.bss        start:0x0014EAB8 end:0x0014EAC0
+
+src/bss/code/mb/pb_irqhandle.c:
+	.bss        start:0x0014EAB4 end:0x0014EAB6
+
+src/bss/code/iop/intq.c:
+	.bss        start:0x001A5C78 end:0x001A5C94
+
+src/bss/code/game/lights.c:
+	.bss        start:0x00136234 end:0x00136240
+
+src/bss/code/game/items.c:
+	.bss        start:0x00135650 end:0x00136234
+
+src/bss/code/game/audio.c:
+	.bss        start:0x001335F0 end:0x00133A60
+
+src/bss/code/game/stats.c:
+	.bss        start:0x00137B74 end:0x00137B7C
+
+src/bss/code/mb/pb_objects.c:
+	.bss        start:0x0014EAC0 end:0x0014EAD4
+
+src/common/players.c:
+	.bss        start:0x00BB4F60 end:0x00BCD460
+
+src/common/enemies.c:
+	.bss        start:0x00BD4D80 end:0x00BDA6F4
+
+src/common/DynGrid.c:
+	.bss        start:0x00BDB2A0 end:0x00BDF2A0
+
+src/common/CritterInsts.c:
+	.bss        start:0x00BDFD00 end:0x00BEAB00
+
+src/common/Transmitters.c:
+	.bss        start:0x00BCE840 end:0x00BD1040
+
+src/common/Lookouts.c:
+	.bss        start:0x00BCDFC0 end:0x00BCE830
+
+src/common/AudioArgBuf.c:
+	.bss        start:0x00BDF300 end:0x00BDF700
+
+src/common/AudioRetBuf.c:
+	.bss        start:0x00BDF740 end:0x00BDFB40
+
+src/common/EffectHeaders.c:
+	.bss        start:0x00BAE840 end:0x00BAF278
+
+src/common/Effects.c:
+	.bss        start:0x00BAF360 end:0x00BB2F60
+
+src/common/Milestones.c:
+	.bss        start:0x00BD13C0 end:0x00BD47C0
+
+src/data/code/game/options.2.c:
+	.data       start:0x00121108 end:0x00121260
+
+src/data/code/game/options.3.c:
+	.data       start:0x00121290 end:0x00121344
+
+src/data/code/game/options.4.c:
+	.data       start:0x00121350 end:0x00121438
+
+src/data/code/game/options.5.c:
+	.data       start:0x00121478 end:0x00121550
+
+src/data/code/game/options.6.c:
+	.data       start:0x00121560 end:0x00121648
+
+src/data/code/game/options.7.c:
+	.data       start:0x00121668 end:0x001216F8
+
+src/data/code/game/options.8.c:
+	.data       start:0x00121708 end:0x001217F0
+
+src/data/code/game/options.9.c:
+	.data       start:0x00121808 end:0x00121874
+
+src/data/code/game/options.10.c:
+	.data       start:0x00121880 end:0x00121968
+
+src/data/code/game/options.11.c:
+	.data       start:0x00121980 end:0x001219EC
+
+src/data/code/game/options.12.c:
+	.data       start:0x001219F8 end:0x00121AE0
+
+src/data/code/game/options.13.c:
+	.data       start:0x00121B00 end:0x00121B6C
+
+src/data/code/game/options.14.c:
+	.data       start:0x00121B80 end:0x00121CDC
+
+src/data/code/game/options.15.c:
+	.data       start:0x00121CF0 end:0x00121DD8
+
+src/data/code/game/options.16.c:
+	.data       start:0x00121DE0 end:0x00121F3C
+
+src/data/code/game/options.17.c:
+	.data       start:0x00121F48 end:0x00122030
+
+src/data/code/game/options.18.c:
+	.data       start:0x00122048 end:0x001220D8
+
+src/data/code/game/options.19.c:
+	.data       start:0x001220E8 end:0x001221D0
+
+src/data/code/game/options.20.c:
+	.data       start:0x00122210 end:0x001222A0
+
+src/data/code/game/options.21.c:
+	.data       start:0x001222B8 end:0x001223A0
+
+src/data/code/game/options.22.c:
+	.data       start:0x001223B0 end:0x0012241C
+
+src/data/code/game/options.23.c:
+	.data       start:0x00122428 end:0x00122510
+
+src/data/code/game/options.24.c:
+	.data       start:0x00122580 end:0x00122634
+
+src/data/code/game/options.25.c:
+	.data       start:0x00122640 end:0x00122770
+
+src/data/code/game/options.26.c:
+	.data       start:0x00122780 end:0x00122868
+
+src/data/code/game/options.27.c:
+	.data       start:0x00122890 end:0x00122944
+
+src/data/code/game/options.28.c:
+	.data       start:0x00122950 end:0x00122AAC
+
+src/data/code/game/options.29.c:
+	.data       start:0x00122AB8 end:0x00122C14
+
+src/data/code/game/options.30.c:
+	.data       start:0x00122C20 end:0x00122D18
+
+src/data/code/game/options.31.c:
+	.data       start:0x00122D50 end:0x00122E04
+
+src/data/code/game/options.32.c:
+	.data       start:0x00122E18 end:0x00123020
+
+src/data/code/game/options.33.c:
+	.data       start:0x00123088 end:0x00123098
+
+src/data/code/game/options.34.c:
+	.data       start:0x00123150 end:0x00123160
+
+src/data/code/game/options.35.c:
+	.data       start:0x00123170 end:0x00123230
+
+src/data/code/game/options.36.c:
+	.data       start:0x00123258 end:0x001232AC
+
+src/data/code/game/tutorial.c:
+	.data       start:0x00129E68 end:0x00129E80
+
+src/data/code/game/player.c:
+	.data       start:0x00123328 end:0x001233B4
+
+src/data/code/game/player.2.c:
+	.data       start:0x00123404 end:0x00123418
+
+src/data/code/game/player.3.c:
+	.data       start:0x00123788 end:0x00123BE4
+
+src/data/code/game/player.4.c:
+	.data       start:0x00123C00 end:0x00123C10
+
+src/data/code/game/player.5.c:
+	.data       start:0x00123C50 end:0x00123C70
+
+src/data/code/game/player.6.c:
+	.data       start:0x00123D10 end:0x00123D50
+
+src/data/code/game/player.7.c:
+	.data       start:0x00123DE8 end:0x00123EEC
+
+src/data/code/game/player.8.c:
+	.data       start:0x00123FBC end:0x00123FD8
+
+src/data/code/game/player.9.c:
+	.data       start:0x001243A8 end:0x001243E8
+
+src/data/code/game/combat.c:
+	.data       start:0x00119B78 end:0x00119BA8
+
+src/data/code/game/combat.2.c:
+	.data       start:0x00119EA8 end:0x0011AEF8
+
+src/data/code/game/combat.3.c:
+	.data       start:0x0011B03C end:0x0011B04C
+
+src/data/code/game/sounds.c:
+	.data       start:0x00127DF0 end:0x00127E10
+
+src/data/code/game/sounds.2.c:
+	.data       start:0x001280F0 end:0x001281F4
+
+src/data/code/game/sounds.3.c:
+	.data       start:0x001288B8 end:0x001288D0
+
+src/data/code/game/sounds.4.c:
+	.data       start:0x001289A0 end:0x001292EC
+
+src/data/code/game/attract.c:
+	.data       start:0x00117270 end:0x00117298
+
+src/data/code/game/attract.2.c:
+	.data       start:0x001173F8 end:0x00117448
+
+src/data/code/game/attract.3.c:
+	.data       start:0x00117474 end:0x00117498
+
+src/data/code/game/attract.4.c:
+	.data       start:0x00117880 end:0x001178A8
+
+src/data/code/game/attract.5.c:
+	.data       start:0x00117904 end:0x00117938
+
+src/data/code/game/attract.6.c:
+	.data       start:0x00118048 end:0x001181BC
+
+src/data/code/game/attract.7.c:
+	.data       start:0x00118488 end:0x0011852C
+
+src/data/code/game/attract.8.c:
+	.data       start:0x001185AC end:0x001185D4
+
+src/data/code/game/enemy.c:
+	.data       start:0x0011C330 end:0x0011C960
+
+src/data/code/game/enemy.2.c:
+	.data       start:0x0011CAD0 end:0x0011CB84
+
+src/data/code/game/enemy.3.c:
+	.data       start:0x0011CBF0 end:0x0011CD30
+
+src/data/code/game/enemy.4.c:
+	.data       start:0x0011D638 end:0x0011D658
+
+src/data/code/game/enemy.5.c:
+	.data       start:0x0011D68C end:0x0011D714
+
+src/data/code/game/sfx.c:
+	.data       start:0x001267C8 end:0x00126860
+
+src/data/code/game/sfx.2.c:
+	.data       start:0x001274E0 end:0x001275B8
+
+src/data/code/game/sfx.3.c:
+	.data       start:0x001277FC end:0x0012781C
+
+src/data/code/game/controls.c:
+	.data       start:0x0011B0C8 end:0x0011B150
+
+src/data/code/game/controls.2.c:
+	.data       start:0x0011B1B8 end:0x0011BBE0
+
+src/data/code/game/controls.3.c:
+	.data       start:0x0011BC08 end:0x0011BDA0
+
+src/data/code/game/controls.4.c:
+	.data       start:0x0011BEA8 end:0x0011BEBC
+
+src/data/code/game/select.c:
+	.data       start:0x00125AA0 end:0x00125B54
+
+src/data/code/game/select.2.c:
+	.data       start:0x00125B98 end:0x00125BA8
+
+src/data/code/game/select.3.c:
+	.data       start:0x00125D10 end:0x00125D6C
+
+src/data/code/game/select.3b.c:
+	.data       start:0x00125DD8 end:0x00125E44
+
+src/data/code/game/select.4.c:
+	.data       start:0x00125E70 end:0x001260C4
+
+src/data/code/game/select.5.c:
+	.data       start:0x00126618 end:0x001267C8
+
+src/data/code/game/action.c:
+	.data       start:0x00116B98 end:0x00116DF0
+
+src/data/code/game/action.2.c:
+	.data       start:0x00116F20 end:0x0011702C
+
+src/data/code/game/memcard.c:
+	.data       start:0x0011F0A0 end:0x0011F0B8
+
+src/data/code/game/memcard.2.c:
+	.data       start:0x0011F824 end:0x0011F838
+
+src/data/code/game/menu.c:
+	.data       start:0x0011FED8 end:0x00120358
+
+src/data/code/game/message.c:
+	.data       start:0x00120378 end:0x00120560
+
+src/data/code/game/message.2.c:
+	.data       start:0x00120620 end:0x00120664
+
+src/data/code/game/message.3.c:
+	.data       start:0x00120708 end:0x001208B8
+
+src/data/code/game/message.4.c:
+	.data       start:0x00120930 end:0x00120A74
+
+src/data/code/game/message.5.c:
+	.data       start:0x00120AA0 end:0x00120B30
+
+src/data/code/game/message.6.c:
+	.data       start:0x00120B88 end:0x00120D40
+
+src/data/code/game/message.7.c:
+	.data       start:0x00120D6C end:0x00120D88
+
+src/data/code/game/message.8.c:
+	.data       start:0x00120DB8 end:0x00120E28
+
+src/data/code/game/camera.c:
+	.data       start:0x00119280 end:0x00119290
+
+src/data/code/game/camera.2.c:
+	.data       start:0x00119318 end:0x00119350
+
+src/data/code/game/camera.3.c:
+	.data       start:0x00119470 end:0x0011955C
+
+src/data/code/game/camera.4.c:
+	.data       start:0x00119B20 end:0x00119B78
+
+src/data/code/game/items.c:
+	.data       start:0x0011E5B8 end:0x0011E5F0
+
+src/data/code/game/items.2.c:
+	.data       start:0x0011E870 end:0x0011E8A4
+
+src/data/code/game/items.3.c:
+	.data       start:0x0011EB4C end:0x0011EB84
+
+src/data/code/game/items.4.c:
+	.data       start:0x0011EC10 end:0x0011EC54
+
+src/data/code/game/gauntworld.c:
+	.data       start:0x0011DA68 end:0x0011DB50
+
+src/data/code/game/view.c:
+	.data       start:0x0012BAF0 end:0x0012BBC8
+
+src/data/code/game/view.2.c:
+	.data       start:0x0012BCD0 end:0x0012BD40
+
+src/data/code/game/view.3.c:
+	.data       start:0x0012BE70 end:0x0012BE80
+
+src/data/code/game/view.4.c:
+	.data       start:0x0012BF70 end:0x0012BF8C
+
+src/data/code/game/critter.c:
+	.data       start:0x0011C1F8 end:0x0011C20C
+
+src/data/code/game/critter.2.c:
+	.data       start:0x0011C2B0 end:0x0011C2C4
+
+src/data/code/game/main.c:
+	.data       start:0x0011EEB8 end:0x0011EED4
+
+src/data/code/game/main.2.c:
+	.data       start:0x0011EFB0 end:0x0011F018
+
+src/data/code/mb/mb_model.c:
+	.data       start:0x0012CCB0 end:0x0012CCF0
+
+src/data/code/game/btext.c:
+	.data       start:0x00118F88 end:0x00118FF0
+
+src/data/code/game/btext.2.c:
+	.data       start:0x00119268 end:0x0011927C
+
+src/data/code/game/tower.c:
+	.data       start:0x00129B08 end:0x00129B30
+
+src/data/code/game/tower.2.c:
+	.data       start:0x00129BB0 end:0x00129C30
+
+src/data/code/game/tower.3.c:
+	.data       start:0x00129CD4 end:0x00129CE4
+
+src/data/code/game/tower.4.c:
+	.data       start:0x00129E38 end:0x00129E68
+
+src/data/code/game/gamemain.c:
+	.data       start:0x0011D954 end:0x0011D974
+
+src/data/code/game/gamemain.2.c:
+	.data       start:0x0011D990 end:0x0011D9EC
+
+src/data/code/game/gamemain.3.c:
+	.data       start:0x0011DA50 end:0x0011DA60
+
+src/data/code/mb/inftrees.c:
+	.data       start:0x0012C708 end:0x0012C8F8
+
+src/data/code/mb/pb_frame.c:
+	.data       start:0x0012EDE8 end:0x0012EEC0
+
+src/data/code/mb/pb_frame.2.c:
+	.data       start:0x0012EF00 end:0x0012EF10
+
+src/data/code/game/boss.c:
+	.data       start:0x00118C48 end:0x00118CF0
+
+src/data/code/game/psfx.c:
+	.data       start:0x00124F48 end:0x00124FA8
+
+src/data/code/mb/ml_fmath.c:
+	.data       start:0x0012E2C0 end:0x0012E400
+
+src/data/code/game/hiscore.c:
+	.data       start:0x0011E380 end:0x0011E3E0
+
+src/data/code/mb/pb_mem.c:
+	.data       start:0x0012F0D8 end:0x0012F148
+
+src/data/code/mb/infblock.c:
+	.data       start:0x0012C538 end:0x0012C584
+
+src/data/code/mb/pb_tree.c:
+	.data       start:0x0012FA00 end:0x0012FA70
+
+src/data/code/mb/pb_window.c:
+	.data       start:0x0012FAB8 end:0x0012FAE8
+
+src/data/code/mb/pb_window.2.c:
+	.data       start:0x0012FB34 end:0x0012FB48
+
+src/data/code/mb/pb_diag.c:
+	.data       start:0x0012EBF0 end:0x0012EC64
+
+src/data/code/mb/infutil.c:
+	.data       start:0x0012C9D0 end:0x0012CA14
+
+src/data/code/game/anim_play.c:
+	.data       start:0x001170C8 end:0x001170EC
+
+src/data/code/fakeps2/fakelib.c:
+	.data       start:0x0012C1F8 end:0x0012C238
+
+src/bss/code/mb/pb_objregs.c:
+	.bss        start:0x0014EAD8 end:0x00150B90
+
+src/bss/shell3d/gcontrolpads.c:
+	.bss        start:0x00159654 end:0x00159660
+
+src/bss/code/mb/mb_main.c:
+	.bss        start:0x00147FE8 end:0x0014821C
+
+src/common/pbColorClamp.c:
+	.bss        start:0x00B8888C end:0x00B8888D
+
+src/common/MboxPrint.c:
+	.bss        start:0x00B8A110 end:0x00B8A114
+
+src/common/fonts.c:
+	.bss        start:0x00BA7E60 end:0x00BA7F08
+
+src/common/v1Cl_JT_getPrimLmap.c:
+	.bss        start:0x00BA7F60 end:0x00BA7F64
+
+src/common/objinitpos.c:
+	.bss        start:0x00BAC350 end:0x00BAC35C
+
+src/common/shop_misc_blits.c:
+	.bss        start:0x00BACA60 end:0x00BACEE0
+
+src/common/ITEMTAB_NUM.c:
+	.bss        start:0x00BADAE0 end:0x00BADAE4
+
+src/common/GenDieEffects.c:
+	.bss        start:0x00BAF280 end:0x00BAF344
+
+src/common/plyr_data_copy.c:
+	.bss        start:0x00BB4E80 end:0x00BB4F5C
+
+src/common/level_blit.c:
+	.bss        start:0x00BCD700 end:0x00BCD954
+
+src/common/quit_game.c:
+	.bss        start:0x00BCDC40 end:0x00BCDC44
+
+src/common/EmergencyMessageFlag.c:
+	.bss        start:0x00BCDC4C end:0x00BCDC4E
+
+src/common/menu_idx.c:
+	.bss        start:0x00BCDEE4 end:0x00BCDEE8
+
+src/common/OnRotator.c:
+	.bss        start:0x00BCE830 end:0x00BCE834
+
+src/common/RockFlyCenter.c:
+	.bss        start:0x00BD1040 end:0x00BD104C
+
+src/common/FirstLevel.c:
+	.bss        start:0x00BD4B80 end:0x00BD4B90
+
+src/common/WldBtm.c:
+	.bss        start:0x00BD4B94 end:0x00BD4BA8
+
+src/common/end_of_stage.c:
+	.bss        start:0x00BD4C18 end:0x00BD4C1C
+
+src/common/StopTime.c:
+	.bss        start:0x00BD4C40 end:0x00BD4C44
+
+src/common/SandglassBlit.c:
+	.bss        start:0x00BD4CC0 end:0x00BD4CD0
+
+src/common/start_of_stage.c:
+	.bss        start:0x00BD4CF0 end:0x00BD4CF4
+
+src/common/WDOG.c:
+	.bss        start:0x00BD4D1C end:0x00BD4D20
+
+src/common/timer1.c:
+	.bss        start:0x00BD4D64 end:0x00BD4D68
+
+src/common/DebugSwitches.c:
+	.bss        start:0x00BDF2B8 end:0x00BDF2C0
+
+src/common/AudioIOBusy.c:
+	.bss        start:0x00BDF720 end:0x00BDF724
+
+src/common/AudioIsStreaming.c:
+	.bss        start:0x00BDFB40 end:0x00BDFB44
+
+src/common/AudioBankLoad.c:
+	.bss        start:0x00BDFB80 end:0x00BDFB84
+
+src/common/CritterHeader.c:
+	.bss        start:0x00BDFBA0 end:0x00BDFCE4
+
+src/common/transmitter2.c:
+	.bss        start:0x00BEBFE0 end:0x00BEC4A0
+
+src/common/ds_mstr.c:
+	.bss        start:0x00BEC4C0 end:0x00BEC8C0
+
+src/common/ds_mfmt.c:
+	.bss        start:0x00BEC9C0 end:0x00BED068
+
+src/common/BossIndex.c:
+	.bss        start:0x00BED084 end:0x00BED08C
+
+src/common/good_wiz_objgrp.c:
+	.bss        start:0x00BED2A0 end:0x00BED36C
+
+src/common/oldstreampart.c:
+	.bss        start:0x00BED370 end:0x00BED378
+
+src/common/streampart.c:
+	.bss        start:0x00BED980 end:0x00BED984
+
+src/common/mono_flag.c:
+	.bss        start:0x00BEDA90 end:0x00BEDA98
+
+src/common/streambuf.c:
+	.bss        start:0x00BEDB40 end:0x00BEDBE0
+
+src/common/AtreeListPrefix.c:
+	.bss        start:0x00BEDCA0 end:0x00BEDE20
+
+src/common/_gp.c:
+	.bss        start:0x00BABF80 end:0x00BAC0E0
+
+src/common/SumnerGhostDanim.c:
+	.bss        start:0x00BAC3A8 end:0x00BAC46C
+
+src/common/shop_itemtab.c:
+	.bss        start:0x00BADB50 end:0x00BAE840
+
+src/common/PlayerModelData.c:
+	.bss        start:0x00BCDA00 end:0x00BCDC04
+
+src/common/MaxItems.c:
+	.bss        start:0x00BD12B8 end:0x00BD13B8
+
+src/common/SumnerCam.c:
+	.bss        start:0x00BD47C0 end:0x00BD48F8
+
+src/common/attn_area.c:
+	.bss        start:0x00BD4AD0 end:0x00BD4AF4
+
+src/common/QuestItemState.c:
+	.bss        start:0x00BD4B20 end:0x00BD4B60
+
+src/common/LastWorldPlayed.c:
+	.bss        start:0x00BD4BAC end:0x00BD4C04
+
+src/common/enechk_ptr.c:
+	.bss        start:0x00BDA6F8 end:0x00BDB294
+
+src/common/reads_last_frame.c:
+	.bss        start:0x00BEAEF8 end:0x00BEB238
+
+src/common/GameText.c:
+	.bss        start:0x00BEC8C0 end:0x00BEC904
+
+src/rdata/code/g3dmain.c:
+	.rdata      start:0x001142D8 end:0x00114590
+
+src/rdata/code/game/action.c:
+	.rdata      start:0x00114590 end:0x00114600
+
+src/rdata/code/game/anim.c:
+	.rdata      start:0x00114600 end:0x00114608
+
+src/rdata/code/game/anim_play.c:
+	.rdata      start:0x00114608 end:0x00114630
+
+src/rdata/code/game/attract.c:
+	.rdata      start:0x00114630 end:0x00114638
+
+src/rdata/code/game/audio.c:
+	.rdata      start:0x00114638 end:0x00114668
+
+src/rdata/code/game/auxanim.c:
+	.rdata      start:0x00114668 end:0x00114670
+
+src/rdata/code/game/auxscreen.c:
+	.rdata      start:0x00114670 end:0x001146A0
+
+src/rdata/code/game/boss.c:
+	.rdata      start:0x001146A0 end:0x001146F0
+
+src/rdata/code/game/bosscam.c:
+	.rdata      start:0x001146F0 end:0x00114770
+
+src/rdata/code/game/btext.c:
+	.rdata      start:0x00114770 end:0x00114778
+
+src/rdata/code/game/btricol.c:
+	.rdata      start:0x00114778 end:0x00114798
+
+src/rdata/code/game/camera.c:
+	.rdata      start:0x00114798 end:0x0011497C
+
+src/rdata/code/game/clock.c:
+	.rdata      start:0x0011497C end:0x00114980
+
+src/rdata/code/game/combat.c:
+	.rdata      start:0x00114980 end:0x001149B0
+
+src/rdata/code/game/controls.c:
+	.rdata      start:0x001149B0 end:0x001149D0
+
+src/rdata/code/game/critter.c:
+	.rdata      start:0x001149D0 end:0x00114A48
+
+src/rdata/code/game/dcs_ps2.c:
+	.rdata      start:0x00114A48 end:0x00114A4C
+
+src/rdata/code/game/dyngrid.c:
+	.rdata      start:0x00114A4C end:0x00114A50
+
+src/rdata/code/game/dynobjgrid.c:
+	.rdata      start:0x00114A50 end:0x00114A58
+
+src/rdata/code/game/enemy.c:
+	.rdata      start:0x00114A58 end:0x00114B08
+
+src/rdata/code/game/gamemain.c:
+	.rdata      start:0x00114B08 end:0x00114B60
+
+src/rdata/code/game/gauntworld.c:
+	.rdata      start:0x00114B60 end:0x00114B68
+
+src/rdata/code/game/items.c:
+	.rdata      start:0x00114B78 end:0x00114BE4
+
+src/rdata/code/game/lights.c:
+	.rdata      start:0x00114BE8 end:0x00114BF0
+
+src/rdata/code/game/message.c:
+	.rdata      start:0x00114BF0 end:0x00114C20
+
+src/rdata/code/game/newcam.c:
+	.rdata      start:0x00114C20 end:0x00114C2C
+
+src/rdata/code/game/player.c:
+	.rdata      start:0x00114C30 end:0x00114CA0
+
+src/rdata/code/game/pmotion.c:
+	.rdata      start:0x00114CA0 end:0x00114D10
+
+src/rdata/code/game/select.c:
+	.rdata      start:0x00114D10 end:0x00114D14
+
+src/rdata/code/game/sfx.c:
+	.rdata      start:0x00114D14 end:0x00114D58
+
+src/rdata/code/game/shop.c:
+	.rdata      start:0x00114D58 end:0x00114D80
+
+src/rdata/code/game/sounds.c:
+	.rdata      start:0x00114D80 end:0x00114D84
+
+src/rdata/code/game/view.c:
+	.rdata      start:0x00114D84 end:0x00114DA0
+
+src/rdata/code/game/worldcol.c:
+	.rdata      start:0x00114DA0 end:0x00114DB0
+
+src/rdata/code/fakeps2/fakelib.c:
+	.rdata      start:0x00114DB0 end:0x00114DD0
+
+src/rdata/code/mb/mb_blit.c:
+	.rdata      start:0x00114DD0 end:0x00114DE0
+
+src/rdata/code/mb/mb_lights.c:
+	.rdata      start:0x00114DE0 end:0x00114DEC
+
+src/rdata/code/mb/mb_main.c:
+	.rdata      start:0x00114DEC end:0x00114DF0
+
+src/rdata/code/mb/mb_math.c:
+	.rdata      start:0x00114DF0 end:0x00114E20
+
+src/rdata/code/mb/mb_model.c:
+	.rdata      start:0x00114E39 end:0x00114E40
+
+src/rdata/code/mb/mb_objects.c:
+	.rdata      start:0x00114E40 end:0x00114E60
+
+src/rdata/code/mb/mb_particle.c:
+	.rdata      start:0x00114E60 end:0x00114EC8
+
+src/rdata/code/mb/mb_poly.c:
+	.rdata      start:0x00114EC8 end:0x00114F10
+
+src/rdata/code/mb/mb_tree.c:
+	.rdata      start:0x00114F10 end:0x00114F18
+
+src/rdata/code/mb/mb_window.c:
+	.rdata      start:0x00114F18 end:0x00114F28
+
+src/rdata/code/mb/ml_ffsincos.c:
+	.rdata      start:0x00114F28 end:0x00114F38
+
+src/rdata/code/mb/ml_fmath.c:
+	.rdata      start:0x00114F38 end:0x00114FB8
+
+src/rdata/code/mb/ml_fquat.c:
+	.rdata      start:0x00114FB8 end:0x00114FD8
+
+src/rdata/code/mb/ml_timer.c:
+	.rdata      start:0x00114FD8 end:0x00114FF8
+
+src/rdata/code/mb/optmath.c:
+	.rdata      start:0x00114FF8 end:0x00114FFC
+
+src/rdata/code/mb/pb_frame.c:
+	.rdata      start:0x00115000 end:0x00115008
+
+src/rdata/code/mb/pb_objregs.c:
+	.rdata      start:0x00115008 end:0x00115030
+
+src/rdata/code/mb/pb_texture.c:
+	.rdata      start:0x00115030 end:0x00115034
+
+src/rdata/code/mb/pb_window.c:
+	.rdata      start:0x00115034 end:0x0011503C
+
+src/rdata/shell3d/g3d.c:
+	.rdata      start:0x0011503C end:0x00115040
+
+src/rdata/shell3d/g3dutils.c:
+	.rdata      start:0x00115040 end:0x00115044
+
+src/rdata/shell3d/g3dworld.c:
+	.rdata      start:0x00115044 end:0x00115048
+
+src/rdata/shell3d/gcontrolpads.c:
+	.rdata      start:0x00115048 end:0x00115050
+
+src/rdata/bigape/g3dfile.c:
+	.rdata      start:0x00115050 end:0x00115054
+
+src/rdata/bigape/g3dfrustum.c:
+	.rdata      start:0x00115054 end:0x00115058
+
+src/rdata/bigape/g3dmath3d.c:
+	.rdata      start:0x00115058 end:0x00115060
+
+src/rdata/bigape/g3dmodel.c:
+	.rdata      start:0x00115064 end:0x00115068
+
+src/rdata/bigape/g3dobj.c:
+	.rdata      start:0x00115068 end:0x0011506C
+
+src/rdata/bigape/g3drendercontext.c:
+	.rdata      start:0x0011506C end:0x00115070
+
+src/rdata/code/iop/adstream.c:
+	.rdata      start:0x00115070 end:0x00115078
+
+src/rdata/code/iop/bank.c:
+	.rdata      start:0x00115078 end:0x00115100
+
+src/bss/code/game/bosscam.c:
+	.bss        start:0x0013420C end:0x00134228
+
+src/bss/code/game/critter.c:
+	.bss        start:0x00134A78 end:0x00134A9C
+
+src/bss/code/game/gamedefs.c:
+	.bss        start:0x00135444 end:0x00135450
+
+src/bss/code/game/main.c:
+	.bss        start:0x00136240 end:0x00136268
+
+src/bss/code/game/memcard.c:
+	.bss        start:0x00136268 end:0x0013629C
+
+src/bss/code/game/menu.c:
+	.bss        start:0x0013629C end:0x001362D0
+
+src/bss/code/mb/ml_fmath.c:
+	.bss        start:0x0014E320 end:0x0014E330
+
+src/bss/code/mb/ml_timer.c:
+	.bss        start:0x0014E5D8 end:0x0014E5E4
+
+src/bss/code/mb/pb_error.c:
+	.bss        start:0x0014E634 end:0x0014E63C
+
+src/bss/code/mb/pb_tree.c:
+	.bss        start:0x00150FB0 end:0x001526DC
+
+src/bss/code/game/player.c:
+	.bss        start:0x001369F0 end:0x00136A6C
+
+src/bss/code/game/sfx.c:
+	.bss        start:0x0013733C end:0x00137340
+
+src/bss/bigape/g3dfile.c:
+	.bss        start:0x00159660 end:0x00159664
+
+src/bss/bigape/g3dfrustum.c:
+	.bss        start:0x00159664 end:0x00159668
+
+src/bss/bigape/g3dmodel.c:
+	.bss        start:0x0015978C end:0x00159790
+
+src/bss/code/mb/mb_camera.c:
+	.bss        start:0x001418B4 end:0x001418BC
+
+src/bss/code/mb/mb_objects.c:
+	.bss        start:0x00148234 end:0x00148238
+
+src/bss/code/mb/mb_model.c:
+	.bss        start:0x0014821C end:0x00148234
+
+src/bss/code/mb/pb_frame.c:
+	.bss        start:0x0014E640 end:0x0014EA68
+
+src/bss/code/game/camera.c:
+	.bss        start:0x00134270 end:0x00134394
+
+src/common/bad_model_texbits.c:
+	.bss        start:0x00BA6970 end:0x00BA6E84
+
+src/common/waitingforgif.c:
+	.bss        start:0x00BAC0E4 end:0x00BAC154
+
+src/common/DidRockFly.c:
+	.bss        start:0x00BD48FC end:0x00BD4ACC
+
+src/common/SafeRockItemIdx.c:
+	.bss        start:0x00BEAB00 end:0x00BEADB0
+
+src/bss/code/mb/ml_error.c:
+	.bss        start:0x0014D780 end:0x0014E320
+
+src/bss/unplaced/lbl_00132AB8.c:
+	.bss        start:0x00132AB8 end:0x0013309C
+
+src/bss/unplaced/lbl_0013352C.c:
+	.bss        start:0x0013352C end:0x001335F0
+
+src/bss/unplaced/lbl_0013420A.c:
+	.bss        start:0x0013420A end:0x0013420C
+
+src/bss/unplaced/lbl_00134A9C.c:
+	.bss        start:0x00134A9C end:0x00134AB8
+
+src/bss/unplaced/lbl_00134F5C.c:
+	.bss        start:0x00134F5C end:0x00134FAC
+
+src/bss/unplaced/lbl_0013500C.c:
+	.bss        start:0x0013500C end:0x00135010
+
+src/bss/unplaced/lbl_001362D0.c:
+	.bss        start:0x001362D0 end:0x00136550
+
+src/bss/unplaced/lbl_001368DC.c:
+	.bss        start:0x001368DC end:0x001368E0
+
+src/bss/unplaced/lbl_00136A6C.c:
+	.bss        start:0x00136A6C end:0x00136A98
+
+src/bss/unplaced/lbl_00136B14.c:
+	.bss        start:0x00136B14 end:0x00136B18
+
+src/bss/unplaced/lbl_00137464.c:
+	.bss        start:0x00137464 end:0x00137468
+
+src/bss/unplaced/lbl_00137C1C.c:
+	.bss        start:0x00137C1C end:0x00137C20
+
+src/bss/unplaced/lbl_00138314.c:
+	.bss        start:0x00138314 end:0x00139978
+
+src/bss/unplaced/lbl_001418BC.c:
+	.bss        start:0x001418BC end:0x001418C8
+
+src/bss/unplaced/lbl_00147FE4.c:
+	.bss        start:0x00147FE4 end:0x00147FE8
+
+src/bss/unplaced/lbl_0014D75C.c:
+	.bss        start:0x0014D75C end:0x0014D764
+
+src/bss/unplaced/lbl_0014E5E4.c:
+	.bss        start:0x0014E5E4 end:0x0014E634
+
+src/bss/unplaced/lbl_0014E63C.c:
+	.bss        start:0x0014E63C end:0x0014E640
+
+src/bss/unplaced/lbl_0014EAB6.c:
+	.bss        start:0x0014EAB6 end:0x0014EAB8
+
+src/bss/unplaced/lbl_0014EAD4.c:
+	.bss        start:0x0014EAD4 end:0x0014EAD8
+
+src/bss/unplaced/lbl_001526F4.c:
+	.bss        start:0x001526F4 end:0x001526F8
+
+src/bss/unplaced/lbl_00152E24.c:
+	.bss        start:0x00152E24 end:0x001592D0
+
+src/bss/unplaced/lbl_00159644.c:
+	.bss        start:0x00159644 end:0x00159654
+
+src/bss/unplaced/lbl_00159668.c:
+	.bss        start:0x00159668 end:0x0015978C
+
+src/bss/unplaced/lbl_00159790.c:
+	.bss        start:0x00159790 end:0x001598B0
+
+src/bss/unplaced/lbl_00159A2C.c:
+	.bss        start:0x00159A2C end:0x00159A30
+
+src/bss/unplaced/lbl_001A5C74.c:
+	.bss        start:0x001A5C74 end:0x001A5C78
+
+src/bss/unplaced/lbl_001A5C94.c:
+	.bss        start:0x001A5C94 end:0x001A5C98
+
+src/bss/unplaced/lbl_001A7CB4.c:
+	.bss        start:0x001A7CB4 end:0x001A8400
+
+src/common/lbl_00B88400.c:
+	.bss        start:0x00B88400 end:0x00B8888C
+
+src/common/lbl_00B8888D.c:
+	.bss        start:0x00B8888D end:0x00B88960
+
+src/common/lbl_00B88FD8.c:
+	.bss        start:0x00B88FD8 end:0x00B898A0
+
+src/common/lbl_00B8A0A0.c:
+	.bss        start:0x00B8A0A0 end:0x00B8A110
+
+src/common/lbl_00B8A114.c:
+	.bss        start:0x00B8A114 end:0x00B8A120
+
+src/common/lbl_00B8ED20.c:
+	.bss        start:0x00B8ED20 end:0x00B8ED40
+
+src/common/lbl_00B93940.c:
+	.bss        start:0x00B93940 end:0x00B93960
+
+src/common/lbl_00BA6960.c:
+	.bss        start:0x00BA6960 end:0x00BA6970
+
+src/common/lbl_00BA6E84.c:
+	.bss        start:0x00BA6E84 end:0x00BA6EA0
+
+src/common/lbl_00BA7E48.c:
+	.bss        start:0x00BA7E48 end:0x00BA7E60
+
+src/common/lbl_00BA7F08.c:
+	.bss        start:0x00BA7F08 end:0x00BA7F60
+
+src/common/lbl_00BA7F64.c:
+	.bss        start:0x00BA7F64 end:0x00BA7F80
+
+src/common/lbl_00BAC0E0.c:
+	.bss        start:0x00BAC0E0 end:0x00BAC0E4
+
+src/common/lbl_00BAC154.c:
+	.bss        start:0x00BAC154 end:0x00BAC350
+
+src/common/lbl_00BAC35C.c:
+	.bss        start:0x00BAC35C end:0x00BAC3A8
+
+src/common/lbl_00BAC46C.c:
+	.bss        start:0x00BAC46C end:0x00BAC5C0
+
+src/common/lbl_00BADAE4.c:
+	.bss        start:0x00BADAE4 end:0x00BADB50
+
+src/common/lbl_00BAF278.c:
+	.bss        start:0x00BAF278 end:0x00BAF280
+
+src/common/lbl_00BAF344.c:
+	.bss        start:0x00BAF344 end:0x00BAF360
+
+src/common/lbl_00BB2F60.c:
+	.bss        start:0x00BB2F60 end:0x00BB3D20
+
+src/common/lbl_00BB4D20.c:
+	.bss        start:0x00BB4D20 end:0x00BB4E80
+
+src/common/lbl_00BB4F5C.c:
+	.bss        start:0x00BB4F5C end:0x00BB4F60
+
+src/common/lbl_00BCD460.c:
+	.bss        start:0x00BCD460 end:0x00BCD700
+
+src/common/lbl_00BCD954.c:
+	.bss        start:0x00BCD954 end:0x00BCDA00
+
+src/common/lbl_00BCDC04.c:
+	.bss        start:0x00BCDC04 end:0x00BCDC40
+
+src/common/lbl_00BCDC44.c:
+	.bss        start:0x00BCDC44 end:0x00BCDC4C
+
+src/common/lbl_00BCDC4E.c:
+	.bss        start:0x00BCDC4E end:0x00BCDEE4
+
+src/common/lbl_00BCDEE8.c:
+	.bss        start:0x00BCDEE8 end:0x00BCDFC0
+
+src/common/lbl_00BCE834.c:
+	.bss        start:0x00BCE834 end:0x00BCE840
+
+src/common/lbl_00BD104C.c:
+	.bss        start:0x00BD104C end:0x00BD12B8
+
+src/common/lbl_00BD13B8.c:
+	.bss        start:0x00BD13B8 end:0x00BD13C0
+
+src/common/lbl_00BD48F8.c:
+	.bss        start:0x00BD48F8 end:0x00BD48FC
+
+src/common/lbl_00BD4ACC.c:
+	.bss        start:0x00BD4ACC end:0x00BD4AD0
+
+src/common/lbl_00BD4AF4.c:
+	.bss        start:0x00BD4AF4 end:0x00BD4B20
+
+src/common/lbl_00BD4B60.c:
+	.bss        start:0x00BD4B60 end:0x00BD4B80
+
+src/common/lbl_00BD4B90.c:
+	.bss        start:0x00BD4B90 end:0x00BD4B94
+
+src/common/lbl_00BD4BA8.c:
+	.bss        start:0x00BD4BA8 end:0x00BD4BAC
+
+src/common/lbl_00BD4C04.c:
+	.bss        start:0x00BD4C04 end:0x00BD4C18
+
+src/common/lbl_00BD4C1C.c:
+	.bss        start:0x00BD4C1C end:0x00BD4C40
+
+src/common/lbl_00BD4C44.c:
+	.bss        start:0x00BD4C44 end:0x00BD4CC0
+
+src/common/lbl_00BD4CD0.c:
+	.bss        start:0x00BD4CD0 end:0x00BD4CF0
+
+src/common/lbl_00BD4CF4.c:
+	.bss        start:0x00BD4CF4 end:0x00BD4D1C
+
+src/common/lbl_00BD4D20.c:
+	.bss        start:0x00BD4D20 end:0x00BD4D64
+
+src/common/lbl_00BD4D68.c:
+	.bss        start:0x00BD4D68 end:0x00BD4D80
+
+src/common/lbl_00BDA6F4.c:
+	.bss        start:0x00BDA6F4 end:0x00BDA6F8
+
+src/common/lbl_00BDB294.c:
+	.bss        start:0x00BDB294 end:0x00BDB2A0
+
+src/common/lbl_00BDF2A0.c:
+	.bss        start:0x00BDF2A0 end:0x00BDF2B8
+
+src/common/lbl_00BDF2C0.c:
+	.bss        start:0x00BDF2C0 end:0x00BDF300
+
+src/common/lbl_00BDF700.c:
+	.bss        start:0x00BDF700 end:0x00BDF720
+
+src/common/lbl_00BDF724.c:
+	.bss        start:0x00BDF724 end:0x00BDF740
+
+src/common/lbl_00BDFB44.c:
+	.bss        start:0x00BDFB44 end:0x00BDFB80
+
+src/common/lbl_00BDFB84.c:
+	.bss        start:0x00BDFB84 end:0x00BDFBA0
+
+src/common/lbl_00BDFCE4.c:
+	.bss        start:0x00BDFCE4 end:0x00BDFD00
+
+src/common/lbl_00BEADB0.c:
+	.bss        start:0x00BEADB0 end:0x00BEAEF8
+
+src/common/lbl_00BEB238.c:
+	.bss        start:0x00BEB238 end:0x00BEBFE0
+
+src/common/lbl_00BEC4A0.c:
+	.bss        start:0x00BEC4A0 end:0x00BEC4C0
+
+src/common/lbl_00BEC904.c:
+	.bss        start:0x00BEC904 end:0x00BEC9C0
+
+src/common/lbl_00BED068.c:
+	.bss        start:0x00BED068 end:0x00BED084
+
+src/common/lbl_00BED08C.c:
+	.bss        start:0x00BED08C end:0x00BED2A0
+
+src/common/lbl_00BED36C.c:
+	.bss        start:0x00BED36C end:0x00BED370
+
+src/common/lbl_00BED378.c:
+	.bss        start:0x00BED378 end:0x00BED980
+
+src/common/lbl_00BED984.c:
+	.bss        start:0x00BED984 end:0x00BEDA90
+
+src/common/lbl_00BEDA98.c:
+	.bss        start:0x00BEDA98 end:0x00BEDB40
+
+src/common/lbl_00BEDBE0.c:
+	.bss        start:0x00BEDBE0 end:0x00BEDCA0
+
+src/common/lbl_00BEDE20.c:
+	.bss        start:0x00BEDE20 end:0x00BF271C

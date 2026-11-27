@@ -1,0 +1,23 @@
+#@ datagen 1
+#@ unit src/data/code/game/camera.2.c .data 0x00119318 0x00119350
+#@ var itemname 0x00119318 0x38
+/* Initialised data of code/game/camera.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00119290[];
+extern char lbl_00119298[];
+extern char lbl_001192A0[];
+extern char lbl_001192AC[];
+extern char lbl_001192B8[];
+extern char lbl_001192C4[];
+extern char lbl_001192CC[];
+extern char lbl_001192D4[];
+extern char lbl_001192DC[];
+extern char lbl_001192E8[];
+extern char lbl_001192F0[];
+extern char lbl_001192FC[];
+extern char lbl_00119308[];
+extern char lbl_00119310[];
+
+char *itemname[0xe] = {lbl_00119290, lbl_00119298, lbl_001192A0, lbl_001192AC, lbl_001192B8, lbl_001192C4, lbl_001192CC, lbl_001192D4, lbl_001192DC, lbl_001192E8, lbl_001192F0, lbl_001192FC, lbl_00119308, lbl_00119310}; /* not in the PDB; every word is an address or 0, so a pointer table */

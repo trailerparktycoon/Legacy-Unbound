@@ -1,0 +1,71 @@
+# Pad script for replay_check.py (format: docs/xapi.md). Frame numbers are
+# for the boot path on the fixed clock: title, Start, New, a one-letter
+# name, the first character, the Tower's opening text, then walking about
+# the Tower (which leads into a hint scroll). Port 0 only.
+0    0 NONE
+200  0 START                   # "Press START"
+260  0 NONE
+300  0 A                       # Start
+360  0 NONE
+400  0 A                       # New
+460  0 NONE
+620  0 UP                      # name: "A"
++6   0 NONE
++20  0 RIGHT                   # to END
++6   0 NONE
++20  0 A                       # accept the name
++6   0 NONE
+758 0 A                       # A every 66 frames: the character, then the opening text and the hint
+764 0 NONE
+824 0 A
+830 0 NONE
+890 0 A
+896 0 NONE
+956 0 A
+962 0 NONE
+1022 0 A
+1028 0 NONE
+1088 0 A
+1094 0 NONE
+1154 0 A
+1160 0 NONE
+1220 0 A
+1226 0 NONE
+1286 0 A
+1292 0 NONE
+1352 0 A
+1358 0 NONE
+1418 0 A
+1424 0 NONE
+1484 0 A
+1490 0 NONE
+1550 0 A
+1556 0 NONE
+1616 0 A
+1622 0 NONE
+1682 0 A
+1688 0 NONE
+1748 0 A
+1754 0 NONE
+1814 0 A
+1820 0 NONE
+1880 0 A
+1886 0 NONE
+1946 0 A
+1952 0 NONE
+2012 0 A
+2018 0 NONE
+2078 0 A
+2084 0 NONE
+2144 0 A
+2150 0 NONE
+2200 0 LY=32767                # walk
++60  0 LX=32767
++60  0 LY=-32768 A             # walk and attack
++60  0 LX=-32768 B             # magic
++60  0 LX=20000 LY=20000 A
++90  0 RX=32767 X
++60  0 NONE
++30  0 LY=32767 A
++120 0 LX=-32768 LY=-32768
++120 0 NONE

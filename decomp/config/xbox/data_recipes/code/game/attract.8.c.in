@@ -1,0 +1,19 @@
+#@ datagen 1
+#@ unit src/data/code/game/attract.8.c .data 0x001185AC 0x001185D4
+#@ var credit_text3 0x001185AC 0x28
+/* Initialised data of code/game/attract.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00118528[];
+extern char lbl_0011852C[];
+extern char lbl_00118548[];
+extern char lbl_0011854C[];
+extern char lbl_00118558[];
+extern char lbl_00118564[];
+extern char lbl_00118574[];
+extern char lbl_00118578[];
+extern char lbl_0011858C[];
+extern char lbl_0011859C[];
+
+char *credit_text3[0xa] = {lbl_00118528, lbl_0011852C, lbl_00118548, lbl_0011854C, lbl_00118558, lbl_00118564, lbl_00118574, lbl_00118578, lbl_0011858C, lbl_0011859C}; /* every word is an address or 0, so a pointer table */

@@ -1,0 +1,18 @@
+# Extra cl flags for single units, on top of configure.py's CFLAGS
+# (docs/build.md). One `unit: flags` per line.
+#
+# src/code/game/movie.c: /GX
+src/code/g3dmain.3.cpp: /GX
+src/code/g3dmain.4.cpp: /GX
+src/code/game/shop_10.c: /Os
+src/code/game/auxscreen_3b.c: /Os
+src/code/game/auxscreen_4b.c: /Os
+src/code/game/critter.0b.c: /Os
+src/code/game/gauntworld.2b.c: /Os
+src/code/game/gauntworld.4c.c: /Os
+src/code/mb/ml_fmath.8.c: /Os
+src/code/mb/ml_fmath.9.c: /Os
+src/code/mb/ml_fmath.10.c: /Os
+src/code/game/items.15b.c: /Os
+src/code/game/camera.23b.c: /Os
+src/code/game/select.8.c: /Os

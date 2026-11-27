@@ -1,0 +1,17 @@
+#@ datagen 1
+#@ unit src/data/code/game/select.3b.c .data 0x00125DD8 0x00125E44
+#@ var lbl_00125DD8 0x00125DD8 0x6C
+/* Initialised data of code/game/select.c, 0x125DD8-0x125E44: the New/Load
+ * menu entries (sel_def_menu's and setup_sel_menu's mode 0 table), so that
+ * 64-bit builds get them in the host layout. Its strings stay in asm. */
+
+#include "game/options.h"
+
+extern char lbl_00125DCC[]; /* "${cstr@0x00125DCC}" */
+extern char lbl_00125DD0[]; /* "${cstr@0x00125DD0}" */
+
+OPTMENU_ENTRY lbl_00125DD8[3] = {
+    {lbl_00125DCC, ${u32@0x00125DDC:d}, ${u32@0x00125DE0:d}, ${u32@0x00125DE4:d}, ${u32@0x00125DE8:x}, ${u32@0x00125DEC:d}, ${u32@0x00125DF0:d}, ${u32@0x00125DF4:d}, ${u32@0x00125DF8:d}},
+    {lbl_00125DD0, ${u32@0x00125E00:d}, ${u32@0x00125E04:d}, ${u32@0x00125E08:d}, ${u32@0x00125E0C:x}, ${u32@0x00125E10:d}, ${u32@0x00125E14:d}, ${u32@0x00125E18:d}, ${u32@0x00125E1C:d}},
+    {${u32@0x00125E20:d}, ${u32@0x00125E24:d}, ${u32@0x00125E28:d}, ${u32@0x00125E2C:d}, ${u32@0x00125E30:x}, ${u32@0x00125E34:d}, ${u32@0x00125E38:d}, ${u32@0x00125E3C:d}, ${u32@0x00125E40:d}},
+}; /* type not in the PDB; OPTMENU_ENTRY (game/options.h), as C uses it */

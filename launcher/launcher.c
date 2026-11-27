@@ -1,0 +1,320 @@
+/* gdl-launcher: the window (launcher_gui.c), or with --cli a job with no
+ * window, for scripts and CI:
+ *
+ *   gdl-launcher --cli paths              where the game, its files and gdl.ini are
+ *   gdl-launcher --cli hw                 this PC's screen and graphics card
+ *   gdl-launcher --cli get <setting>      GDL_VSYNC or video.vsync
+ *   gdl-launcher --cli set <setting> <value>
+ *   gdl-launcher --cli play               start the game and wait for it
+ *   gdl-launcher --cli screenshot <state|all> <png|dir> [scale] [seconds]
+ *   gdl-launcher --cli icon <ico>         the app icon (launcher/app.ico)
+ *   gdl-launcher --dev                    the window, with the HD texture review
+ *   gdl-launcher --cli texpack fetch      download the upscaler (docs/hd-textures.md)
+ *   gdl-launcher --cli texpack build <pc|switch> [model] [pack]
+ *   gdl-launcher --cli texpack info [pack]
+ *   gdl-launcher --cli texpack review <folder> <png> [scale] [texture]   the review screen, real files
+ *   gdl-launcher --cli texpack scan       count the disc's textures (GDL_SCAN_KEYS=1 lists them)
+ *   gdl-launcher --cli version            this build's version and release feed
+ *   gdl-launcher --cli update check       is there a newer release (docs/updater.md)
+ *   gdl-launcher --cli update apply       download, check and swap it in (no restart)
+ */
+#include "gdl_platform.h"
+#include "launcher_core.h"
+#include "launcher_gui.h"
+#include "lc_update.h"
+#include "texpack_build.h"
+#include "texpack_review.h"
+#include "texpack_disc.h"
+#include "ui_icon.h"
+
+#include <SDL.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+/* A setting by its environment name or as section.key. */
+static const GdlSetting *find(const char *name)
+{
+    int i;
+
+    for (i = 0; i < gdl_setting_count(); i++) {
+        const GdlSetting *s = gdl_setting_at(i);
+        char sk[96];
+        snprintf(sk, sizeof sk, "%s.%s", s->section, s->key);
+        if (!SDL_strcasecmp(s->env, name) || !SDL_strcasecmp(sk, name))
+            return s;
+    }
+    fprintf(stderr, "launcher: no setting %s\n", name);
+    return NULL;
+}
+
+static TpBuildOpts tp_opts;
+static TpProgress tp_pr;
+
+static int SDLCALL tp_thread(void *u)
+{
+    (void)u;
+    return tp_build(&tp_opts, &tp_pr);
+}
+
+static int scan_n;
+static uint64_t scan_px;
+static char scan_dir[256];
+
+static int scan_cb(void *u, uint64_t key, int w, int h, const unsigned char *rgba, const char *dir)
+{
+    (void)u;
+    if (getenv("GDL_SCAN_KEYS")) {
+        /* With the share of its visible pixels that are part see-through
+         * (soft edges, glows, smoke), for choosing models. */
+        int i, vis = 0, soft = 0, levels = 0;
+        unsigned char seen[256] = {0};
+        for (i = 0; i < w * h; i++) {
+            int a = rgba[i * 4 + 3];
+            vis += a > 0;
+            soft += a > 8 && a < 248;
+            levels += !seen[a];
+            seen[a] = 1;
+        }
+        printf("%016llx %dx%d %s %.3f %d %d\n", (unsigned long long)key, w, h, dir, vis ? (double)soft / vis : 0.0,
+               soft, levels);
+    }
+    else if (strncmp(dir, scan_dir, strlen(scan_dir)) != 0 || !scan_dir[0]) {
+        snprintf(scan_dir, sizeof scan_dir, "%.*s", (int)strcspn(dir, "/\\"), dir);
+        printf("%s\n", scan_dir);
+    }
+    scan_n++;
+    scan_px += (uint64_t)w * h;
+    return 0;
+}
+
+static int cli_texpack(int argc, char **argv)
+{
+    const char *sub = argc > 3 ? argv[3] : "";
+
+    if (!strcmp(sub, "fetch")) {
+        char err[512];
+        if (tp_fetch_upscaler(lc_upscaler_dir(), NULL, err, sizeof err) != 0) {
+            fprintf(stderr, "launcher: %s\n", err);
+            return 1;
+        }
+        printf("%s\n", tp_upscaler_exe(lc_upscaler_dir()));
+        return 0;
+    }
+    if (!strcmp(sub, "review") && argc > 5)
+        return launcher_gui_review_shot(argv[4], argv[5], argc > 6 ? (float)atof(argv[6]) : 1.0f,
+                                        argc > 7 ? atoi(argv[7]) : 0) != 0;
+    if (!strcmp(sub, "scan")) {
+        int n = tp_disc_walk(lc_disc_dir(), scan_cb, NULL);
+        printf("%d textures, %.1f megapixels, in %s\n", n, scan_px / 1e6, lc_disc_dir());
+        return n < 0;
+    }
+    if (!strcmp(sub, "info")) {
+        const char *path = argc > 4 ? argv[4] : lc_hd_pack(0);
+        int count, scale;
+        uint64_t bytes;
+        if (tp_pack_info(path, &count, &scale, &bytes) != 0) {
+            fprintf(stderr, "launcher: %s is not a texture pack\n", path);
+            return 1;
+        }
+        printf("%s: %d textures, %dx, %.1f MB\n", path, count, scale, bytes / 1048576.0);
+        return 0;
+    }
+    if (!strcmp(sub, "build") && argc > 4) {
+        static const char *const stages[] = {"reading", "upscaling", "packing", "done"};
+        int nx = !strcmp(argv[4], "switch");
+        SDL_Thread *th;
+        Uint32 last = 0;
+        tp_opts.disc_dir = lc_disc_dir();
+        tp_opts.work_dir = lc_hd_work_dir();
+        tp_opts.upscaler_dir = lc_upscaler_dir();
+        tp_opts.model = argc > 5 ? argv[5] : tp_models[0].name;
+        tp_opts.out_path = argc > 6 ? argv[6] : lc_hd_pack(nx);
+        tp_opts.scale = nx ? 2 : 4;
+        {
+            /* The shipped picks, then GDL_HD_CHOICES or the player's own file. */
+            int sh;
+            const char *env = getenv("GDL_HD_CHOICES");
+            static char path[1100];
+            snprintf(path, sizeof path, "%s", env && *env ? env : tr_choices_target(0, &sh));
+            tp_opts.choices = path;
+            tp_opts.choices_base = tr_shipped();
+        }
+        /* The Switch's pack comes from the PC's when there is one. */
+        if (nx && argc <= 5 && tp_pack_info(lc_hd_pack(0), &(int){0}, &(int){0}, &(uint64_t){0}) == 0)
+            tp_opts.from_pack = lc_hd_pack(0);
+        {
+            char dir[1100];
+            size_t n;
+            snprintf(dir, sizeof dir, "%s", tp_opts.out_path);
+            n = strlen(dir);
+            while (n > 0 && dir[n - 1] != '/' && dir[n - 1] != '\\')
+                dir[--n] = 0;
+            if (n > 0)
+                tp_mkdirs(dir);
+        }
+        th = SDL_CreateThread(tp_thread, "texpack", NULL);
+        while (!tp_pr.finished) {
+            SDL_Delay(200);
+            if (SDL_GetTicks() - last >= 2000) {
+                last = SDL_GetTicks();
+                printf("%s %d/%d\n", stages[tp_pr.stage], tp_pr.done, tp_pr.total);
+                fflush(stdout);
+            }
+        }
+        SDL_WaitThread(th, NULL);
+        if (tp_pr.result != 0) {
+            fprintf(stderr, "launcher: %s\n", tp_pr.err[0] ? tp_pr.err : "cancelled");
+            return 1;
+        }
+        printf("%s: %d textures, %.1f MB\n", tp_opts.out_path, tp_pr.textures, tp_pr.bytes / 1048576.0);
+        return 0;
+    }
+    fprintf(stderr, "usage: gdl-launcher --cli texpack fetch | scan | build <pc|switch> [model] [pack] | info [pack]\n");
+    return 2;
+}
+
+/* --cli update check|apply: 0 when up to date or updated, 1 on an error.
+ * A dev build says so and never asks the feed (GDL_UPDATE_CURRENT stands
+ * in for the version in tests). */
+static int cli_update(int apply)
+{
+    static LcUpdate u;
+    const char *cur = gdl_update_current();
+
+    if (!gdl_version_is_release(cur)) {
+        printf("version   %s\nthis is a dev build (GDL_VERSION=dev), which never updates\n", cur);
+        return 0;
+    }
+    if (lc_update_check(&u) != 0) {
+        fprintf(stderr, "launcher: update check: %s\n", u.err);
+        return 1;
+    }
+    printf("version   %s\nlatest    %s\n", cur, u.version);
+    if (u.state != LU_AVAILABLE) {
+        printf("up to date\n");
+        return 0;
+    }
+    if (!apply || lc_update_notify_only()) {
+        printf("update available: v%s\n", u.version);
+        if (lc_update_page(&u)[0])
+            printf("release   %s\n", lc_update_page(&u));
+        if (apply)
+            printf("notify only ([update] mode): nothing was downloaded\n");
+        return 0;
+    }
+    if (lc_update_apply(&u) != 0) {
+        fprintf(stderr, "launcher: update: %s\n", u.err);
+        return 1;
+    }
+    printf("updated to v%s: %s\nstart the launcher again to use it\n", u.version, u.applied);
+    return 0;
+}
+
+static int cli(int argc, char **argv)
+{
+    const char *cmd = argc > 2 ? argv[2] : "";
+    const GdlSetting *s;
+
+    if (!strcmp(cmd, "icon") && argc > 3)
+        return ui_icon_write_ico(argv[3]) != 0;
+    if (!strcmp(cmd, "screenshot") && argc > 4) {
+        float scale = argc > 5 ? (float)atof(argv[5]) : 1.0f;
+        double t = argc > 6 ? atof(argv[6]) : 10.0;
+        int i, bad = 0;
+        if (strcmp(argv[3], "all") != 0)
+            return launcher_gui_screenshot(argv[3], argv[4], scale, t) != 0;
+        for (i = 0; launcher_gui_states[i]; i++) {
+            char path[1024];
+            snprintf(path, sizeof path, "%s/launcher-%s.png", argv[4], launcher_gui_states[i]);
+            if (launcher_gui_screenshot(launcher_gui_states[i], path, scale, t) != 0) {
+                fprintf(stderr, "launcher: %s didn't render\n", launcher_gui_states[i]);
+                bad = 1;
+            } else {
+                printf("%s\n", path);
+            }
+        }
+        return bad;
+    }
+    gdl_config_load();
+    if (!strcmp(cmd, "paths")) {
+        const char *exe = lc_game_exe();
+        printf("launcher  %s\nroot      %s\ndisc      %s (%s)\ngame      %s\nsettings  %s\n", lc_exe_dir(),
+               lc_root(), lc_disc_where(),
+               lc_has_disc() ? "found" : "not found: disc\\ or gdl.iso next to the launcher",
+               exe[0] ? exe : "(not built)", gdl_config_path()[0] ? gdl_config_path() : "(none)");
+        return 0;
+    }
+    if (!strcmp(cmd, "hw")) {
+        LcHardware hw;
+        double fps;
+        SDL_Init(SDL_INIT_VIDEO);
+        lc_hardware(&hw, 1, 0);
+        fps = lc_vsync_fps(hw.hz);
+        printf("renderer  %s\nscreen    %dx%d %d Hz\nvsync     %s", hw.renderer[0] ? hw.renderer : "(unknown)",
+               hw.screen_w, hw.screen_h, hw.hz, fps > 0 ? "suits it" : "stays off at this refresh");
+        if (fps > 0)
+            printf(" (%.2f fps)", fps);
+        printf("\n");
+        SDL_Quit();
+        return 0;
+    }
+    if (!strcmp(cmd, "get") && argc > 3) {
+        if (!(s = find(argv[3])))
+            return 1;
+        printf("%s\n", gdl_setting_saved(s->env));
+        return 0;
+    }
+    if (!strcmp(cmd, "set") && argc > 4) {
+        if (!(s = find(argv[3])))
+            return 1;
+        return gdl_setting_save(s->env, argv[4]) != 0;
+    }
+    if (!strcmp(cmd, "texpack"))
+        return cli_texpack(argc, argv);
+    if (!strcmp(cmd, "version")) {
+        const char *s = gdl_setting("GDL_UPDATE_URL");
+        printf("version   %s\nfeed      %s\nupdates   %s\n", gdl_version(), gdl_update_url(s),
+               gdl_update_mode(gdl_setting("GDL_UPDATE_MODE")));
+        return 0;
+    }
+    if (!strcmp(cmd, "update") && argc > 3 && (!strcmp(argv[3], "check") || !strcmp(argv[3], "apply")))
+        return cli_update(!strcmp(argv[3], "apply"));
+    if (!strcmp(cmd, "play")) {
+        char err[600];
+        int code = 0;
+        if (lc_play(err, sizeof err, 1, &code) != 0) {
+            fprintf(stderr, "launcher: %s\n", err);
+            return 1;
+        }
+        return code;
+    }
+    fprintf(stderr, "usage: gdl-launcher --cli paths | hw | get <setting> | set <setting> <value> | play |\n"
+                    "       screenshot <state|all> <png|dir> [scale] [seconds] | version | update check|apply\n");
+    return 2;
+}
+
+int main(int argc, char **argv)
+{
+    /* What the last update left: the swapped-out launcher and the rest. */
+    lc_update_cleanup();
+    if (argc > 1 && !strcmp(argv[1], "--cli")) {
+#ifdef _WIN32
+        /* A window program has no console: print to the one it ran from,
+         * unless the output already goes to a file or a pipe. */
+        DWORD t = GetFileType(GetStdHandle(STD_OUTPUT_HANDLE));
+        if (t != FILE_TYPE_DISK && t != FILE_TYPE_PIPE && AttachConsole(ATTACH_PARENT_PROCESS)) {
+            freopen("CONOUT$", "w", stdout);
+            freopen("CONOUT$", "w", stderr);
+        }
+#endif
+        return cli(argc, argv);
+    }
+    if (argc > 1 && !strcmp(argv[1], "--dev"))
+        launcher_gui_set_dev(1);
+    return launcher_gui_run();
+}

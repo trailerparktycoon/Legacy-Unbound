@@ -1,0 +1,33 @@
+#@ datagen 1
+#@ unit src/data/code/game/hiscore.c .data 0x0011E380 0x0011E3E0
+#@ var default_names 0x0011E380 0x50
+#@ var hs_name_column 0x0011E3D0 0x8
+#@ var hs_name_cx 0x0011E3D8 0x8
+/* Initialised data of code/game/hiscore.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0011E2E8[];
+extern char lbl_0011E2F0[];
+extern char lbl_0011E2F8[];
+extern char lbl_0011E300[];
+extern char lbl_0011E308[];
+extern char lbl_0011E310[];
+extern char lbl_0011E318[];
+extern char lbl_0011E320[];
+extern char lbl_0011E328[];
+extern char lbl_0011E32C[];
+extern char lbl_0011E334[];
+extern char lbl_0011E33C[];
+extern char lbl_0011E344[];
+extern char lbl_0011E34C[];
+extern char lbl_0011E350[];
+extern char lbl_0011E358[];
+extern char lbl_0011E360[];
+extern char lbl_0011E368[];
+extern char lbl_0011E370[];
+extern char lbl_0011E378[];
+
+char *default_names[0x14] = {lbl_0011E2E8, lbl_0011E2F0, lbl_0011E2F8, lbl_0011E300, lbl_0011E308, lbl_0011E310, lbl_0011E318, lbl_0011E320, lbl_0011E328, lbl_0011E32C, lbl_0011E334, lbl_0011E33C, lbl_0011E344, lbl_0011E34C, lbl_0011E350, lbl_0011E358, lbl_0011E360, lbl_0011E368, lbl_0011E370, lbl_0011E378}; /* every word is an address or 0, so a pointer table */
+unsigned int hs_name_column[0x2] = {${u32@0x0011E3D0:x}, ${u32@0x0011E3D4:x}}; /* type not in the PDB */
+unsigned int hs_name_cx[0x2] = {${u32@0x0011E3D8:x}, ${u32@0x0011E3DC:x}}; /* type not in the PDB */

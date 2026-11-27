@@ -1,0 +1,197 @@
+# Updates
+
+Release builds update themselves from the project's GitHub releases: the
+PC launcher replaces its own files, and gdl.nro on the Switch replaces
+itself from the start screen. Dev builds never look and never offer an
+update. Releases are prebuilt binaries with no game data.
+
+Updates replace program files only. They never delete, overwrite or move
+anything else: saves, `gdl.ini`, `env.txt`, the player's disc, HD texture
+packs, and the data tables built from the player's disc on first run,
+wherever those live (the user folder, `%APPDATA%\gdl-port\gdl` on the PC;
+beside a portable install; `sdmc:/switch/gdl/` and its `user/` on the
+Switch, even when gdl.nro sits in that folder). This holds by
+construction: the PC writes only the allow-listed names below in the
+launcher's folder plus its own `update\`, and the Switch writes only
+`gdl.nro.new` beside the running NRO and then swaps that one file.
+First-run data must never use one of those names.
+
+## Versions
+
+`-DGDL_VERSION=1.2.0` at configure time bakes the version into
+gdl-launcher.exe, gdl.exe and gdl.nro (and gdl.nro's NACP). The default is
+`dev`. Versions are dotted integers, compared part by part (`1.10` is
+newer than `1.9`); a release tag may have a leading `v`. `gdl-launcher
+--cli version` prints the version and the feed, and the game builds log
+`gdl: version ...` at start.
+
+## Apply or notify
+
+`-DGDL_UPDATE_MODE=apply` (the default) downloads, checks and installs a
+newer release as below. `notify` only says there is one and points at
+its release page (the feed's `html_url`), for releases that ship source
+without prebuilt binaries: the launcher's banner button opens the page
+in the browser, `--cli update apply` prints it and downloads nothing, and
+the Switch's start screen shows the link. `GDL_UPDATE_MODE` or
+`[update] mode` in gdl.ini overrides the build's choice. The check is the
+same in both modes; only `lc_update_apply` (PC) and the start screen's
+update page (Switch) branch on it.
+
+## The feed
+
+`GDL_UPDATE_REPO` (default `trailerparktycoon/Legacy-Unbound`) gives
+`https://api.github.com/repos/<repo>/releases/latest`; `GDL_UPDATE_URL`
+at configure time replaces it. At run time `GDL_UPDATE_URL` in the
+environment or `[update] url` in gdl.ini replaces both, which is how the
+tests point at a mock feed. `[update] check = 0` (`GDL_UPDATE_CHECK=0`)
+stops the look at start.
+
+A private repo needs a token: `GDL_UPDATE_TOKEN`, or the first line of
+`update-token.txt` in the user folder. No build ever contains one. The
+token goes only to `https://api.github.com`: redirects are followed one
+hop at a time (src/update/update_http.c), and an asset is fetched through
+its API URL, whose redirect to the download host carries no token.
+
+A release holds, as assets:
+
+| File | Installed on |
+|---|---|
+| gdl-launcher.exe, gdl.exe, SDL2.dll (when SDL2 is a DLL) and FFmpeg's avformat-61.dll, avcodec-61.dll, avutil-59.dll, swresample-5.dll (if the build made them) | the PC, next to the launcher |
+| gdl.nro | the Switch, in place of the running NRO |
+| LICENSE.txt, NOTICE.md, Lato-OFL.txt, NewRocker-OFL.txt, LICENSE-bc7enc.txt, SDL2-LICENSE.txt, THIRD_PARTY.md, FFmpeg-LGPL-2.1.txt | the PC |
+| ffmpeg-7.1.5.tar.xz (when a build used FFmpeg) | not installed: the LGPL's source, carried with the release (THIRD_PARTY.md) |
+| SHA256SUMS | checked against, never installed |
+
+Every downloaded file must be listed in SHA256SUMS with a matching hash,
+or nothing changes.
+
+## The PC launcher
+
+At start a release build looks for a newer release on a thread. When
+there is one, Home shows "Update available: vX" beside PLAY; Update asks
+first, then downloads every PC file into `update\` next to the launcher
+and checks each one. Only when all match are they swapped in: each old
+file is renamed to `.old` (Windows lets a running program's file be
+renamed, not removed), the new one moved in, and any failure puts the old
+files back. The launcher then starts itself again, and the new one
+removes the `.old` files and any leftover `update\` at start.
+
+Headless, for scripts:
+
+```powershell
+gdl-launcher --cli update check
+```
+
+```powershell
+gdl-launcher --cli update apply
+```
+
+`apply` doesn't restart; the next start cleans up. `GDL_UPDATE_CURRENT`
+stands in for the build's version (tests only).
+
+Play prefers `gdl.exe` next to the launcher (a release install's 64-bit
+game build, docs/pc64.md) and otherwise finds gdlboot.exe as before.
+
+## The Switch
+
+The start screen (src/game/net_screen.c) of a release gdl.nro looks for a
+newer release while the menu shows, when it knows its own path
+(`argv[0]`, `sdmc:/.../gdl.nro`). A banner offers it on X (the Xbox
+pad's Y). Confirming downloads `gdl.nro.new` beside the running NRO,
+checks its SHA-256, renames the running file to `.old`, the new one into
+its place, and removes the `.old`. Then it releases what the update set
+up (libcurl and its TLS service, the sockets) and, by default, says
+"Updated. Close the Homebrew Menu (HOME, then X) and start the game
+again." and quits on a button. `[update] restart = 1`
+(`GDL_UPDATE_RESTART=1`) instead starts the new version at once through
+`envSetNextLoad`, after shutting the platform down; it stays off until
+the console run in the section below. HTTP is
+libcurl from devkitPro's `switch-curl` (TLS through libnx); without that
+package gdl.nro builds and never offers an update. The sockets come up on
+the main thread before the check thread starts, as the LAN screens bring
+them up.
+
+On a console (2026-11-26, test builds 1.0.0 and 1.0.1 with their own data
+folder): the banner, the confirm page, the download through the redirect
+with no token, the SHA-256 check and the swap with nothing left beside the
+NRO all worked, twice; a bad hash was refused with gdl.nro unchanged, and
+nothing under `sdmc:/switch/gdl/` changed. With the default, the "Updated"
+page quit cleanly, and 1.0.1 started from a fresh Homebrew Menu session
+ran over 60 s and asked the feed as 1.0.1.
+
+### A second launch in one Homebrew Menu session
+
+A gdl.nro started after another one in the same Homebrew Menu (or
+Sphaira) session used to crash in its start screen's first drawing, on
+fresh heap memory. The cause was the update check: its thread was
+detached, so it was never cleaned up at exit, and libcurl's TLS was
+never released. Both are now cleaned up at exit, and a second launch
+works (lite-1, 2026-11-26; docs/switch.md, "Starting again from the
+Homebrew Menu"). The "Updated" page still says to close the Homebrew
+Menu, and restart mode stays off, until a console run of an update
+followed by a second launch in the same session passes.
+
+For a console run the mock listens on the PC's LAN address:
+
+```powershell
+python tools/update_mock_server.py --assets <folder with gdl.nro> --tag v1.0.1 --port 47480 --host <pc address> --secs 1800 --log mock.log
+```
+
+Each request's User-Agent in the log names the build that asked
+(`gdl-port-updater/1.0.1` after the restart).
+
+## Releasing
+
+`tools/release.py` stages a release from fresh release builds. The pc64
+build, which makes gdl.exe and gdl-launcher.exe:
+
+```powershell
+cmake -S . -B build/pc64r -A x64 -DGDL_GAME_C=ON -DGDL_DATA_AT_RUNTIME=ON "-DGDL_VERSION=1.2.0"
+```
+
+```powershell
+cmake --build build/pc64r --config RelWithDebInfo --target gdl gdl_launcher
+```
+
+Quote the version argument in Windows PowerShell 5.1: unquoted, it passes
+`-DGDL_VERSION=1.2.0` to CMake as `-DGDL_VERSION=1`. The Switch build takes
+the same two `-D` options on its own configure line (docs/switch.md).
+Then:
+
+```powershell
+python tools/release.py --version 1.2.0 --pc-dir build/pc64r --switch-dir build/nxr
+```
+
+Both builds must be configured with `GDL_VERSION=1.2.0` and
+`GDL_DATA_AT_RUNTIME=ON` (docs/data-at-runtime.md), so no binary holds the
+game's data tables. It checks each build's CMakeCache.txt for both and
+that each binary carries `GDL_VERSION=1.2.0`, copies
+only the allow-listed files above into `build/release/<version>`, writes
+SHA256SUMS, and refuses anything else in that folder (no game data, no
+texture packs). The default is a dry run that prints what would be
+uploaded. `--publish` uploads them as a draft release through gh, for
+the owner to publish by hand.
+
+## Tests
+
+- `update_core` (ctest, src/update/tests/test_update.c): versions, the
+  JSON scan, SHA-256 vectors, SHA256SUMS, which URLs may get the token,
+  and the file swap.
+- `release_selftest` (ctest): release.py's allow-list and version checks
+  on fake builds.
+- `launcher_update_e2e` (ctest on Windows,
+  tools/scripts/update_e2e.py): an older install in the build folder
+  updated from tools/update_mock_server.py on localhost: a dev build never
+  asks, a bad hash is refused with nothing changed, notify mode downloads
+  nothing and names the release page, apply swaps in only
+  the release's PC files, a planted gdl.ini, saves, first-run data and
+  texture pack (in the user folder and the install) stay as they were,
+  the next start removes the `.old`, and a token in the environment never
+  reaches the mock. It also runs gdl.nro's update steps
+  (`gdl_update_self_download`, `gdl_update_replace`, through
+  `test_update switch-apply`) on a copy of the SD layout with gdl.nro
+  inside `switch/gdl/`: a bad hash leaves gdl.nro as it was, a good one
+  replaces it, and env.txt, gdl.ini, saves, first-run data, the disc and
+  the texture pack stay untouched with nothing left beside the NRO.
+- The launcher's `home-update`, `home-update-notify` and `home-updating`
+  screenshots.

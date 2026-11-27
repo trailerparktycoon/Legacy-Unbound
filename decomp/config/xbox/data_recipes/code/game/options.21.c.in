@@ -1,0 +1,18 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.21.c .data 0x001222B8 0x001223A0
+#@ var multiplayer_options 0x001222B8 0xE8
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char optmenu_rgb_off[];
+extern char optmenu_rgb_on[];
+extern char optmenu_rgb_hi[];
+extern char lbl_001210B8[];
+extern char lbl_001210C4[];
+extern char multiplayer_options_entries[];
+extern char lbl_001222A0[];
+
+OPTMENU multiplayer_options = {${u32@0x001222B8:d}, ${f32@0x001222BC:g+f}, (void *)&lbl_001222A0, ${u32@0x001222C4:d}, ${i32@0x001222C8:d}, ${i32@0x001222CC:d}, ${i32@0x001222D0:d}, (void *)&multiplayer_options_entries, ${u32@0x001222D8:d}, ${u32@0x001222DC:d}, (void *)&optmenu_rgb_off, (void *)&optmenu_rgb_on, (void *)&optmenu_rgb_hi, ${f32@0x001222EC:g+f}, (void *)&lbl_001210B8, ${f32@0x001222F4:g+f}, ${i32@0x001222F8:d}, (void *)&lbl_001210C4, ${i32@0x00122300:d}, ${u32@0x00122304:d}, ${u32@0x00122308:d}, ${u32@0x0012230C:d}, ${u32@0x00122310:d}, ${u32@0x00122314:d}, ${u32@0x00122318:d}, ${u32@0x0012231C:d}, ${u32@0x00122320:d}, ${u32@0x00122324:d}, ${u32@0x00122328:d}, ${u32@0x0012232C:d}, ${u32@0x00122330:d}, ${u32@0x00122334:d}, ${u32@0x00122338:d}, ${u32@0x0012233C:d}, ${u32@0x00122340:d}, ${u32@0x00122344:d}, ${u32@0x00122348:d}, ${u32@0x0012234C:d}, ${u32@0x00122350:d}, ${u16@0x00122354:d}, ${u16@0x00122356:d}, ${u16@0x00122358:d}, ${u8@0x0012235A:d}, ${u8@0x0012235B:x}, ${f32@0x0012235C:g+f}, ${f32@0x00122360:g+f}, ${u16@0x00122364:d}, ${u16@0x00122366:d}, ${f32@0x00122368:g+f}, ${f32@0x0012236C:g+f}, ${f32@0x00122370:g+f}, ${f32@0x00122374:g+f}, ${f32@0x00122378:g+f}, ${u16@0x0012237C:d}, ${u16@0x0012237E:x}, ${u32@0x00122380:d}, ${u32@0x00122384:d}, ${u32@0x00122388:d}, ${u32@0x0012238C:d}, ${u32@0x00122390:d}, ${u32@0x00122394:d}, ${u32@0x00122398:d}, ${u32@0x0012239C:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */

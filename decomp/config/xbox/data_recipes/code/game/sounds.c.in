@@ -1,0 +1,14 @@
+#@ datagen 1
+#@ unit src/data/code/game/sounds.c .data 0x00127DF0 0x00127E10
+#@ var pantab 0x00127DF0 0x14
+#@ var lbl_00127E04 0x00127E04 0x4
+#@ var lbl_00127E08 0x00127E08 0x4
+#@ var lbl_00127E0C 0x00127E0C 0x4
+/* Initialised data of code/game/sounds.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int pantab[0x5] = {${u32@0x00127DF0:d}, ${u32@0x00127DF4:d}, ${u32@0x00127DF8:d}, ${u32@0x00127DFC:d}, ${u32@0x00127E00:d}};
+unsigned int lbl_00127E04[0x1] = {${u32@0x00127E04:x}}; /* type not in the PDB */
+unsigned int lbl_00127E08[0x1] = {${u32@0x00127E08:x}}; /* type not in the PDB */
+unsigned int lbl_00127E0C[0x1] = {${u32@0x00127E0C:x}}; /* type not in the PDB */

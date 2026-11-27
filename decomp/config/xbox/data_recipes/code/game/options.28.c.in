@@ -1,0 +1,25 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.28.c .data 0x00122950 0x00122AAC
+#@ var control_rumble_options 0x00122950 0xE8
+#@ var lbl_00122A38 0x00122A38 0x4
+#@ var lbl_00122A3C 0x00122A3C 0x4
+#@ var control_autoaim_entries 0x00122A40 0x6C
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char optmenu_rgb_off[];
+extern char optmenu_rgb_on[];
+extern char optmenu_rgb_hi[];
+extern char lbl_001210B8[];
+extern char lbl_001210C4[];
+extern char lbl_001210D0[];
+extern char control_rumble_entries[];
+extern char lbl_00122944[];
+
+OPTMENU control_rumble_options = {${u32@0x00122950:d}, ${f32@0x00122954:g+f}, (void *)&lbl_00122944, ${u32@0x0012295C:d}, ${i32@0x00122960:d}, ${i32@0x00122964:d}, ${i32@0x00122968:d}, (void *)&control_rumble_entries, ${u32@0x00122970:d}, ${u32@0x00122974:d}, (void *)&optmenu_rgb_off, (void *)&optmenu_rgb_on, (void *)&optmenu_rgb_hi, ${f32@0x00122984:g+f}, (void *)&lbl_001210B8, ${f32@0x0012298C:g+f}, ${i32@0x00122990:d}, (void *)&lbl_001210C4, ${i32@0x00122998:d}, ${u32@0x0012299C:d}, ${u32@0x001229A0:d}, ${u32@0x001229A4:d}, (void *)&lbl_001210D0, ${u32@0x001229AC:d}, ${u32@0x001229B0:d}, ${u32@0x001229B4:d}, ${u32@0x001229B8:d}, ${u32@0x001229BC:d}, ${u32@0x001229C0:d}, ${u32@0x001229C4:d}, ${u32@0x001229C8:d}, ${u32@0x001229CC:d}, ${u32@0x001229D0:d}, ${u32@0x001229D4:d}, ${u32@0x001229D8:d}, ${u32@0x001229DC:d}, ${u32@0x001229E0:d}, ${u32@0x001229E4:d}, ${u32@0x001229E8:d}, ${u16@0x001229EC:d}, ${u16@0x001229EE:d}, ${u16@0x001229F0:d}, ${u8@0x001229F2:d}, ${u8@0x001229F3:x}, ${f32@0x001229F4:g+f}, ${f32@0x001229F8:g+f}, ${u16@0x001229FC:d}, ${u16@0x001229FE:d}, ${f32@0x00122A00:g+f}, ${f32@0x00122A04:g+f}, ${f32@0x00122A08:g+f}, ${f32@0x00122A0C:g+f}, ${f32@0x00122A10:g+f}, ${u16@0x00122A14:d}, ${u16@0x00122A16:x}, ${u32@0x00122A18:d}, ${u32@0x00122A1C:d}, ${u32@0x00122A20:d}, ${u32@0x00122A24:d}, ${u32@0x00122A28:d}, ${u32@0x00122A2C:d}, ${u32@0x00122A30:d}, ${u32@0x00122A34:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */
+unsigned int lbl_00122A38[0x1] = {${u32@0x00122A38:x}}; /* type not in the PDB */
+char lbl_00122A3C[4] = ${str3@0x00122A3C}; /* 4-byte text, not addresses */
+OPTMENU_ENTRY control_autoaim_entries[3] = {(void *)&lbl_00122A38, ${u32@0x00122A44:d}, ${u32@0x00122A48:d}, ${u32@0x00122A4C:d}, ${u32@0x00122A50:x}, ${u32@0x00122A54:d}, ${u32@0x00122A58:d}, ${u32@0x00122A5C:d}, ${u32@0x00122A60:d}, (void *)&lbl_00122A3C, ${u32@0x00122A68:d}, ${u32@0x00122A6C:d}, ${u32@0x00122A70:d}, ${u32@0x00122A74:x}, ${u32@0x00122A78:d}, ${u32@0x00122A7C:d}, ${u32@0x00122A80:d}, ${u32@0x00122A84:d}, ${u32@0x00122A88:d}, ${u32@0x00122A8C:d}, ${u32@0x00122A90:d}, ${u32@0x00122A94:d}, ${u32@0x00122A98:x}, ${u32@0x00122A9C:d}, ${u32@0x00122AA0:d}, ${u32@0x00122AA4:d}, ${u32@0x00122AA8:d}}; /* type not in the PDB; OPTMENU_ENTRY (game/options.h), as C uses it */

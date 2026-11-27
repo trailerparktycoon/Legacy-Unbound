@@ -1,0 +1,29 @@
+#@ datagen 1
+#@ unit src/data/code/game/message.2.c .data 0x00120620 0x00120664
+#@ var fscroll_descs 0x00120620 0x20
+#@ var last_fscroll_type 0x00120640 0x4
+#@ var lbl_00120644 0x00120644 0x4
+#@ var lbl_00120648 0x00120648 0x4
+#@ var lbl_0012064C 0x0012064C 0x4
+#@ var lbl_00120650 0x00120650 0x4
+#@ var color_names 0x00120654 0x10
+/* Initialised data of code/game/message.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_001205A0[];
+extern char lbl_001205B0[];
+extern char lbl_001205C0[];
+extern char lbl_001205D0[];
+extern char lbl_001205E0[];
+extern char lbl_001205F0[];
+extern char lbl_00120600[];
+extern char lbl_00120610[];
+
+char *fscroll_descs[0x2][0x4] = {lbl_001205A0, lbl_001205B0, lbl_001205C0, lbl_001205D0, lbl_001205E0, lbl_001205F0, lbl_00120600, lbl_00120610}; /* PDB type */
+int last_fscroll_type = ${i32@0x00120640:d};
+char lbl_00120644[4] = ${str3@0x00120644}; /* 4-byte text, not addresses */
+char lbl_00120648[4] = ${str3@0x00120648}; /* 4-byte text, not addresses */
+char lbl_0012064C[4] = ${str3@0x0012064C}; /* 4-byte text, not addresses */
+char lbl_00120650[4] = ${str3@0x00120650}; /* 4-byte text, not addresses */
+char *color_names[0x4] = {lbl_00120644, lbl_00120648, lbl_0012064C, lbl_00120650}; /* not in the PDB; every word is an address or 0, so a pointer table */

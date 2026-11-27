@@ -1,0 +1,47 @@
+#@ datagen 1
+#@ unit src/data/code/mb/pb_diag.c .data 0x0012EBF0 0x0012EC64
+#@ var pbdm_main_menu_list 0x0012EBF0 0x68
+#@ var pbdm_main_menu 0x0012EC58 0x8
+#@ var pb_diag_menu_list 0x0012EC60 0x4
+/* Initialised data of code/mb/pb_diag.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0012EBD8[];
+
+/* The menu types as the PDB records them. No C reads these tables, so no
+ * header declares them. */
+struct PBVALSTR {
+    char *text;                        /* 0x00 */
+    float val;                         /* 0x04 */
+};
+
+struct PBDMENUENTRY {
+    char *text;                        /* 0x00 */
+    float val;                         /* 0x04 */
+    float ival;                        /* 0x08 */
+    float min;                         /* 0x0C */
+    float max;                         /* 0x10 */
+    float *fvalp;                      /* 0x14 */
+    unsigned int *ivalp;               /* 0x18 */
+    struct PBVALSTR *valstr;           /* 0x1C */
+    void (*updt)(void);                /* 0x20 */
+    unsigned int color;                /* 0x24 */
+    int vtype;                         /* 0x28 enum PBDMEVTYPE */
+    int dtype;                         /* 0x2C enum PBDMEDTYPE */
+    int utype;                         /* 0x30 enum PBDMEUTYPE */
+};
+
+struct PBDMENU {
+    struct PBDMENUENTRY *list;         /* 0x00 */
+    struct PBDMENUENTRY *current;      /* 0x04 */
+};
+
+/* The PDB doesn't type these: the words are two PBDMENUENTRY (the second,
+ * with no text, ends the list), a PBDMENU and a pointer table. */
+struct PBDMENUENTRY pbdm_main_menu_list[0x2] = {
+    {lbl_0012EBD8, ${f32@0x0012EBF4:g+f}, ${f32@0x0012EBF8:g+f}, ${f32@0x0012EBFC:g+f}, ${f32@0x0012EC00:g+f}, ${u32@0x0012EC04:d}, ${u32@0x0012EC08:d}, ${u32@0x0012EC0C:d}, ${u32@0x0012EC10:d}, ${u32@0x0012EC14:x}, ${u32@0x0012EC18:x}, ${u32@0x0012EC1C:x}, ${u32@0x0012EC20:x}},
+    {${u32@0x0012EC24:d}, ${f32@0x0012EC28:g+f}, ${f32@0x0012EC2C:g+f}, ${f32@0x0012EC30:g+f}, ${f32@0x0012EC34:g+f}, ${u32@0x0012EC38:d}, ${u32@0x0012EC3C:d}, ${u32@0x0012EC40:d}, ${u32@0x0012EC44:d}, ${u32@0x0012EC48:x}, ${u32@0x0012EC4C:x}, ${u32@0x0012EC50:x}, ${u32@0x0012EC54:x}},
+};
+struct PBDMENU pbdm_main_menu = {pbdm_main_menu_list, pbdm_main_menu_list};
+struct PBDMENU *pb_diag_menu_list[0x1] = {&pbdm_main_menu};

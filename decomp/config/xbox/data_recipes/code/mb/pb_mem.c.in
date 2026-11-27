@@ -1,0 +1,34 @@
+#@ datagen 1
+#@ unit src/data/code/mb/pb_mem.c .data 0x0012F0D8 0x0012F148
+#@ var pbmem_string 0x0012F0D8 0x4C
+#@ var pb_spr_buf_sema_id 0x0012F124 0x4
+#@ var pb_spr_buf_sema_param 0x0012F128 0x18
+#@ var spaddr_mem 0x0012F140 0x8
+/* Initialised data of code/mb/pb_mem.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0012F040[];
+extern char lbl_0012F048[];
+extern char lbl_0012F050[];
+extern char lbl_0012F058[];
+extern char lbl_0012F060[];
+extern char lbl_0012F068[];
+extern char lbl_0012F070[];
+extern char lbl_0012F078[];
+extern char lbl_0012F080[];
+extern char lbl_0012F088[];
+extern char lbl_0012F090[];
+extern char lbl_0012F098[];
+extern char lbl_0012F0A0[];
+extern char lbl_0012F0A8[];
+extern char lbl_0012F0B0[];
+extern char lbl_0012F0B8[];
+extern char lbl_0012F0C0[];
+extern char lbl_0012F0C8[];
+extern char lbl_0012F0D0[];
+
+char *pbmem_string[0x13] = {lbl_0012F040, lbl_0012F048, lbl_0012F050, lbl_0012F058, lbl_0012F060, lbl_0012F068, lbl_0012F070, lbl_0012F078, lbl_0012F080, lbl_0012F088, lbl_0012F090, lbl_0012F098, lbl_0012F0A0, lbl_0012F0A8, lbl_0012F0B0, lbl_0012F0B8, lbl_0012F0C0, lbl_0012F0C8, lbl_0012F0D0}; /* not in the PDB; every word is an address or 0, so a pointer table */
+int pb_spr_buf_sema_id = ${i32@0x0012F124:d};
+unsigned int pb_spr_buf_sema_param[0x6] = {${u32@0x0012F128:x}, ${u32@0x0012F12C:x}, ${u32@0x0012F130:x}, ${u32@0x0012F134:x}, ${u32@0x0012F138:x}, ${u32@0x0012F13C:x}}; /* struct SemaParam */
+unsigned int spaddr_mem[0x2] = {${u32@0x0012F140:d}, ${u32@0x0012F144:d}};

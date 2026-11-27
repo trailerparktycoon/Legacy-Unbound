@@ -1,0 +1,27 @@
+#@ datagen 1
+#@ unit src/data/code/mb/pb_frame.c .data 0x0012EDE8 0x0012EEC0
+#@ var MB_frame_mode_string_list 0x0012EDE8 0x20
+#@ var pb_swap_debug 0x0012EE08 0x8
+#@ var fdb 0x0012EE10 0xB0
+/* Initialised data of code/mb/pb_frame.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0012ED54[];
+extern char lbl_0012ED64[];
+extern char lbl_0012ED70[];
+extern char lbl_0012ED7C[];
+extern char lbl_0012ED94[];
+extern char lbl_0012EDAC[];
+extern char lbl_0012EDC4[];
+extern char lbl_0012EDDC[];
+extern char sdb[];
+
+char *MB_frame_mode_string_list[0x8] = {lbl_0012ED54, lbl_0012ED64, lbl_0012ED70, lbl_0012ED7C, lbl_0012ED94, lbl_0012EDAC, lbl_0012EDC4, lbl_0012EDDC}; /* not in the PDB; every word is an address or 0, so a pointer table */
+/* PBDBSWAPLST as the PDB records it. */
+struct PBDBSWAPLST {
+    int x;                             /* 0x00 */
+};
+
+struct PBDBSWAPLST *pb_swap_debug = (struct PBDBSWAPLST *)sdb;
+unsigned int fdb[0x2c] = {${u32@0x0012EE10:x}, ${u32@0x0012EE14:x}, ${u32@0x0012EE18:x}, ${u32@0x0012EE1C:x}, ${u32@0x0012EE20:x}, ${u32@0x0012EE24:x}, ${u32@0x0012EE28:x}, ${u32@0x0012EE2C:x}, ${u32@0x0012EE30:x}, ${u32@0x0012EE34:x}, ${u32@0x0012EE38:x}, ${u32@0x0012EE3C:x}, ${u32@0x0012EE40:x}, ${u32@0x0012EE44:x}, ${u32@0x0012EE48:x}, ${u32@0x0012EE4C:x}, ${u32@0x0012EE50:x}, ${u32@0x0012EE54:x}, ${u32@0x0012EE58:x}, ${u32@0x0012EE5C:x}, ${u32@0x0012EE60:x}, ${u32@0x0012EE64:x}, ${u32@0x0012EE68:x}, ${u32@0x0012EE6C:x}, ${u32@0x0012EE70:x}, ${u32@0x0012EE74:x}, ${u32@0x0012EE78:x}, ${u32@0x0012EE7C:x}, ${u32@0x0012EE80:x}, ${u32@0x0012EE84:x}, ${u32@0x0012EE88:x}, ${u32@0x0012EE8C:x}, ${u32@0x0012EE90:x}, ${u32@0x0012EE94:x}, ${u32@0x0012EE98:x}, ${u32@0x0012EE9C:x}, ${u32@0x0012EEA0:x}, ${u32@0x0012EEA4:x}, ${u32@0x0012EEA8:x}, ${u32@0x0012EEAC:x}, ${u32@0x0012EEB0:x}, ${u32@0x0012EEB4:x}, ${u32@0x0012EEB8:x}, ${u32@0x0012EEBC:x}}; /* struct PBFRAMEDEBUG */

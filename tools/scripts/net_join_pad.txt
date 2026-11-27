@@ -1,0 +1,31 @@
+# Pad script for netplay's second console (docs/netplay.md): its player
+# (port 0 here, player 2 in the session) does what four_players_pad.txt's
+# port 1 does: START, A (New), a one-letter name and A for the character in
+# the Tower; then it walks, attacks and casts. The host plays
+# four_players_pad.txt (its port 0), without GDL_START_WAVE.
+0 0 NONE
+1300 0 START
+1306 0 NONE
+1450 0 A
+1456 0 NONE
+1670 0 UP
+1676 0 NONE
+1696 0 RIGHT
+1702 0 NONE
+1722 0 A
+1728 0 NONE
+1810 0 A
+1816 0 NONE
+1880 0 A
+1886 0 NONE
+1950 0 A
+1956 0 NONE
+3500 0 LY=32767
+3560 0 LX=32767 A
+3620 0 LY=-32768 A
+3680 0 LX=-32768 B
+3740 0 LX=20000 LY=20000 A
+3830 0 NONE
+3860 0 LY=32767 A
+3980 0 LX=-32768 LY=-32768
+4100 0 NONE

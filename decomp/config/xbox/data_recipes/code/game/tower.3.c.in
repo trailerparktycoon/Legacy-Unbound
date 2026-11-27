@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/tower.3.c .data 0x00129CD4 0x00129CE4
+#@ var gem_color_00129CD4 0x00129CD4 0x10
+/* Initialised data of code/game/tower.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int gem_color_00129CD4[0x4] = {${u32@0x00129CD4:d}, ${u32@0x00129CD8:d}, ${u32@0x00129CDC:d}, ${u32@0x00129CE0:d}};

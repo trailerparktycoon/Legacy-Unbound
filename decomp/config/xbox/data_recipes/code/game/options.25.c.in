@@ -1,0 +1,21 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.25.c .data 0x00122640 0x00122770
+#@ var controls_options 0x00122640 0xE8
+#@ var controlstyle_options_entries 0x00122728 0x48
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char optmenu_rgb_off[];
+extern char optmenu_rgb_on[];
+extern char optmenu_rgb_hi[];
+extern char lbl_001210B8[];
+extern char lbl_001210DC[];
+extern char lbl_00122510[];
+extern char controls_options_entries[];
+extern char lbl_00122634[];
+
+OPTMENU controls_options = {${u32@0x00122640:d}, ${f32@0x00122644:g+f}, (void *)&lbl_00122634, ${u32@0x0012264C:d}, ${i32@0x00122650:d}, ${i32@0x00122654:d}, ${i32@0x00122658:d}, (void *)&controls_options_entries, ${u32@0x00122660:d}, ${u32@0x00122664:d}, (void *)&optmenu_rgb_off, (void *)&optmenu_rgb_on, (void *)&optmenu_rgb_hi, ${f32@0x00122674:g+f}, (void *)&lbl_001210B8, ${f32@0x0012267C:g+f}, ${i32@0x00122680:d}, (void *)&lbl_001210DC, ${i32@0x00122688:d}, ${u32@0x0012268C:d}, ${u32@0x00122690:d}, ${u32@0x00122694:d}, ${u32@0x00122698:d}, ${u32@0x0012269C:d}, ${u32@0x001226A0:d}, ${u32@0x001226A4:d}, ${u32@0x001226A8:d}, ${u32@0x001226AC:d}, ${u32@0x001226B0:d}, ${u32@0x001226B4:d}, ${u32@0x001226B8:d}, ${u32@0x001226BC:d}, ${u32@0x001226C0:d}, ${u32@0x001226C4:d}, ${u32@0x001226C8:d}, ${u32@0x001226CC:d}, ${u32@0x001226D0:d}, ${u32@0x001226D4:d}, ${u32@0x001226D8:d}, ${u16@0x001226DC:d}, ${u16@0x001226DE:d}, ${u16@0x001226E0:d}, ${u8@0x001226E2:d}, ${u8@0x001226E3:x}, ${f32@0x001226E4:g+f}, ${f32@0x001226E8:g+f}, ${u16@0x001226EC:d}, ${u16@0x001226EE:d}, ${f32@0x001226F0:g+f}, ${f32@0x001226F4:g+f}, ${f32@0x001226F8:g+f}, ${f32@0x001226FC:g+f}, ${f32@0x00122700:g+f}, ${u16@0x00122704:d}, ${u16@0x00122706:x}, ${u32@0x00122708:d}, ${u32@0x0012270C:d}, ${u32@0x00122710:d}, ${u32@0x00122714:d}, ${u32@0x00122718:d}, ${u32@0x0012271C:d}, ${u32@0x00122720:d}, ${u32@0x00122724:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */
+OPTMENU_ENTRY controlstyle_options_entries[2] = {(void *)&lbl_00122510, ${u32@0x0012272C:d}, ${u32@0x00122730:d}, ${u32@0x00122734:d}, ${u32@0x00122738:x}, ${u32@0x0012273C:d}, ${u32@0x00122740:d}, ${u32@0x00122744:d}, ${u32@0x00122748:d}, ${u32@0x0012274C:d}, ${u32@0x00122750:d}, ${u32@0x00122754:d}, ${u32@0x00122758:d}, ${u32@0x0012275C:x}, ${u32@0x00122760:d}, ${u32@0x00122764:d}, ${u32@0x00122768:d}, ${u32@0x0012276C:d}}; /* type not in the PDB; OPTMENU_ENTRY (game/options.h), as C uses it */

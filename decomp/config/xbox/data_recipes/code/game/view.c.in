@@ -1,0 +1,29 @@
+#@ datagen 1
+#@ unit src/data/code/game/view.c .data 0x0012BAF0 0x0012BBC8
+#@ var bg_colors 0x0012BAF0 0x6C
+#@ var bg_colors32 0x0012BB5C 0x24
+#@ var objstartpos 0x0012BB80 0xC
+#@ var lbl_0012BB8C 0x0012BB8C 0x3C
+/* Initialised data of code/game/view.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm, except Menu's item
+ * names (PDB struct MENU[5]: char desc[8], then the sub-menu function),
+ * whose second words relocs.txt drops as false pointers. */
+#include "game/view.h"
+
+int ObjectMenu(void);
+int TextureMenu(void);
+int AnimMenu(void);
+int AudioMenu(void);
+int ExitMenu(void);
+
+unsigned int bg_colors[0x1b] = {${u32@0x0012BAF0:x}, ${u32@0x0012BAF4:x}, ${u32@0x0012BAF8:x}, ${u32@0x0012BAFC:x}, ${u32@0x0012BB00:x}, ${u32@0x0012BB04:x}, ${u32@0x0012BB08:x}, ${u32@0x0012BB0C:x}, ${u32@0x0012BB10:x}, ${u32@0x0012BB14:x}, ${u32@0x0012BB18:x}, ${u32@0x0012BB1C:x}, ${u32@0x0012BB20:x}, ${u32@0x0012BB24:x}, ${u32@0x0012BB28:x}, ${u32@0x0012BB2C:x}, ${u32@0x0012BB30:x}, ${u32@0x0012BB34:x}, ${u32@0x0012BB38:x}, ${u32@0x0012BB3C:x}, ${u32@0x0012BB40:x}, ${u32@0x0012BB44:x}, ${u32@0x0012BB48:x}, ${u32@0x0012BB4C:x}, ${u32@0x0012BB50:x}, ${u32@0x0012BB54:x}, ${u32@0x0012BB58:x}}; /* int[0x3][0x9] */
+int bg_colors32[0x9] = {${u32@0x0012BB5C:d}, ${u32@0x0012BB60:d}, ${u32@0x0012BB64:d}, ${u32@0x0012BB68:d}, ${u32@0x0012BB6C:d}, ${u32@0x0012BB70:d}, ${u32@0x0012BB74:d}, ${u32@0x0012BB78:d}, ${u32@0x0012BB7C:d}};
+float objstartpos[0x3] = {${f32@0x0012BB80:g+f}, ${f32@0x0012BB84:g+f}, ${f32@0x0012BB88:g+f}};
+struct MENU lbl_0012BB8C[5] = {
+    {${str7@0x0012BB8C}, ObjectMenu},
+    {${str7@0x0012BB98}, TextureMenu},
+    {${str5@0x0012BBA4}, AnimMenu},
+    {${str5@0x0012BBB0}, AudioMenu},
+    {${str4@0x0012BBBC}, ExitMenu},
+};

@@ -1,0 +1,35 @@
+#@ datagen 1
+#@ unit src/data/code/game/main.2.c .data 0x0011EFB0 0x0011F018
+#@ var movie_list2 0x0011EFB0 0x68
+/* Initialised data of code/game/main.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0011EED4[];
+extern char lbl_0011EEDC[];
+extern char lbl_0011EEE8[];
+extern char lbl_0011EEF0[];
+extern char lbl_0011EEF8[];
+extern char lbl_0011EF00[];
+extern char lbl_0011EF0C[];
+extern char lbl_0011EF14[];
+extern char lbl_0011EF1C[];
+extern char lbl_0011EF28[];
+extern char lbl_0011EF30[];
+extern char lbl_0011EF38[];
+extern char lbl_0011EF40[];
+extern char lbl_0011EF48[];
+extern char lbl_0011EF50[];
+extern char lbl_0011EF58[];
+extern char lbl_0011EF60[];
+extern char lbl_0011EF68[];
+extern char lbl_0011EF70[];
+extern char lbl_0011EF78[];
+extern char lbl_0011EF80[];
+extern char lbl_0011EF88[];
+extern char lbl_0011EF90[];
+extern char lbl_0011EF98[];
+extern char lbl_0011EFA0[];
+extern char lbl_0011EFA8[];
+
+char *movie_list2[0x1a] = {lbl_0011EED4, lbl_0011EEDC, lbl_0011EEE8, lbl_0011EEF0, lbl_0011EEF8, lbl_0011EF00, lbl_0011EF0C, lbl_0011EF14, lbl_0011EF1C, lbl_0011EF28, lbl_0011EF30, lbl_0011EF38, lbl_0011EF40, lbl_0011EF48, lbl_0011EF50, lbl_0011EF58, lbl_0011EF60, lbl_0011EF68, lbl_0011EF70, lbl_0011EF78, lbl_0011EF80, lbl_0011EF88, lbl_0011EF90, lbl_0011EF98, lbl_0011EFA0, lbl_0011EFA8}; /* every word is an address or 0, so a pointer table */

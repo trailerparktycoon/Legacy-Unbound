@@ -1,0 +1,44 @@
+#@ datagen 1
+#@ unit src/data/code/game/action.2.c .data 0x00116F20 0x0011702C
+#@ var EActionDesc 0x00116F20 0x88
+#@ var e_actpri 0x00116FA8 0x84
+/* Initialised data of code/game/action.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00116DF0[];
+extern char lbl_00116DF8[];
+extern char lbl_00116E00[];
+extern char lbl_00116E08[];
+extern char lbl_00116E10[];
+extern char lbl_00116E14[];
+extern char lbl_00116E18[];
+extern char lbl_00116E20[];
+extern char lbl_00116E28[];
+extern char lbl_00116E34[];
+extern char lbl_00116E40[];
+extern char lbl_00116E4C[];
+extern char lbl_00116E58[];
+extern char lbl_00116E60[];
+extern char lbl_00116E6C[];
+extern char lbl_00116E74[];
+extern char lbl_00116E80[];
+extern char lbl_00116E88[];
+extern char lbl_00116E94[];
+extern char lbl_00116E9C[];
+extern char lbl_00116EA8[];
+extern char lbl_00116EB0[];
+extern char lbl_00116EBC[];
+extern char lbl_00116EC8[];
+extern char lbl_00116ED4[];
+extern char lbl_00116EDC[];
+extern char lbl_00116EE4[];
+extern char lbl_00116EEC[];
+extern char lbl_00116EF8[];
+extern char lbl_00116F00[];
+extern char lbl_00116F08[];
+extern char lbl_00116F10[];
+extern char lbl_00116F18[];
+
+char *EActionDesc[0x22] = {lbl_00116DF0, lbl_00116DF8, lbl_00116E00, lbl_00116E08, lbl_00116E10, lbl_00116E14, lbl_00116E18, lbl_00116E20, lbl_00116E28, lbl_00116E34, lbl_00116E40, lbl_00116E4C, lbl_00116E58, lbl_00116E60, lbl_00116E6C, lbl_00116E74, lbl_00116E80, lbl_00116E88, lbl_00116E94, lbl_00116E9C, lbl_00116EA8, lbl_00116EB0, lbl_00116EBC, lbl_00116EC8, lbl_00116ED4, lbl_00116EDC, lbl_00116EE4, lbl_00116EEC, lbl_00116EF8, lbl_00116F00, lbl_00116F08, lbl_00116F10, lbl_00116F18, ${u32@0x00116FA4:d}}; /* not in the PDB; every word is an address or 0, so a pointer table */
+int e_actpri[0x21] = {${u32@0x00116FA8:d}, ${u32@0x00116FAC:d}, ${u32@0x00116FB0:d}, ${u32@0x00116FB4:d}, ${u32@0x00116FB8:d}, ${u32@0x00116FBC:d}, ${u32@0x00116FC0:d}, ${u32@0x00116FC4:d}, ${u32@0x00116FC8:d}, ${u32@0x00116FCC:d}, ${u32@0x00116FD0:d}, ${u32@0x00116FD4:d}, ${u32@0x00116FD8:d}, ${u32@0x00116FDC:d}, ${u32@0x00116FE0:d}, ${u32@0x00116FE4:d}, ${u32@0x00116FE8:d}, ${u32@0x00116FEC:d}, ${u32@0x00116FF0:d}, ${u32@0x00116FF4:d}, ${u32@0x00116FF8:d}, ${u32@0x00116FFC:d}, ${u32@0x00117000:d}, ${u32@0x00117004:d}, ${u32@0x00117008:d}, ${u32@0x0011700C:d}, ${u32@0x00117010:d}, ${u32@0x00117014:d}, ${u32@0x00117018:d}, ${u32@0x0011701C:d}, ${u32@0x00117020:d}, ${u32@0x00117024:d}, ${u32@0x00117028:d}};

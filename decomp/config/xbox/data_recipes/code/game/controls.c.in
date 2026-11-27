@@ -1,0 +1,18 @@
+#@ datagen 1
+#@ unit src/data/code/game/controls.c .data 0x0011B0C8 0x0011B150
+#@ var rep_speed 0x0011B0C8 0x38
+#@ var joy_remap 0x0011B100 0x10
+#@ var joy_assigned 0x0011B110 0x10
+#@ var joy_connected 0x0011B120 0x10
+#@ var aiPadPhase 0x0011B130 0x10
+#@ var aiPadType 0x0011B140 0x10
+/* Initialised data of code/game/controls.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int rep_speed[0xe] = {${u32@0x0011B0C8:d}, ${u32@0x0011B0CC:d}, ${u32@0x0011B0D0:d}, ${u32@0x0011B0D4:d}, ${u32@0x0011B0D8:d}, ${u32@0x0011B0DC:d}, ${u32@0x0011B0E0:d}, ${u32@0x0011B0E4:d}, ${u32@0x0011B0E8:d}, ${u32@0x0011B0EC:d}, ${u32@0x0011B0F0:d}, ${u32@0x0011B0F4:d}, ${u32@0x0011B0F8:d}, ${i32@0x0011B0FC:d}};
+unsigned int joy_remap[0x4] = {${u32@0x0011B100:x}, ${u32@0x0011B104:x}, ${u32@0x0011B108:x}, ${u32@0x0011B10C:x}}; /* type not in the PDB */
+unsigned int joy_assigned[0x4] = {${u32@0x0011B110:x}, ${u32@0x0011B114:x}, ${u32@0x0011B118:x}, ${u32@0x0011B11C:x}}; /* type not in the PDB */
+unsigned int joy_connected[0x4] = {${u32@0x0011B120:x}, ${u32@0x0011B124:x}, ${u32@0x0011B128:x}, ${u32@0x0011B12C:x}}; /* type not in the PDB */
+int aiPadPhase[0x4] = {${u32@0x0011B130:d}, ${u32@0x0011B134:d}, ${u32@0x0011B138:d}, ${u32@0x0011B13C:d}};
+int aiPadType[0x4] = {${u32@0x0011B140:d}, ${u32@0x0011B144:d}, ${u32@0x0011B148:d}, ${u32@0x0011B14C:d}};

@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/mb/infutil.c .data 0x0012C9D0 0x0012CA14
+#@ var inflate_mask 0x0012C9D0 0x44
+/* Initialised data of code/mb/infutil.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int inflate_mask[0x11] = {${u32@0x0012C9D0:x}, ${u32@0x0012C9D4:x}, ${u32@0x0012C9D8:x}, ${u32@0x0012C9DC:x}, ${u32@0x0012C9E0:x}, ${u32@0x0012C9E4:x}, ${u32@0x0012C9E8:x}, ${u32@0x0012C9EC:x}, ${u32@0x0012C9F0:x}, ${u32@0x0012C9F4:x}, ${u32@0x0012C9F8:x}, ${u32@0x0012C9FC:x}, ${u32@0x0012CA00:x}, ${u32@0x0012CA04:x}, ${u32@0x0012CA08:x}, ${u32@0x0012CA0C:x}, ${u32@0x0012CA10:x}}; /* type not in the PDB */

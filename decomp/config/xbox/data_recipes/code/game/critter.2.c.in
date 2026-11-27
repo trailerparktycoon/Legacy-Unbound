@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/critter.2.c .data 0x0011C2B0 0x0011C2C4
+#@ var crit_player_damage_mul 0x0011C2B0 0x14
+/* Initialised data of code/game/critter.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+float crit_player_damage_mul[0x5] = {${f32@0x0011C2B0:g+f}, ${f32@0x0011C2B4:g+f}, ${f32@0x0011C2B8:g+f}, ${f32@0x0011C2BC:g+f}, ${f32@0x0011C2C0:g+f}};

@@ -1,0 +1,23 @@
+#@ datagen 1
+#@ unit src/data/code/game/items.3.c .data 0x0011EB4C 0x0011EB84
+#@ var item_type_desc 0x0011EB4C 0x38
+/* Initialised data of code/game/items.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0011EAC8[];
+extern char lbl_0011EAD0[];
+extern char lbl_0011EAD8[];
+extern char lbl_0011EAE4[];
+extern char lbl_0011EAF0[];
+extern char lbl_0011EAFC[];
+extern char lbl_0011EB04[];
+extern char lbl_0011EB0C[];
+extern char lbl_0011EB14[];
+extern char lbl_0011EB1C[];
+extern char lbl_0011EB24[];
+extern char lbl_0011EB30[];
+extern char lbl_0011EB3C[];
+extern char lbl_0011EB44[];
+
+char *item_type_desc[0xe] = {lbl_0011EAC8, lbl_0011EAD0, lbl_0011EAD8, lbl_0011EAE4, lbl_0011EAF0, lbl_0011EAFC, lbl_0011EB04, lbl_0011EB0C, lbl_0011EB14, lbl_0011EB1C, lbl_0011EB24, lbl_0011EB30, lbl_0011EB3C, lbl_0011EB44}; /* every word is an address or 0, so a pointer table */

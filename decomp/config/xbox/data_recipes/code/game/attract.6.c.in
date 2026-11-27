@@ -1,0 +1,103 @@
+#@ datagen 1
+#@ unit src/data/code/game/attract.6.c .data 0x00118048 0x001181BC
+#@ var credit_text 0x00118048 0x170
+#@ var lbl_001181B8 0x001181B8 0x4
+/* Initialised data of code/game/attract.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00117A54[];
+extern char lbl_00117A68[];
+extern char lbl_00117A6C[];
+extern char lbl_00117A7C[];
+extern char lbl_00117A90[];
+extern char lbl_00117AA0[];
+extern char lbl_00117AB8[];
+extern char lbl_00117AC4[];
+extern char lbl_00117AD4[];
+extern char lbl_00117AD8[];
+extern char lbl_00117AE8[];
+extern char lbl_00117AFC[];
+extern char lbl_00117B08[];
+extern char lbl_00117B18[];
+extern char lbl_00117B2C[];
+extern char lbl_00117B3C[];
+extern char lbl_00117B4C[];
+extern char lbl_00117B60[];
+extern char lbl_00117B74[];
+extern char lbl_00117B88[];
+extern char lbl_00117B8C[];
+extern char lbl_00117B98[];
+extern char lbl_00117BB0[];
+extern char lbl_00117BC4[];
+extern char lbl_00117BD8[];
+extern char lbl_00117BE8[];
+extern char lbl_00117BEC[];
+extern char lbl_00117BF8[];
+extern char lbl_00117C08[];
+extern char lbl_00117C14[];
+extern char lbl_00117C18[];
+extern char lbl_00117C30[];
+extern char lbl_00117C40[];
+extern char lbl_00117C54[];
+extern char lbl_00117C64[];
+extern char lbl_00117C68[];
+extern char lbl_00117C7C[];
+extern char lbl_00117C90[];
+extern char lbl_00117C94[];
+extern char lbl_00117CA4[];
+extern char lbl_00117CA8[];
+extern char lbl_00117CB8[];
+extern char lbl_00117CCC[];
+extern char lbl_00117CE0[];
+extern char lbl_00117CF0[];
+extern char lbl_00117CFC[];
+extern char lbl_00117D18[];
+extern char lbl_00117D2C[];
+extern char lbl_00117D3C[];
+extern char lbl_00117D4C[];
+extern char lbl_00117D60[];
+extern char lbl_00117D68[];
+extern char lbl_00117D7C[];
+extern char lbl_00117D8C[];
+extern char lbl_00117D9C[];
+extern char lbl_00117DA8[];
+extern char lbl_00117DB8[];
+extern char lbl_00117DC8[];
+extern char lbl_00117DD8[];
+extern char lbl_00117DE8[];
+extern char lbl_00117DF8[];
+extern char lbl_00117E08[];
+extern char lbl_00117E0C[];
+extern char lbl_00117E1C[];
+extern char lbl_00117E20[];
+extern char lbl_00117E48[];
+extern char lbl_00117E58[];
+extern char lbl_00117E6C[];
+extern char lbl_00117E70[];
+extern char lbl_00117E98[];
+extern char lbl_00117EA8[];
+extern char lbl_00117EB4[];
+extern char lbl_00117EC4[];
+extern char lbl_00117ED4[];
+extern char lbl_00117ED8[];
+extern char lbl_00117EE8[];
+extern char lbl_00117EFC[];
+extern char lbl_00117F00[];
+extern char lbl_00117F18[];
+extern char lbl_00117F28[];
+extern char lbl_00117F38[];
+extern char lbl_00117F44[];
+extern char lbl_00117F58[];
+extern char lbl_00117F5C[];
+extern char lbl_00117F78[];
+extern char lbl_00117F88[];
+extern char lbl_00117F98[];
+extern char lbl_00117F9C[];
+extern char lbl_00117FC4[];
+extern char lbl_00117FF4[];
+extern char lbl_0011802C[];
+extern char lbl_001335DC[];
+
+char *credit_text[0x5c] = {lbl_001335DC, lbl_00117A54, lbl_00117A68, lbl_00117A6C, lbl_00117A7C, lbl_00117A90, lbl_00117AA0, lbl_00117AB8, lbl_00117AC4, lbl_00117AD4, lbl_00117AD8, lbl_00117AE8, lbl_00117AFC, lbl_00117B08, lbl_00117B18, lbl_00117B2C, lbl_00117B3C, lbl_00117B4C, lbl_00117B60, lbl_00117B74, lbl_00117B88, lbl_00117B8C, lbl_00117B98, lbl_00117BB0, lbl_00117BC4, lbl_00117BD8, lbl_00117BE8, lbl_00117BEC, lbl_00117BF8, lbl_00117C08, lbl_00117C14, lbl_00117C18, lbl_00117C30, lbl_00117C40, lbl_00117C54, lbl_00117C64, lbl_00117C68, lbl_00117C7C, lbl_00117C90, lbl_00117C94, lbl_00117CA4, lbl_00117CA8, lbl_00117CB8, lbl_00117CCC, lbl_00117CE0, lbl_00117CF0, lbl_00117CFC, lbl_00117D18, lbl_00117D2C, lbl_00117D3C, lbl_00117D4C, lbl_00117D60, lbl_00117D68, lbl_00117D7C, lbl_00117D8C, lbl_00117D9C, lbl_00117DA8, lbl_00117DB8, lbl_00117DC8, lbl_00117DD8, lbl_00117DE8, lbl_00117DF8, lbl_00117E08, lbl_00117E0C, lbl_00117E1C, lbl_00117E20, lbl_00117E48, lbl_00117E58, lbl_00117E6C, lbl_00117E70, lbl_00117E98, lbl_00117EA8, lbl_00117EB4, lbl_00117EC4, lbl_00117ED4, lbl_00117ED8, lbl_00117EE8, lbl_00117EFC, lbl_00117F00, lbl_00117F18, lbl_00117F28, lbl_00117F38, lbl_00117F44, lbl_00117F58, lbl_00117F5C, lbl_00117F78, lbl_00117F88, lbl_00117F98, lbl_00117F9C, lbl_00117FC4, lbl_00117FF4, lbl_0011802C}; /* every word is an address or 0, so a pointer table */
+unsigned int lbl_001181B8[0x1] = {${u32@0x001181B8:x}}; /* type not in the PDB */

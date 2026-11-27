@@ -1,0 +1,59 @@
+#@ datagen 1
+#@ unit src/data/code/game/player.7.c .data 0x00123DE8 0x00123EEC
+#@ var player_rhand 0x00123DE8 0x40
+#@ var lbl_00123E28 0x00123E28 0x4
+#@ var player_sumner_desc 0x00123E2C 0x4
+#@ var heart_rate 0x00123E30 0x4
+#@ var player_pal 0x00123E34 0x10
+#@ var player_rgb 0x00123E44 0x10
+#@ var player_inactive_rgb 0x00123E54 0x14
+#@ var player_light_color 0x00123E68 0x40
+#@ var player_lightattn 0x00123EA8 0x4
+#@ var player_lightrad 0x00123EAC 0x4
+#@ var player_lightdy 0x00123EB0 0x4
+#@ var box_lx 0x00123EB4 0x8
+#@ var box_cx 0x00123EBC 0x8
+#@ var fight_range 0x00123EC4 0x8
+#@ var armor_range 0x00123ECC 0x8
+#@ var magic_range 0x00123ED4 0x8
+#@ var speed_range 0x00123EDC 0x8
+#@ var missiledmg_range 0x00123EE4 0x8
+/* Initialised data of code/game/player.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00123D50[];
+extern char lbl_00123D58[];
+extern char lbl_00123D60[];
+extern char lbl_00123D68[];
+extern char lbl_00123D70[];
+extern char lbl_00123D7C[];
+extern char lbl_00123D88[];
+extern char lbl_00123D94[];
+extern char lbl_00123D9C[];
+extern char lbl_00123DA4[];
+extern char lbl_00123DAC[];
+extern char lbl_00123DB4[];
+extern char lbl_00123DBC[];
+extern char lbl_00123DC8[];
+extern char lbl_00123DD4[];
+extern char lbl_00123DE0[];
+
+char *player_rhand[0x10] = {lbl_00123D50, lbl_00123D58, lbl_00123D60, lbl_00123D68, lbl_00123D70, lbl_00123D7C, lbl_00123D88, lbl_00123D94, lbl_00123D9C, lbl_00123DA4, lbl_00123DAC, lbl_00123DB4, lbl_00123DBC, lbl_00123DC8, lbl_00123DD4, lbl_00123DE0}; /* not in the PDB; every word is an address or 0, so a pointer table */
+char lbl_00123E28[4] = ${str3@0x00123E28}; /* 4-byte text, not addresses */
+char *player_sumner_desc[0x1] = {lbl_00123E28}; /* not in the PDB; every word is an address or 0, so a pointer table */
+unsigned int heart_rate[0x1] = {${u32@0x00123E30:x}}; /* type not in the PDB */
+unsigned int player_pal[0x4] = {${u32@0x00123E34:x}, ${u32@0x00123E38:x}, ${u32@0x00123E3C:x}, ${u32@0x00123E40:x}}; /* type not in the PDB */
+unsigned int player_rgb[0x4] = {${u32@0x00123E44:x}, ${u32@0x00123E48:x}, ${u32@0x00123E4C:x}, ${u32@0x00123E50:x}}; /* type not in the PDB */
+unsigned int player_inactive_rgb[0x5] = {${u32@0x00123E54:x}, ${u32@0x00123E58:x}, ${u32@0x00123E5C:x}, ${u32@0x00123E60:x}, ${u32@0x00123E64:x}}; /* numbers (colours), not addresses */
+unsigned int player_light_color[0x10] = {${u32@0x00123E68:x}, ${u32@0x00123E6C:x}, ${u32@0x00123E70:x}, ${u32@0x00123E74:x}, ${u32@0x00123E78:x}, ${u32@0x00123E7C:x}, ${u32@0x00123E80:x}, ${u32@0x00123E84:x}, ${u32@0x00123E88:x}, ${u32@0x00123E8C:x}, ${u32@0x00123E90:x}, ${u32@0x00123E94:x}, ${u32@0x00123E98:x}, ${u32@0x00123E9C:x}, ${u32@0x00123EA0:x}, ${u32@0x00123EA4:x}}; /* float[0x4][0x4] */
+float player_lightattn = ${f32@0x00123EA8:g+f};
+float player_lightrad = ${f32@0x00123EAC:g+f};
+float player_lightdy = ${f32@0x00123EB0:g+f};
+unsigned int box_lx[0x2] = {${u32@0x00123EB4:x}, ${u32@0x00123EB8:x}}; /* type not in the PDB */
+unsigned int box_cx[0x2] = {${u32@0x00123EBC:x}, ${u32@0x00123EC0:x}}; /* type not in the PDB */
+unsigned int fight_range[0x2] = {${u32@0x00123EC4:x}, ${u32@0x00123EC8:x}}; /* type not in the PDB */
+unsigned int armor_range[0x2] = {${u32@0x00123ECC:x}, ${u32@0x00123ED0:x}}; /* type not in the PDB */
+unsigned int magic_range[0x2] = {${u32@0x00123ED4:x}, ${u32@0x00123ED8:x}}; /* type not in the PDB */
+unsigned int speed_range[0x2] = {${u32@0x00123EDC:x}, ${u32@0x00123EE0:x}}; /* type not in the PDB */
+unsigned int missiledmg_range[0x2] = {${u32@0x00123EE4:x}, ${u32@0x00123EE8:x}}; /* type not in the PDB */

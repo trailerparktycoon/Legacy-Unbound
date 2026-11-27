@@ -1,0 +1,12 @@
+#@ datagen 1
+#@ unit src/data/code/game/items.c .data 0x0011E5B8 0x0011E5F0
+#@ var crystal_order 0x0011E5B8 0x20
+#@ var gen_maxenemies 0x0011E5D8 0xC
+#@ var gen_mininterval 0x0011E5E4 0xC
+/* Initialised data of code/game/items.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int crystal_order[0x8] = {${u32@0x0011E5B8:d}, ${u32@0x0011E5BC:d}, ${u32@0x0011E5C0:d}, ${u32@0x0011E5C4:d}, ${u32@0x0011E5C8:d}, ${u32@0x0011E5CC:d}, ${u32@0x0011E5D0:d}, ${u32@0x0011E5D4:d}};
+int gen_maxenemies[0x3] = {${u32@0x0011E5D8:d}, ${u32@0x0011E5DC:d}, ${u32@0x0011E5E0:d}};
+int gen_mininterval[0x3] = {${u32@0x0011E5E4:d}, ${u32@0x0011E5E8:d}, ${u32@0x0011E5EC:d}};

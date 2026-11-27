@@ -1,0 +1,26 @@
+#@ datagen 1
+#@ unit src/data/code/game/attract.4.c .data 0x00117880 0x001178A8
+#@ var test_scale1 0x00117880 0x4
+#@ var test_scale2 0x00117884 0x4
+#@ var test_scale_sp 0x00117888 0x4
+#@ var test_alpha 0x0011788C 0x4
+#@ var test_color 0x00117890 0x4
+#@ var test_y 0x00117894 0x4
+#@ var cur_msg_00117898 0x00117898 0x4
+#@ var final_choice_0011789C 0x0011789C 0x4
+#@ var return_state_001178A0 0x001178A0 0x4
+#@ var last_choice_001178A4 0x001178A4 0x4
+/* Initialised data of code/game/attract.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+float test_scale1 = ${f32@0x00117880:g+f};
+float test_scale2 = ${f32@0x00117884:g+f};
+float test_scale_sp = ${f32@0x00117888:g+f};
+unsigned int test_alpha = ${u32@0x0011788C:d};
+unsigned int test_color = ${u32@0x00117890:d};
+int test_y = ${u32@0x00117894:d};
+int cur_msg_00117898 = ${i32@0x00117898:d};
+int final_choice_0011789C = ${i32@0x0011789C:d};
+int return_state_001178A0 = ${i32@0x001178A0:d};
+int last_choice_001178A4 = ${i32@0x001178A4:d};

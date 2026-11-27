@@ -1,0 +1,13 @@
+#@ datagen 1
+#@ unit src/data/code/game/player.4.c .data 0x00123C00 0x00123C10
+#@ var player_blit_color 0x00123C00 0x10
+/* Initialised data of code/game/player.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00123BE4[];
+extern char lbl_00123BEC[];
+extern char lbl_00123BF4[];
+extern char lbl_00123BF8[];
+
+char *player_blit_color[0x4] = {lbl_00123BE4, lbl_00123BEC, lbl_00123BF4, lbl_00123BF8}; /* not in the PDB; every word is an address or 0, so a pointer table */

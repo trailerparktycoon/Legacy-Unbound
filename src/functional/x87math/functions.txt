@@ -1,0 +1,11 @@
+# The x87 math routines x87math.c replaces on the boot path when
+# GDL_FUNCTIONAL_C is ON (gen_boot.py prepare --functional). The __CI forms
+# take their arguments on the x87 stack; bind_win32.c has their thunks.
+_sin
+__CIsin
+_cos
+__CIcos
+_acos
+__CIacos
+_fmod
+__CIfmod

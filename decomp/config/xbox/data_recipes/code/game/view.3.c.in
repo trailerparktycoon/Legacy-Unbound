@@ -1,0 +1,13 @@
+#@ datagen 1
+#@ unit src/data/code/game/view.3.c .data 0x0012BE70 0x0012BE80
+#@ var clampStr 0x0012BE70 0x10
+/* Initialised data of code/game/view.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0012BE4C[];
+extern char lbl_0012BE54[];
+extern char lbl_0012BE5C[];
+extern char lbl_0012BE64[];
+
+char *clampStr[0x4] = {lbl_0012BE4C, lbl_0012BE54, lbl_0012BE5C, lbl_0012BE64}; /* every word is an address or 0, so a pointer table */

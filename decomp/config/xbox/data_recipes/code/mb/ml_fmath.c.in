@@ -1,0 +1,28 @@
+#@ datagen 1
+#@ unit src/data/code/mb/ml_fmath.c .data 0x0012E2C0 0x0012E400
+#@ var unitvector 0x0012E2C0 0x10
+#@ var uvector 0x0012E2D0 0x10
+#@ var dvector 0x0012E2E0 0x10
+#@ var rvector 0x0012E2F0 0x10
+#@ var lvector 0x0012E300 0x10
+#@ var fvector 0x0012E310 0x10
+#@ var bvector 0x0012E320 0x10
+#@ var hugevector 0x0012E330 0x10
+#@ var unitmat 0x0012E340 0x40
+#@ var lrmat 0x0012E380 0x40
+#@ var downmat 0x0012E3C0 0x40
+/* Initialised data of code/mb/ml_fmath.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int unitvector[0x4] = {${u32@0x0012E2C0:x}, ${u32@0x0012E2C4:x}, ${u32@0x0012E2C8:x}, ${u32@0x0012E2CC:x}}; /* type not in the PDB */
+unsigned int uvector[0x4] = {${u32@0x0012E2D0:x}, ${u32@0x0012E2D4:x}, ${u32@0x0012E2D8:x}, ${u32@0x0012E2DC:x}}; /* type not in the PDB */
+unsigned int dvector[0x4] = {${u32@0x0012E2E0:x}, ${u32@0x0012E2E4:x}, ${u32@0x0012E2E8:x}, ${u32@0x0012E2EC:x}}; /* type not in the PDB */
+unsigned int rvector[0x4] = {${u32@0x0012E2F0:x}, ${u32@0x0012E2F4:x}, ${u32@0x0012E2F8:x}, ${u32@0x0012E2FC:x}}; /* type not in the PDB */
+unsigned int lvector[0x4] = {${u32@0x0012E300:x}, ${u32@0x0012E304:x}, ${u32@0x0012E308:x}, ${u32@0x0012E30C:x}}; /* type not in the PDB */
+unsigned int fvector[0x4] = {${u32@0x0012E310:x}, ${u32@0x0012E314:x}, ${u32@0x0012E318:x}, ${u32@0x0012E31C:x}}; /* type not in the PDB */
+unsigned int bvector[0x4] = {${u32@0x0012E320:x}, ${u32@0x0012E324:x}, ${u32@0x0012E328:x}, ${u32@0x0012E32C:x}}; /* type not in the PDB */
+unsigned int hugevector[0x4] = {${u32@0x0012E330:x}, ${u32@0x0012E334:x}, ${u32@0x0012E338:x}, ${u32@0x0012E33C:x}}; /* type not in the PDB */
+unsigned int unitmat[0x10] = {${u32@0x0012E340:x}, ${u32@0x0012E344:x}, ${u32@0x0012E348:x}, ${u32@0x0012E34C:x}, ${u32@0x0012E350:x}, ${u32@0x0012E354:x}, ${u32@0x0012E358:x}, ${u32@0x0012E35C:x}, ${u32@0x0012E360:x}, ${u32@0x0012E364:x}, ${u32@0x0012E368:x}, ${u32@0x0012E36C:x}, ${u32@0x0012E370:x}, ${u32@0x0012E374:x}, ${u32@0x0012E378:x}, ${u32@0x0012E37C:x}}; /* type not in the PDB */
+unsigned int lrmat[0x10] = {${u32@0x0012E380:x}, ${u32@0x0012E384:x}, ${u32@0x0012E388:x}, ${u32@0x0012E38C:x}, ${u32@0x0012E390:x}, ${u32@0x0012E394:x}, ${u32@0x0012E398:x}, ${u32@0x0012E39C:x}, ${u32@0x0012E3A0:x}, ${u32@0x0012E3A4:x}, ${u32@0x0012E3A8:x}, ${u32@0x0012E3AC:x}, ${u32@0x0012E3B0:x}, ${u32@0x0012E3B4:x}, ${u32@0x0012E3B8:x}, ${u32@0x0012E3BC:x}}; /* type not in the PDB */
+unsigned int downmat[0x10] = {${u32@0x0012E3C0:x}, ${u32@0x0012E3C4:x}, ${u32@0x0012E3C8:x}, ${u32@0x0012E3CC:x}, ${u32@0x0012E3D0:x}, ${u32@0x0012E3D4:x}, ${u32@0x0012E3D8:x}, ${u32@0x0012E3DC:x}, ${u32@0x0012E3E0:x}, ${u32@0x0012E3E4:x}, ${u32@0x0012E3E8:x}, ${u32@0x0012E3EC:x}, ${u32@0x0012E3F0:x}, ${u32@0x0012E3F4:x}, ${u32@0x0012E3F8:x}, ${u32@0x0012E3FC:x}}; /* type not in the PDB */

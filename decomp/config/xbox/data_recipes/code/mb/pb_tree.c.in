@@ -1,0 +1,30 @@
+#@ datagen 1
+#@ unit src/data/code/mb/pb_tree.c .data 0x0012FA00 0x0012FA70
+#@ var EnableDrawBlit 0x0012FA00 0x4
+#@ var EnableDrawFont 0x0012FA04 0x4
+#@ var EnableDrawPoly 0x0012FA08 0x4
+#@ var EnableDrawPsys 0x0012FA0C 0x4
+#@ var EnableDrawSort 0x0012FA10 0x4
+#@ var EnableDrawDist 0x0012FA14 0x4
+#@ var alpha_tree_dist 0x0012FA18 0x8
+#@ var camfacemat 0x0012FA20 0x40
+#@ var DmaReadyPage 0x0012FA60 0x4
+#@ var TexDonePage 0x0012FA64 0x4
+#@ var TexSentPage 0x0012FA68 0x4
+#@ var ObjDonePage 0x0012FA6C 0x4
+/* Initialised data of code/mb/pb_tree.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int EnableDrawBlit[0x1] = {${u32@0x0012FA00:x}}; /* type not in the PDB */
+unsigned int EnableDrawFont[0x1] = {${u32@0x0012FA04:x}}; /* type not in the PDB */
+unsigned int EnableDrawPoly[0x1] = {${u32@0x0012FA08:x}}; /* type not in the PDB */
+unsigned int EnableDrawPsys[0x1] = {${u32@0x0012FA0C:x}}; /* type not in the PDB */
+unsigned int EnableDrawSort[0x1] = {${u32@0x0012FA10:x}}; /* type not in the PDB */
+unsigned int EnableDrawDist[0x1] = {${u32@0x0012FA14:x}}; /* type not in the PDB */
+float alpha_tree_dist = ${f32@0x0012FA18:g+f};
+unsigned int camfacemat[0x10] = {${u32@0x0012FA20:x}, ${u32@0x0012FA24:x}, ${u32@0x0012FA28:x}, ${u32@0x0012FA2C:x}, ${u32@0x0012FA30:x}, ${u32@0x0012FA34:x}, ${u32@0x0012FA38:x}, ${u32@0x0012FA3C:x}, ${u32@0x0012FA40:x}, ${u32@0x0012FA44:x}, ${u32@0x0012FA48:x}, ${u32@0x0012FA4C:x}, ${u32@0x0012FA50:x}, ${u32@0x0012FA54:x}, ${u32@0x0012FA58:x}, ${u32@0x0012FA5C:x}}; /* float[0x4][0x4] */
+unsigned int DmaReadyPage[0x1] = {${u32@0x0012FA60:x}}; /* type not in the PDB */
+unsigned int TexDonePage[0x1] = {${u32@0x0012FA64:x}}; /* type not in the PDB */
+unsigned int TexSentPage[0x1] = {${u32@0x0012FA68:x}}; /* type not in the PDB */
+unsigned int ObjDonePage[0x1] = {${u32@0x0012FA6C:x}}; /* type not in the PDB */

@@ -1,0 +1,224 @@
+# HD textures
+
+The launcher can redraw every texture in the game at 4x with an AI
+upscaler and pack them into one file the game loads in place of the
+originals. Everything comes from the player's own disc and stays on their
+PC: the repository holds the code, never a texture, a pack or an upscaled
+image.
+
+## For players
+
+In the launcher, open **HD textures**.
+
+1. **Get the upscaler** (once, about 80 MB): Real-ESRGAN's ncnn upscaler
+   and the models, into `upscaler/` next to the launcher. It runs on any
+   graphics card with Vulkan.
+2. **Build for this PC**: about 15 minutes on a fast graphics card. The
+   pack, `hd-textures.gtp`, goes next to `gdl.ini`, where the game finds
+   it; the game uses it from its next start. **In the game** turns it off
+   and on again without deleting it.
+3. **Build for the Switch**: a 2x pack, which fits the Switch's memory. It
+   is cut from the PC's pack in a few seconds when there is one, or built
+   from the disc otherwise. It lands in `switch-sd/switch/gdl/` in the
+   settings folder: copy the `switch` folder inside `switch-sd` to the root
+   of the SD card (**Open the folder** shows it), or, with the card in the
+   PC, click **Copy to E:**. The game finds
+   `sdmc:/switch/gdl/hd-textures.gtp` by itself. For `gdlrc.nro`, put it in
+   `sdmc:/switch/gdlrc/` too, or set `hd_textures` to its path.
+
+Each texture goes through the upscaler model the port picked for it
+(below); players choose nothing. On an RTX 5080 the whole disc takes about 12 minutes and makes a 2.7 GB
+pack for the PC and a 0.7 GB one for the Switch (the table at the end).
+The game's own menus have the same switch: Options > Graphics > HD
+Textures, from the next start.
+
+### The setting
+
+| `gdl.ini` | Variable | Default | Meaning |
+| --- | --- | --- | --- |
+| `[video] hd_textures` | `GDL_HD_TEXTURES` | `auto` | `auto`: `hd-textures.gtp` next to `gdl.ini`, then (on the Switch) in the app's folder; `off`; or a pack's path |
+
+Headless runs have no `gdl.ini`, so they never load a pack unless
+`GDL_HD_TEXTURES` names one: reference frames don't change. The log says
+which pack loaded: `gdl: hd textures: <path> (22068 textures, 4x)`.
+
+### The port's picks
+
+Which model each texture goes through is decided once, by the port, and
+shipped: `launcher/hd-textures-choices.txt`, built into the launcher. It
+holds folder paths, texture keys and model names, never pixels: nothing
+from the game is in the repository.
+
+```
+* ultrasharp-4x                  every texture no other line names
+LEVELS/levelA1/ realesrgan-x4plus a folder on the disc (the longest match wins)
+STATIC/ original                 the game's own: left out of the pack
+0123456789abcdef realesrgan-x4plus one texture, by its key
+```
+
+A texture belongs to the first folder of the disc it is found in (the
+walk's order), and its own line wins over its folder's, which wins over
+`*`. The models are 4x-UltraSharp (`ultrasharp-4x`), Real-ESRGAN
+(`realesrgan-x4plus`), Real-ESRGAN anime (`realesrgan-x4plus-anime`) and
+AnimeVideo v3 (`realesr-animevideov3`), all in the upscaler download.
+
+The picks (2026-11-21), from comparing every model on samples of every
+disc group:
+
+| Textures | Model | Why |
+| --- | --- | --- |
+| Everything not below: characters, monsters, items, weapons, HUD, fonts | Real-ESRGAN | clean edges; UltraSharp turns dithering and font edges into noise |
+| `LEVELS/`, `MAPS/` | 4x-UltraSharp | keeps the grain of stone, wood and ground |
+| Soft see-through effects, in any folder (6,058 textures) | AnimeVideo v3 | the only one that keeps glows, fire and smoke soft; the others draw hard or dark outlines |
+| The three small pixel fonts (the 8x8 prompt font, the small serif font, the HUD digits) | original (left out) | every model rounds 8-pixel letters into smudges ("Accept" read "Aooept"); the originals stay crisp. Added 2026-11-25: a pack built before then still has them |
+
+`tools/scripts/hd_picks.py` writes the file from these rules and a scan of
+the disc (`GDL_SCAN_KEYS=1 gdl-launcher --cli texpack scan`). A texture
+counts as a soft effect when at least a quarter of its visible pixels are
+part see-through (16 or more) across 12 or more alpha levels. Exceptions
+found later go in with the review below.
+
+A player's own `hd-textures-choices.txt` next to `gdl.ini`, if there is
+one, overrides the shipped lines it names (for modders; the launcher never
+writes it for players).
+
+### Reviewing the picks (developers)
+
+`gdl-launcher --dev` shows the HD textures page's **Upscaler** model (the
+`*` line) and **Review textures**. In a checkout it edits the shipped file,
+`launcher/hd-textures-choices.txt`, directly, so a review is a normal
+commit; elsewhere it edits the player's file. The review shows one disc
+folder at a time: every texture's result from each model side by side,
+at the pack's own pixels (one upscaled pixel per screen pixel, so a
+bigger window shows a bigger part), next to the game's own.
+
+- **Folder** picks the folder (by group: LEVELS, PLAYERS, MONSTERS, ...);
+  `<` and `>`, or Page Up and Page Down, go to the next one. A folder is
+  upscaled with every model the first time it is opened, about half a
+  minute for a level on a fast card; the previews stay in
+  `hd-textures-work/review/` for next time.
+- **Whole folder** sets the model for the folder's textures: the
+  default, a model, or the game's own (no HD for them).
+- Click a picture, or press 1 to 5, to use it for the texture on show;
+  **Use the folder's** takes a texture's own pick back. A dot on a
+  thumbnail marks a texture with its own pick. Left and right go through
+  the textures; clicking the small picture of the whole texture moves the
+  part shown.
+
+Every pick is saved at once.
+
+A texture's key is the one `GDL_TEX_DUMP` puts in its file name (below).
+A model is any `models/<name>.param` in the upscaler's folder.
+
+## How it works
+
+### Finding a texture
+
+A texture is found by its **key**: FNV-1a 64 over its width and height
+(two little-endian uint32) and its top level as RGBA8, exactly as the
+renderer decodes it (`gdl_texpack_key`, `include/gdl_texpack.h`). The
+renderer computes it on each upload (`hd_upload` in
+`src/platform/gl/gl_d3d.c`) and looks it up in the pack's sorted index;
+the launcher computes the same key from the disc. A pack needs no names,
+addresses or game data to match.
+
+### Reading the disc
+
+Each model folder on the disc has `OBJECTS.PS2`, whose model header lists
+the textures (`ROMTEX`, `include/shared/mb_model.h` in the decomp), and
+`TEXTURES.PS2` with their bits: 4- and 8-bit indexed with a 16- or 32-bit
+palette (PS2 CLUT order), 16-bit and 32-bit, and the game's own alpha
+ramps. `src/texpack/texpack_disc.c` converts each the way the game does
+when it loads a model (`pbLoadTex` and `sXlatTexture`,
+`code/mb/pb_texture.cpp`): PS2 alpha (0x80 opaque) to 8 bits, 16-bit ones
+through the D3D texture's A1R5G5B5. The US disc has 22,068 distinct
+textures in 711 model folders. Every texture the game drew in the Tower
+and four levels (876 of them) had a match.
+
+### Building
+
+`launcher/texpack_build.c`, in chunks of 1,024 textures so the disk only
+ever holds a chunk's images:
+
+1. Each texture's colours are bled into its see-through pixels, so the
+   upscaler never pulls junk into an edge, and it gets a 4-pixel border:
+   wrapped for solid textures (most tile), clamped for see-through ones.
+   Alpha goes in a second, grey image. Both are PNGs in
+   `hd-textures-work/prep/`.
+2. `realesrgan-ncnn-vulkan -s 4` upscales the chunk on the GPU.
+3. The border is cropped off and the alpha put back. A 2x pack halves the
+   result with alpha-weighted 2x2 boxes. The mips, down to 1x1, are made the
+   same way, and every level is compressed to BC7 (bc7enc) on every core.
+
+The Switch's 2x pack from the PC's 4x pack copies each texture's levels
+from the second one down, with no new compression.
+
+### The pack
+
+`hd-textures.gtp`, little-endian: a 32-byte header (`GDLHDTX1`, version,
+count, scale, index offset), each texture's levels largest first, then
+the index, sorted by key (32 bytes an entry: key, top size, levels,
+format, offset, size). The game reads the index at start and each
+texture's levels when the game uploads it.
+
+### Drawing
+
+A texture from the pack is uploaded as BC7 with its own mips, or decoded
+to RGBA8 on a GPU without BC7 (`bc7decomp`). It is always sampled through
+its mips, even where the game's original had none, since it is several
+times the size the game drew it at. UVs don't change: the game never
+knows.
+
+## For developers
+
+- `gdl-launcher --cli texpack fetch | scan | build <pc|switch> [model] [pack] | info [pack]`
+  does what the page does, printing progress. `texpack review <folder>
+  <png> [scale] [texture]` renders the review of a folder with the real
+  files (texture -1: the folder picker), upscaling it first if needed. `GDL_UPSCALER_DIR` points it
+  at another upscaler folder, `GDL_HD_CHOICES` at a choices file, and
+  `GDL_USER_DIR` at another settings folder (the work folder and the packs
+  go there).
+- `GDL_TEX_DUMP=<dir>` makes the game write each texture's top level once,
+  as `<key>_<w>x<h>_<format>.tga` with its alpha: to check keys, or to
+  look at what a level uses. Never commit what it writes.
+- `GDL_HD_TEXTURES=<pack>` with `GDL_SHOT` compares a frame with and
+  without a pack headless.
+
+## Third-party code
+
+- `src/texpack/third_party/bc7enc.c`, `bc7decomp.cpp` (Richard Geldreich,
+  MIT or public domain, `LICENSE-bc7enc.txt`).
+- `src/texpack/third_party/stb_image.h` (public domain or MIT).
+- The upscaler is downloaded, not shipped: Real-ESRGAN ncnn Vulkan
+  (xinntao, BSD-3-Clause) with its models, and 4x-UltraSharp (Kim2091,
+  CC BY-NC-SA 4.0) as ncnn files from Upscayl's repository at a fixed
+  commit. UltraSharp's licence is non-commercial: fine for this port, and
+  credited here.
+
+## Measured
+
+US disc, 4x-UltraSharp, on the PC (RTX 5080, 2026-11-21):
+
+| | |
+| --- | --- |
+| Textures on the disc | 22,068 in 711 model folders (136 megapixels) |
+| Reading them | about 1 minute |
+| Upscaling and packing, 4x | 12 minutes 14 seconds in all |
+| The PC's pack (4x, BC7, mips) | 2.7 GB |
+| The Switch's pack (2x), cut from the PC's | 0.7 GB, 1 second |
+| Work folder at most | one chunk's images (1,024 textures), a few hundred MB |
+| Textures the game drew in the Tower, A1, B1, C1 and E1 | 874, every one found in the pack |
+
+On the Switch (gdl.nro at c2cd3cf, 2x pack, the A1 route for 3,010
+frames, 2026-11-25), with the pack against without it:
+
+| | With | Without |
+| --- | --- | --- |
+| Textures from the pack | 433, none missing; BC7 on the GPU | |
+| The pack's textures on the GPU | 8.8 MB at most | |
+| Reading and uploading them | 2.4 s in all, 33 ms at most for one | |
+| Seconds per 600 frames in A1 | 28.4, 28.4, 28.3 | 28.4, 28.3, 29.5 |
+| Frame 600 (title, menus, the level loading) | 43.9 s | 36.6 s |
+
+Play runs at the same speed. Startup and the level load take longer with
+the pack, by up to 7 s on that first run.

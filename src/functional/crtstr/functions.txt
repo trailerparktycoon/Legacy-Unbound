@@ -1,0 +1,23 @@
+# Functions the functional C replaces on the boot path when
+# GDL_FUNCTIONAL_C is ON: symbols.txt names, one per line. gen_boot.py cuts
+# each one out of gdlboot.exe and binds its import to gdl_<name> in
+# bind_win32.c. shortsort is written (xcrt_shortsort) but not listed: only
+# _qsort calls it, with hi in eax, so cutting _qsort leaves it unused.
+_strncat
+_strncpy
+_strncmp
+_strchr
+_strrchr
+_strstr
+_memchr
+_stricmp
+_toupper
+_tolower
+_wcsncpy
+_wcsstr
+_wcslen
+_wcscmp
+_bsearch
+_qsort
+__ftol2
+__aulldiv

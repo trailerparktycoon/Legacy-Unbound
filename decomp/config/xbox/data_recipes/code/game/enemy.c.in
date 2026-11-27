@@ -1,0 +1,55 @@
+#@ datagen 1
+#@ unit src/data/code/game/enemy.c .data 0x0011C330 0x0011C960
+#@ var enemy_table 0x0011C330 0x630
+/* Initialised data of code/game/enemy.c, from the retail XBE at the layout
+ * shell3D.pdb gives (docs/data.md): enemy_table, the PDB's unnamed
+ * 44-row table of { type, desc, prefix } (game/enemy.h). The desc and
+ * prefix words are text, not pointers (relocs.txt drops them). */
+#include "game/enemy.h"
+
+struct enemy_table_row enemy_table[44] = {
+    {${u32@0x0011C330:d}, ${str3@0x0011C334}, ${str3@0x0011C344}},
+    {${u32@0x0011C354:d}, ${str3@0x0011C358}, ${str3@0x0011C368}},
+    {${u32@0x0011C378:d}, ${str3@0x0011C37C}, ${str3@0x0011C38C}},
+    {${u32@0x0011C39C:d}, ${str3@0x0011C3A0}, ${str3@0x0011C3B0}},
+    {${u32@0x0011C3C0:d}, ${str3@0x0011C3C4}, ${str3@0x0011C3D4}},
+    {${u32@0x0011C3E4:d}, ${str3@0x0011C3E8}, ${str3@0x0011C3F8}},
+    {${u32@0x0011C408:d}, ${str3@0x0011C40C}, ${str3@0x0011C41C}},
+    {${u32@0x0011C42C:d}, ${str3@0x0011C430}, ${str3@0x0011C440}},
+    {${u32@0x0011C450:d}, ${str3@0x0011C454}, ${str3@0x0011C464}},
+    {${u32@0x0011C474:d}, ${str3@0x0011C478}, ${str3@0x0011C488}},
+    {${u32@0x0011C498:d}, ${str3@0x0011C49C}, ${str3@0x0011C4AC}},
+    {${u32@0x0011C4BC:d}, ${str3@0x0011C4C0}, ${str3@0x0011C4D0}},
+    {${u32@0x0011C4E0:d}, ${str3@0x0011C4E4}, ${str3@0x0011C4F4}},
+    {${u32@0x0011C504:d}, ${str3@0x0011C508}, ${str3@0x0011C518}},
+    {${u32@0x0011C528:d}, ${str3@0x0011C52C}, ${str3@0x0011C53C}},
+    {${u32@0x0011C54C:d}, ${str3@0x0011C550}, ${str3@0x0011C560}},
+    {${u32@0x0011C570:d}, ${str3@0x0011C574}, ${str3@0x0011C584}},
+    {${u32@0x0011C594:d}, ${str3@0x0011C598}, ${str3@0x0011C5A8}},
+    {${u32@0x0011C5B8:d}, ${str3@0x0011C5BC}, ${str3@0x0011C5CC}},
+    {${u32@0x0011C5DC:d}, ${str3@0x0011C5E0}, ${str3@0x0011C5F0}},
+    {${u32@0x0011C600:d}, ${str3@0x0011C604}, ${str3@0x0011C614}},
+    {${u32@0x0011C624:d}, ${str3@0x0011C628}, ${str3@0x0011C638}},
+    {${u32@0x0011C648:d}, ${str3@0x0011C64C}, ${str3@0x0011C65C}},
+    {${u32@0x0011C66C:d}, ${str3@0x0011C670}, ${str3@0x0011C680}},
+    {${u32@0x0011C690:d}, ${str3@0x0011C694}, ${str3@0x0011C6A4}},
+    {${u32@0x0011C6B4:d}, ${str3@0x0011C6B8}, ${str3@0x0011C6C8}},
+    {${u32@0x0011C6D8:d}, ${str4@0x0011C6DC}, ${str4@0x0011C6EC}},
+    {${u32@0x0011C6FC:d}, ${str3@0x0011C700}, ${str3@0x0011C710}},
+    {${u32@0x0011C720:d}, ${str5@0x0011C724}, ${str5@0x0011C734}},
+    {${u32@0x0011C744:d}, ${str5@0x0011C748}, ${str5@0x0011C758}},
+    {${u32@0x0011C768:d}, ${str2@0x0011C76C}, ${str2@0x0011C77C}},
+    {${u32@0x0011C78C:d}, ${str3@0x0011C790}, ${str3@0x0011C7A0}},
+    {${u32@0x0011C7B0:d}, ${str7@0x0011C7B4}, ${str3@0x0011C7C4}},
+    {${u32@0x0011C7D4:d}, ${str6@0x0011C7D8}, ${str6@0x0011C7E8}},
+    {${u32@0x0011C7F8:d}, ${str7@0x0011C7FC}, ${str4@0x0011C80C}},
+    {${u32@0x0011C81C:d}, ${str5@0x0011C820}, ${str5@0x0011C830}},
+    {${u32@0x0011C840:d}, ${str6@0x0011C844}, ${str6@0x0011C854}},
+    {${u32@0x0011C864:d}, ${str5@0x0011C868}, ${str5@0x0011C878}},
+    {${u32@0x0011C888:d}, ${str4@0x0011C88C}, ${str4@0x0011C89C}},
+    {${u32@0x0011C8AC:d}, ${str6@0x0011C8B0}, ${str6@0x0011C8C0}},
+    {${u32@0x0011C8D0:d}, ${str4@0x0011C8D4}, ${str4@0x0011C8E4}},
+    {${u32@0x0011C8F4:d}, ${str7@0x0011C8F8}, ${str6@0x0011C908}},
+    {${u32@0x0011C918:d}, ${str7@0x0011C91C}, ${str6@0x0011C92C}},
+    {${u32@0x0011C93C:d}, ${str4@0x0011C940}, ${str5@0x0011C950}},
+};

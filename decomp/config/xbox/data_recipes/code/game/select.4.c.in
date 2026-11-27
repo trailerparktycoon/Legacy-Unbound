@@ -1,0 +1,42 @@
+#@ datagen 1
+#@ unit src/data/code/game/select.4.c .data 0x00125E70 0x001260C4
+#@ var sel_active_entries 0x00125E70 0xD8
+#@ var lbl_00125F48 0x00125F48 0x4
+#@ var lbl_00125F4C 0x00125F4C 0x4
+#@ var sel_yesno_entries 0x00125F50 0x70
+#@ var sel_def_menu 0x00125FC0 0xE8
+#@ var sel_confirm_y 0x001260A8 0x4
+#@ var sel_msg_y 0x001260AC 0x4
+#@ var sel_msg_dy 0x001260B0 0x4
+#@ var sel_msg_scale 0x001260B4 0x4
+#@ var sel_namemsg_y 0x001260B8 0x4
+#@ var sel_vmumsg_dy 0x001260BC 0x4
+#@ var letter_001260C0 0x001260C0 0x4
+/* Initialised data of code/game/select.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char lbl_00125DA8[];
+extern char lbl_00125DB4[];
+extern char lbl_00125DC0[];
+extern char lbl_00125DD8[];
+extern char lbl_00125E44[];
+extern char lbl_00125E4C[];
+extern char lbl_00125E54[];
+extern char lbl_00125E5C[];
+extern char lbl_00125E64[];
+
+OPTMENU_ENTRY sel_active_entries[6] = {(void *)&lbl_00125E44, ${u32@0x00125E74:d}, ${u32@0x00125E78:d}, ${u32@0x00125E7C:d}, ${u32@0x00125E80:x}, ${u32@0x00125E84:d}, ${u32@0x00125E88:d}, ${u32@0x00125E8C:d}, ${u32@0x00125E90:d}, (void *)&lbl_00125E4C, ${u32@0x00125E98:d}, ${u32@0x00125E9C:d}, ${u32@0x00125EA0:d}, ${u32@0x00125EA4:x}, ${u32@0x00125EA8:d}, ${u32@0x00125EAC:d}, ${u32@0x00125EB0:d}, ${u32@0x00125EB4:d}, (void *)&lbl_00125E54, ${u32@0x00125EBC:d}, ${u32@0x00125EC0:d}, ${u32@0x00125EC4:d}, ${u32@0x00125EC8:x}, ${u32@0x00125ECC:d}, ${u32@0x00125ED0:d}, ${u32@0x00125ED4:d}, ${u32@0x00125ED8:d}, (void *)&lbl_00125E5C, ${u32@0x00125EE0:d}, ${u32@0x00125EE4:d}, ${u32@0x00125EE8:d}, ${u32@0x00125EEC:x}, ${u32@0x00125EF0:d}, ${u32@0x00125EF4:d}, ${u32@0x00125EF8:d}, ${u32@0x00125EFC:d}, (void *)&lbl_00125E64, ${u32@0x00125F04:d}, ${u32@0x00125F08:d}, ${u32@0x00125F0C:d}, ${u32@0x00125F10:x}, ${u32@0x00125F14:d}, ${u32@0x00125F18:d}, ${u32@0x00125F1C:d}, ${u32@0x00125F20:d}, ${u32@0x00125F24:d}, ${u32@0x00125F28:d}, ${u32@0x00125F2C:d}, ${u32@0x00125F30:d}, ${u32@0x00125F34:x}, ${u32@0x00125F38:d}, ${u32@0x00125F3C:d}, ${u32@0x00125F40:d}, ${u32@0x00125F44:d}}; /* type not in the PDB; OPTMENU_ENTRY (game/options.h), as C uses it */
+unsigned int lbl_00125F48[0x1] = {${u32@0x00125F48:x}}; /* type not in the PDB; "${cstr@0x00125F48}", not a pointer (relocs.txt) */
+unsigned int lbl_00125F4C[0x1] = {${u32@0x00125F4C:x}}; /* type not in the PDB */
+OPTMENU_ENTRY sel_yesno_entries[3] = {(void *)&lbl_00125F48, ${u32@0x00125F54:d}, ${u32@0x00125F58:d}, ${u32@0x00125F5C:d}, ${u32@0x00125F60:x}, ${u32@0x00125F64:d}, ${u32@0x00125F68:d}, ${u32@0x00125F6C:d}, ${u32@0x00125F70:d}, (void *)&lbl_00125F4C, ${u32@0x00125F78:d}, ${u32@0x00125F7C:d}, ${u32@0x00125F80:d}, ${u32@0x00125F84:x}, ${u32@0x00125F88:d}, ${u32@0x00125F8C:d}, ${u32@0x00125F90:d}, ${u32@0x00125F94:d}, ${u32@0x00125F98:d}, ${u32@0x00125F9C:d}, ${u32@0x00125FA0:d}, ${u32@0x00125FA4:d}, ${u32@0x00125FA8:x}, ${u32@0x00125FAC:d}, ${u32@0x00125FB0:d}, ${u32@0x00125FB4:d}, ${u32@0x00125FB8:d}}; /* type not in the PDB; OPTMENU_ENTRY (game/options.h), as C uses it */
+OPTMENU sel_def_menu = {${u32@0x00125FC0:d}, ${f32@0x00125FC4:g+f}, ${u32@0x00125FC8:d}, ${i32@0x00125FCC:d}, ${i32@0x00125FD0:d}, ${i32@0x00125FD4:d}, ${i32@0x00125FD8:d}, (void *)&lbl_00125DD8, ${u32@0x00125FE0:d}, ${u32@0x00125FE4:d}, (void *)&lbl_00125DA8, (void *)&lbl_00125DB4, (void *)&lbl_00125DC0, ${f32@0x00125FF4:g+f}, ${u32@0x00125FF8:d}, ${f32@0x00125FFC:g+f}, ${i32@0x00126000:d}, ${u32@0x00126004:d}, ${u32@0x00126008:d}, ${u32@0x0012600C:d}, ${u32@0x00126010:d}, ${u32@0x00126014:d}, ${u32@0x00126018:d}, ${u32@0x0012601C:d}, ${u32@0x00126020:d}, ${u32@0x00126024:d}, ${u32@0x00126028:d}, ${u32@0x0012602C:d}, ${u32@0x00126030:d}, ${u32@0x00126034:d}, ${u32@0x00126038:d}, ${u32@0x0012603C:d}, ${u32@0x00126040:d}, ${u32@0x00126044:d}, ${u32@0x00126048:d}, ${u32@0x0012604C:d}, ${u32@0x00126050:d}, ${u32@0x00126054:d}, ${u32@0x00126058:d}, ${u16@0x0012605C:d}, ${u16@0x0012605E:d}, ${u16@0x00126060:d}, ${u8@0x00126062:d}, ${u8@0x00126063:x}, ${f32@0x00126064:g+f}, ${f32@0x00126068:g+f}, ${u16@0x0012606C:d}, ${u16@0x0012606E:d}, ${f32@0x00126070:g+f}, ${f32@0x00126074:g+f}, ${f32@0x00126078:g+f}, ${f32@0x0012607C:g+f}, ${f32@0x00126080:g+f}, ${u16@0x00126084:d}, ${u16@0x00126086:x}, ${u32@0x00126088:d}, ${u32@0x0012608C:d}, ${u32@0x00126090:d}, ${u32@0x00126094:d}, ${u32@0x00126098:d}, ${u32@0x0012609C:d}, ${u32@0x001260A0:d}, ${u32@0x001260A4:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */
+int sel_confirm_y = ${u32@0x001260A8:d};
+int sel_msg_y = ${u32@0x001260AC:d};
+int sel_msg_dy = ${u32@0x001260B0:d};
+float sel_msg_scale = ${f32@0x001260B4:g+f};
+int sel_namemsg_y = ${u32@0x001260B8:d};
+int sel_vmumsg_dy = ${i32@0x001260BC:d};
+char letter_001260C0[0x4] = {${u8@0x001260C0:d}, ${u8@0x001260C1:d}, ${u8@0x001260C2:d}, ${u8@0x001260C3:d}};

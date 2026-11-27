@@ -1,0 +1,14 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.34.c .data 0x00123150 0x00123160
+#@ var slider_dxl 0x00123150 0x4
+#@ var slider_dxr 0x00123154 0x4
+#@ var OPTAUDIO_VOL_WIDTH 0x00123158 0x4
+#@ var OPTAUDIO_VOL_HEIGHT 0x0012315C 0x4
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int slider_dxl = ${i32@0x00123150:d};
+int slider_dxr = ${i32@0x00123154:d};
+int OPTAUDIO_VOL_WIDTH = ${u32@0x00123158:d};
+int OPTAUDIO_VOL_HEIGHT = ${u32@0x0012315C:d};

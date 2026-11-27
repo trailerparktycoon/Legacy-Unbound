@@ -1,0 +1,63 @@
+#@ datagen 1
+#@ unit src/data/code/game/menu.c .data 0x0011FED8 0x00120358
+#@ var MenuOptions 0x0011FED8 0x480
+/* Initialised data of code/game/menu.c: MenuOptions (PDB global, struct
+ * MENU_OPTIONS[24] at PDB .data 0x9C30 + 0x1162A8), the debug menu's lines.
+ * Each has a title, up to eight choices, the callback and the variable it
+ * sets; the 23rd line is empty. The texts before it stay in asm. Nothing in
+ * the retail code refers to the table. */
+#include "shared/gamedefs.h"
+#include "game/menu.h"
+
+/* The callbacks' variables: menu.c's file statics, Options' fields,
+ * controls.c's switches and main.c's new_camera_switch (lbl_0011ED30). */
+extern int menu_opt_crystals, menu_opt_garg_items;
+extern unsigned int single_step_switch, debug_switch;
+extern int lbl_0011ED30;
+
+/* The titles and choices (menu.c .data, asm). */
+extern char lbl_0011FBD0[], lbl_0011FBDC[], lbl_0011FBE4[], lbl_0011FBEC[], lbl_0011FBF4[];
+extern char lbl_0011FBFC[], lbl_0011FC04[], lbl_0011FC0C[], lbl_0011FC18[], lbl_0011FC24[];
+extern char lbl_0011FC2C[], lbl_0011FC3C[], lbl_0011FC40[], lbl_0011FC48[], lbl_0011FC4C[];
+extern char lbl_0011FC54[], lbl_0011FC60[], lbl_0011FC6C[], lbl_0011FC78[], lbl_0011FC7C[];
+extern char lbl_0011FC80[], lbl_0011FC88[], lbl_0011FC90[], lbl_0011FC9C[], lbl_0011FCA8[];
+extern char lbl_0011FCB0[], lbl_0011FCB8[], lbl_0011FCC0[], lbl_0011FCCC[], lbl_0011FCD0[];
+extern char lbl_0011FCDC[], lbl_0011FCE4[], lbl_0011FCEC[], lbl_0011FCF0[], lbl_0011FCF4[];
+extern char lbl_0011FD08[], lbl_0011FD10[], lbl_0011FD18[], lbl_0011FD1C[], lbl_0011FD24[];
+extern char lbl_0011FD30[], lbl_0011FD34[], lbl_0011FD38[], lbl_0011FD3C[], lbl_0011FD44[];
+extern char lbl_0011FD48[], lbl_0011FD50[], lbl_0011FD5C[], lbl_0011FD64[], lbl_0011FD6C[];
+extern char lbl_0011FD70[], lbl_0011FD74[], lbl_0011FD7C[], lbl_0011FD84[], lbl_0011FD8C[];
+extern char lbl_0011FD94[], lbl_0011FDA4[], lbl_0011FDAC[], lbl_0011FDB4[], lbl_0011FDBC[];
+extern char lbl_0011FDC0[], lbl_0011FDC8[], lbl_0011FDD0[], lbl_0011FDE4[], lbl_0011FDE8[];
+extern char lbl_0011FDEC[], lbl_0011FDF0[], lbl_0011FDF4[], lbl_0011FDF8[], lbl_0011FE00[];
+extern char lbl_0011FE08[], lbl_0011FE18[], lbl_0011FE28[], lbl_0011FE38[], lbl_0011FE48[];
+extern char lbl_0011FE50[], lbl_0011FE58[], lbl_0011FE64[], lbl_0011FE6C[], lbl_0011FE70[];
+extern char lbl_0011FE78[], lbl_0011FE80[], lbl_0011FE88[], lbl_0011FE90[], lbl_0011FE98[];
+extern char lbl_0011FEA0[], lbl_0011FEAC[], lbl_0011FEB4[], lbl_0011FEBC[], lbl_0011FEC4[];
+
+struct MENU_OPTIONS MenuOptions[24] = {
+    {lbl_0011FBD0, ${u32@0x0011FEDC:d}, {${u32@0x0011FEE0:d}}, set_wave, ${u32@0x0011FF04:d}}, /* '${cstr@0x0011FBD0}' */
+    {lbl_0011FBDC, ${u32@0x0011FF0C:d}, {lbl_0011FBE4, lbl_0011FBEC, lbl_0011FBF4, lbl_0011FBFC, lbl_0011FC04}, set_advance, &menu_opt_reload}, /* '${cstr@0x0011FBDC}' */
+    {lbl_0011FC0C, ${u32@0x0011FF3C:d}, {lbl_0011FC18, lbl_0011FC24}, set_int, (int *)&single_step_switch}, /* '${cstr@0x0011FC0C}' */
+    {lbl_0011FC2C, ${u32@0x0011FF6C:d}, {lbl_0011FC3C, lbl_0011FC40, lbl_0011FC48, lbl_0011FC4C}, set_int, &Options.no_damage}, /* '${cstr@0x0011FC2C}' */
+    {lbl_0011FC54, ${u32@0x0011FF9C:d}, {lbl_0011FC60, lbl_0011FC6C, lbl_0011FC78, lbl_0011FC7C}, set_int, &Options.gen_active}, /* '${cstr@0x0011FC54}' */
+    {lbl_0011FC80, ${u32@0x0011FFCC:d}, {lbl_0011FC88, lbl_0011FC90}, kill_stuff, &menu_opt_kill}, /* '${cstr@0x0011FC80}' */
+    {lbl_0011FC9C, ${u32@0x0011FFFC:d}, {lbl_0011FCA8, lbl_0011FCB0, lbl_0011FCB8, lbl_0011FCC0}, set_int, &Options.unlimited}, /* '${cstr@0x0011FC9C}' */
+    {lbl_0011FCCC, ${u32@0x0012002C:d}, {lbl_0011FCD0, lbl_0011FCDC}, set_int, &Options.fly}, /* '${cstr@0x0011FCCC}' */
+    {lbl_0011FCE4, ${u32@0x0012005C:d}, {lbl_0011FCEC, lbl_0011FCF0}, set_int, (int *)&debug_switch}, /* '${cstr@0x0011FCE4}' */
+    {lbl_0011FCF4, ${u32@0x0012008C:d}, {lbl_0011FD08, lbl_0011FD10, lbl_0011FD18, lbl_0011FD1C}, set_int, &Options.showfps}, /* '${cstr@0x0011FCF4}' */
+    {lbl_0011FD24, ${u32@0x001200BC:d}, {lbl_0011FD30, lbl_0011FD34, lbl_0011FD38}, set_int, &Options.showpos}, /* '${cstr@0x0011FD24}' */
+    {lbl_0011FD3C, ${u32@0x001200EC:d}, {lbl_0011FD44, lbl_0011FD48, lbl_0011FD50, lbl_0011FD5C}, set_arrows, &Options.showcam}, /* '${cstr@0x0011FD3C}' */
+    {lbl_0011FD64, ${u32@0x0012011C:d}, {lbl_0011FD6C, lbl_0011FD70}, set_int, &lbl_0011ED30}, /* '${cstr@0x0011FD64}' */
+    {lbl_0011FD74, ${u32@0x0012014C:d}, {${u32@0x00120150:d}}, set_mipk, ${u32@0x00120174:d}}, /* '${cstr@0x0011FD74}' */
+    {lbl_0011FD7C, ${u32@0x0012017C:d}, {lbl_0011FD84, lbl_0011FD8C}, open_stuff, &menu_opt_open}, /* '${cstr@0x0011FD7C}' */
+    {lbl_0011FD94, ${u32@0x001201AC:d}, {lbl_0011FDA4, lbl_0011FDAC, lbl_0011FDB4, lbl_0011FDBC, lbl_0011FDC0, lbl_0011FDC8}, adjust_stuff, &menu_opt_adjust}, /* '${cstr@0x0011FD94}' */
+    {lbl_0011FDD0, ${u32@0x001201DC:d}, {lbl_0011FDE4, lbl_0011FDE8, lbl_0011FDEC, lbl_0011FDF0, lbl_0011FDF4}, set_int, &Options.players}, /* '${cstr@0x0011FDD0}' */
+    {lbl_0011FDF8, ${u32@0x0012020C:d}, {lbl_0011FE00, lbl_0011FE08, lbl_0011FE18, lbl_0011FE28, lbl_0011FE38}, set_int, &Options.items}, /* '${cstr@0x0011FDF8}' */
+    {lbl_0011FE48, ${u32@0x0012023C:d}, {${u32@0x00120240:d}}, set_runebits, ${u32@0x00120264:d}}, /* '${cstr@0x0011FE48}' */
+    {lbl_0011FE50, ${u32@0x0012026C:d}, {${u32@0x00120270:d}}, set_shardbits, ${u32@0x00120294:d}}, /* '${cstr@0x0011FE50}' */
+    {lbl_0011FE58, ${u32@0x0012029C:d}, {lbl_0011FE64, lbl_0011FE6C, lbl_0011FE70, lbl_0011FE78, lbl_0011FE80, lbl_0011FE88, lbl_0011FE90, lbl_0011FE98}, set_crystals, &menu_opt_crystals}, /* '${cstr@0x0011FE58}' */
+    {lbl_0011FEA0, ${u32@0x001202CC:d}, {lbl_0011FEAC, lbl_0011FEB4, lbl_0011FEBC}, set_garg_items, &menu_opt_garg_items}, /* '${cstr@0x0011FEA0}' */
+    {${u32@0x001202F8:d}, ${u32@0x001202FC:d}, {${u32@0x00120300:d}}, ${u32@0x00120320:d}, ${u32@0x00120324:d}}, /* '' */
+    {lbl_0011FEC4, ${u32@0x0012032C:d}, {${u32@0x00120330:d}}, menu_defaults, ${u32@0x00120354:d}}, /* '${cstr@0x0011FEC4}' */
+};

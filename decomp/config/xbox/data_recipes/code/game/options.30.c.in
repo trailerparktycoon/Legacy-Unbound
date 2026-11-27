@@ -1,0 +1,27 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.30.c .data 0x00122C20 0x00122D18
+#@ var control_autoattack_options 0x00122C20 0xE8
+#@ var general_hint_index 0x00122D08 0x4
+#@ var boss_hint_index 0x00122D0C 0x4
+#@ var legend_hint_index 0x00122D10 0x4
+#@ var rune_hint_index 0x00122D14 0x4
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char optmenu_rgb_off[];
+extern char optmenu_rgb_on[];
+extern char optmenu_rgb_hi[];
+extern char lbl_001210B8[];
+extern char lbl_001210C4[];
+extern char lbl_001210D0[];
+extern char control_autoattack_entries[];
+extern char lbl_00122C14[];
+
+OPTMENU control_autoattack_options = {${u32@0x00122C20:d}, ${f32@0x00122C24:g+f}, (void *)&lbl_00122C14, ${u32@0x00122C2C:d}, ${i32@0x00122C30:d}, ${i32@0x00122C34:d}, ${i32@0x00122C38:d}, (void *)&control_autoattack_entries, ${u32@0x00122C40:d}, ${u32@0x00122C44:d}, (void *)&optmenu_rgb_off, (void *)&optmenu_rgb_on, (void *)&optmenu_rgb_hi, ${f32@0x00122C54:g+f}, (void *)&lbl_001210B8, ${f32@0x00122C5C:g+f}, ${i32@0x00122C60:d}, (void *)&lbl_001210C4, ${i32@0x00122C68:d}, ${u32@0x00122C6C:d}, ${u32@0x00122C70:d}, ${u32@0x00122C74:d}, (void *)&lbl_001210D0, ${u32@0x00122C7C:d}, ${u32@0x00122C80:d}, ${u32@0x00122C84:d}, ${u32@0x00122C88:d}, ${u32@0x00122C8C:d}, ${u32@0x00122C90:d}, ${u32@0x00122C94:d}, ${u32@0x00122C98:d}, ${u32@0x00122C9C:d}, ${u32@0x00122CA0:d}, ${u32@0x00122CA4:d}, ${u32@0x00122CA8:d}, ${u32@0x00122CAC:d}, ${u32@0x00122CB0:d}, ${u32@0x00122CB4:d}, ${u32@0x00122CB8:d}, ${u16@0x00122CBC:d}, ${u16@0x00122CBE:d}, ${u16@0x00122CC0:d}, ${u8@0x00122CC2:d}, ${u8@0x00122CC3:x}, ${f32@0x00122CC4:g+f}, ${f32@0x00122CC8:g+f}, ${u16@0x00122CCC:d}, ${u16@0x00122CCE:d}, ${f32@0x00122CD0:g+f}, ${f32@0x00122CD4:g+f}, ${f32@0x00122CD8:g+f}, ${f32@0x00122CDC:g+f}, ${f32@0x00122CE0:g+f}, ${u16@0x00122CE4:d}, ${u16@0x00122CE6:x}, ${u32@0x00122CE8:d}, ${u32@0x00122CEC:d}, ${u32@0x00122CF0:d}, ${u32@0x00122CF4:d}, ${u32@0x00122CF8:d}, ${u32@0x00122CFC:d}, ${u32@0x00122D00:d}, ${u32@0x00122D04:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */
+int general_hint_index = ${i32@0x00122D08:d};
+int boss_hint_index = ${i32@0x00122D0C:d};
+int legend_hint_index = ${i32@0x00122D10:d};
+int rune_hint_index = ${i32@0x00122D14:d};

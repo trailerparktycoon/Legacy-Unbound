@@ -1,0 +1,16 @@
+#@ datagen 1
+#@ unit src/data/code/game/view.4.c .data 0x0012BF70 0x0012BF8C
+#@ var TrackDesc 0x0012BF70 0x1C
+/* Initialised data of code/game/view.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0012BF38[];
+extern char lbl_0012BF40[];
+extern char lbl_0012BF48[];
+extern char lbl_0012BF50[];
+extern char lbl_0012BF58[];
+extern char lbl_0012BF60[];
+extern char lbl_0012BF68[];
+
+char *TrackDesc[0x7] = {lbl_0012BF38, lbl_0012BF40, lbl_0012BF48, lbl_0012BF50, lbl_0012BF58, lbl_0012BF60, lbl_0012BF68}; /* every word is an address or 0, so a pointer table */

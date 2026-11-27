@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/combat.c .data 0x00119B78 0x00119BA8
+#@ var wizlight_color 0x00119B78 0x30
+/* Initialised data of code/game/combat.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int wizlight_color[0xc] = {${u32@0x00119B78:x}, ${u32@0x00119B7C:x}, ${u32@0x00119B80:x}, ${u32@0x00119B84:x}, ${u32@0x00119B88:x}, ${u32@0x00119B8C:x}, ${u32@0x00119B90:x}, ${u32@0x00119B94:x}, ${u32@0x00119B98:x}, ${u32@0x00119B9C:x}, ${u32@0x00119BA0:x}, ${u32@0x00119BA4:x}}; /* type not in the PDB */

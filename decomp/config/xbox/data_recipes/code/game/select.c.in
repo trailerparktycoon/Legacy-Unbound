@@ -1,0 +1,18 @@
+#@ datagen 1
+#@ unit src/data/code/game/select.c .data 0x00125AA0 0x00125B54
+#@ var sel_xpos 0x00125AA0 0x10
+#@ var SELTEXT_FADE 0x00125AB0 0x4
+#@ var SELTEXT_FADE_HOLD 0x00125AB4 0x4
+#@ var sel_rgb 0x00125AB8 0x10
+#@ var sel_pink 0x00125AC8 0x8
+#@ var sel_bg_pos 0x00125AD0 0x84
+/* Initialised data of code/game/select.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int sel_xpos[0x4] = {${u32@0x00125AA0:d}, ${u32@0x00125AA4:d}, ${u32@0x00125AA8:d}, ${u32@0x00125AAC:d}};
+int SELTEXT_FADE = ${u32@0x00125AB0:d};
+int SELTEXT_FADE_HOLD = ${u32@0x00125AB4:d};
+unsigned int sel_rgb[0x4] = {${u32@0x00125AB8:x}, ${u32@0x00125ABC:x}, ${u32@0x00125AC0:x}, ${u32@0x00125AC4:x}}; /* type not in the PDB */
+unsigned int sel_pink[0x2] = {${u32@0x00125AC8:x}, ${u32@0x00125ACC:x}}; /* type not in the PDB */
+unsigned int sel_bg_pos[0x21] = {${u32@0x00125AD0:x}, ${u32@0x00125AD4:x}, ${u32@0x00125AD8:x}, ${u32@0x00125ADC:x}, ${u32@0x00125AE0:x}, ${u32@0x00125AE4:x}, ${u32@0x00125AE8:x}, ${u32@0x00125AEC:x}, ${u32@0x00125AF0:x}, ${u32@0x00125AF4:x}, ${u32@0x00125AF8:x}, ${u32@0x00125AFC:x}, ${u32@0x00125B00:x}, ${u32@0x00125B04:x}, ${u32@0x00125B08:x}, ${u32@0x00125B0C:x}, ${u32@0x00125B10:x}, ${u32@0x00125B14:x}, ${u32@0x00125B18:x}, ${u32@0x00125B1C:x}, ${u32@0x00125B20:x}, ${u32@0x00125B24:x}, ${u32@0x00125B28:x}, ${u32@0x00125B2C:x}, ${u32@0x00125B30:x}, ${u32@0x00125B34:x}, ${u32@0x00125B38:x}, ${u32@0x00125B3C:x}, ${u32@0x00125B40:x}, ${u32@0x00125B44:x}, ${u32@0x00125B48:x}, ${u32@0x00125B4C:x}, ${u32@0x00125B50:x}}; /* int[0x3][0xB] */

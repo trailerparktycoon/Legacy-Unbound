@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/gauntworld.c .data 0x0011DA68 0x0011DB50
+#@ var new_waves 0x0011DA68 0xE8
+/* Initialised data of code/game/gauntworld.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int new_waves[0x3a] = {${u32@0x0011DA68:d}, ${u32@0x0011DA6C:d}, ${u32@0x0011DA70:d}, ${u32@0x0011DA74:d}, ${u32@0x0011DA78:d}, ${u32@0x0011DA7C:d}, ${u32@0x0011DA80:d}, ${u32@0x0011DA84:d}, ${u32@0x0011DA88:d}, ${u32@0x0011DA8C:d}, ${u32@0x0011DA90:d}, ${u32@0x0011DA94:d}, ${u32@0x0011DA98:d}, ${u32@0x0011DA9C:d}, ${u32@0x0011DAA0:d}, ${u32@0x0011DAA4:d}, ${u32@0x0011DAA8:d}, ${u32@0x0011DAAC:d}, ${u32@0x0011DAB0:d}, ${u32@0x0011DAB4:d}, ${u32@0x0011DAB8:d}, ${u32@0x0011DABC:d}, ${u32@0x0011DAC0:d}, ${u32@0x0011DAC4:d}, ${u32@0x0011DAC8:d}, ${u32@0x0011DACC:d}, ${u32@0x0011DAD0:d}, ${u32@0x0011DAD4:d}, ${u32@0x0011DAD8:d}, ${u32@0x0011DADC:d}, ${u32@0x0011DAE0:d}, ${u32@0x0011DAE4:d}, ${u32@0x0011DAE8:d}, ${u32@0x0011DAEC:d}, ${u32@0x0011DAF0:d}, ${u32@0x0011DAF4:d}, ${u32@0x0011DAF8:d}, ${u32@0x0011DAFC:d}, ${u32@0x0011DB00:d}, ${u32@0x0011DB04:d}, ${u32@0x0011DB08:d}, ${u32@0x0011DB0C:d}, ${u32@0x0011DB10:d}, ${u32@0x0011DB14:d}, ${u32@0x0011DB18:d}, ${u32@0x0011DB1C:d}, ${u32@0x0011DB20:d}, ${u32@0x0011DB24:d}, ${u32@0x0011DB28:d}, ${u32@0x0011DB2C:d}, ${u32@0x0011DB30:d}, ${u32@0x0011DB34:d}, ${u32@0x0011DB38:d}, ${u32@0x0011DB3C:d}, ${u32@0x0011DB40:d}, ${u32@0x0011DB44:d}, ${u32@0x0011DB48:d}, ${u32@0x0011DB4C:d}};

@@ -1,0 +1,17 @@
+#@ datagen 1
+#@ unit src/data/code/game/message.8.c .data 0x00120DB8 0x00120E28
+#@ var ssave_desc 0x00120DB8 0x10
+#@ var ssave_initpos 0x00120DC8 0x30
+#@ var ssave_initdir 0x00120DF8 0x30
+/* Initialised data of code/game/message.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00120D88[];
+extern char lbl_00120D94[];
+extern char lbl_00120DA0[];
+extern char lbl_00120DAC[];
+
+char *ssave_desc[0x4] = {lbl_00120D88, lbl_00120D94, lbl_00120DA0, lbl_00120DAC}; /* every word is an address or 0, so a pointer table */
+unsigned int ssave_initpos[0xc] = {${u32@0x00120DC8:x}, ${u32@0x00120DCC:x}, ${u32@0x00120DD0:x}, ${u32@0x00120DD4:x}, ${u32@0x00120DD8:x}, ${u32@0x00120DDC:x}, ${u32@0x00120DE0:x}, ${u32@0x00120DE4:x}, ${u32@0x00120DE8:x}, ${u32@0x00120DEC:x}, ${u32@0x00120DF0:x}, ${u32@0x00120DF4:x}}; /* float[0x3][0x4] */
+unsigned int ssave_initdir[0xc] = {${u32@0x00120DF8:x}, ${u32@0x00120DFC:x}, ${u32@0x00120E00:x}, ${u32@0x00120E04:x}, ${u32@0x00120E08:x}, ${u32@0x00120E0C:x}, ${u32@0x00120E10:x}, ${u32@0x00120E14:x}, ${u32@0x00120E18:x}, ${u32@0x00120E1C:x}, ${u32@0x00120E20:x}, ${u32@0x00120E24:x}}; /* float[0x3][0x4] */

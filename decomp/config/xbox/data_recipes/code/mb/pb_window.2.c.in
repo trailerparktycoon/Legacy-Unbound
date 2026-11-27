@@ -1,0 +1,10 @@
+#@ datagen 1
+#@ unit src/data/code/mb/pb_window.2.c .data 0x0012FB34 0x0012FB48
+#@ var unit_vec4_0012FB34 0x0012FB34 0x10
+#@ var pbwin_test 0x0012FB44 0x4
+/* Initialised data of code/mb/pb_window.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+float unit_vec4_0012FB34[0x4] = {${f32@0x0012FB34:g+f}, ${f32@0x0012FB38:g+f}, ${f32@0x0012FB3C:g+f}, ${f32@0x0012FB40:g+f}};
+unsigned int pbwin_test[0x1] = {${u32@0x0012FB44:x}}; /* type not in the PDB */

@@ -1,0 +1,269 @@
+# File statics a unit keeps `static` in C but exports from its object, so
+# asm in other units still links to them (docs/build.md, "Statics").
+# One `unit: name name ...` per line; C names, or COFF names for C++.
+#
+# src/code/mb/mb_blit.cpp: blit_lastflags blit_lastzflags
+src/code/game/worldcol.c: startz endz endx worldminx col_obj worldminz col_dist col_pos startx
+src/code/game/psfx.2.c: PsfxDoParticle
+src/code/game/psfx_4.c: DoPlyrSfxSub
+src/code/game/psfx_5.c: CalcPlayerSfxVel
+src/code/game/shop_2.c: remove_shop_player_blits shop_setup draw_shop_screen
+src/code/game/shop_3.c: player_has_powerup item_is_powerup player_owns_powerup player_can_buy_item calculate_player_shopping_parameters
+src/code/game/shop.2.c: calc_shop_ypos write_shop_menu
+src/code/game/shop.3.c: recalc_last_available_idx do_shopping
+src/code/game/shop.4.c: show_piles
+src/code/game/shop.5.c: show_gold
+src/code/game/shop_4.c: make_skiplist
+src/code/game/shop_5.c: init_show_gold
+src/code/game/shop_6.c: hide_piles
+src/code/game/shop_7.c: shop_show_final_stats
+src/code/game/shop_8.c: shop_show_lv
+src/code/game/audio_3.c: AudioLoadComplete PlayStreamComplete PlayStreamDone
+src/code/game/audio_6.c: AudioTrackSet
+src/code/game/audio.2.c: update_chinfo
+src/code/game/action.4.c: PlayerAttackType
+src/code/game/boss_3.c: StartSpewItem
+src/code/game/combat_3.c: StartMissile
+src/code/game/bosscam.7.c: LimitCamVal2
+src/code/game/bosscam.8.c: GetActualAvgVec GetBossAvgPos
+src/code/game/bosscam.10.c: GetPlayerViewDist
+src/code/game/controls_5.c: ClearControls
+src/code/game/controls.2.c: CheckSpecials
+src/code/game/controls_6.c: InitJoyAng
+src/code/game/controls_8.c: MtapOpenPort init_controls
+src/code/game/controls_9.c: setAnalogButton joyReadPad
+src/code/game/newcam.c: CAM_HIST_SIZE MAX_ZOOM_FRAMES MAX_ATTN_ACCL MAX_DIST_ACCL ZOOM_ADJUST MAX_ZOOM_ADJUST JITTER_THRESHHOLD_SQR ADJUST_SPF ADJUST_MAX_RAD ADJUST_MAX_RAD_1PLAYER MAX_ROT_DEG CAM_ROT_FRAMES CAM_EPSILON spfmul_00120EA0 StdCamera ZOOM_FRAMES CamAvgPosArrow newcam_mode joycam_levels oldlevels_001368D4 camPerformanceTest
+src/code/game/newcam.6.c: LimitYawPitch
+src/code/game/newcam.6.1c.c: LimitTranslate
+src/code/game/newcam.2.c: LimitDist
+src/code/game/gamemain.8.c: reset_game_data
+src/code/game/options.3.c: OPTMENU_FONT OPTMENU_MARGIN_X OPTMENU_MARGIN_Y OPTMENU_SCROLLZ OPTMENU_ICON_TIME
+src/code/game/options.11.c: next_general_hint
+src/code/game/options.16.c: next_boss_hint next_legend_hint next_rune_hint
+src/code/game/options.4.c: end_optmenu
+src/code/game/options.5.c: hide_optmenu start_audioslider start_audiomenu end_audiomenu position_audioslider options_stack vb_elapsed_menu sfx_sound_count control_style music_slider sfx_slider optmenu_abortall optmenu_rgb_ctls general_hint_num boss_hint_num boss_hint_pass legend_hint_num legend_hint_pass rune_hint_num rune_hint_pass OPTMENU_VOL_DY hints_inited
+src/code/game/options.13.c: do_audiomenu
+src/code/game/options.6.c: start_controlsmenu do_controlsmenu do_screenmenu
+src/code/game/options.7.c: start_optmenu finish_optmenu
+src/code/iop/adstream.c: AdsKeyVoices adsAssignVoices adsMoveFileToRaw
+src/code/iop/adstream.2.c: adsMoveCookedToSpu giADS bankNeedNotify sShortenedHalfVoiceLoop halfVoiceLoop gBuf gAddrSpuNext sShortenedSizeVoiceLoop gADS sizeVoiceLoop gAddrSpuTop gBuf_z
+src/code/iop/adstream.3.c: adsInitFromHeader
+src/code/iop/adstream.7.c: adsMoveRawToCooked
+src/code/iop/adstream.9.c: AdsParseHeader
+src/code/iop/adstream.4.c: adsFeed
+src/code/iop/bank.4.c: voiceSetVolPan samplePlayOnVoice voiceDuck voicePlayNextSample voiceFind bankPoll
+src/code/iop/bank.2.c: _sTimerCallback@20 sTimerEnable
+src/code/iop/bank.15.c: VagParseHeader
+src/code/iop/bank.5.c: BankParseHeader
+src/code/iop/bank.16.c: BankReadHeader
+src/code/iop/bank.6.c: sampleInUse sampleFree sampleSpuToEE
+src/code/iop/bank.10.c: sampleEEToSpu sampleSpuToSpu
+src/code/iop/bank.7.c: callFixup
+src/code/iop/bank.11.c: readCalls
+src/code/iop/bank.13.c: readVags
+src/code/game/attract.c: new_attract_mode
+src/code/game/dynobjgrid.c: num_dyngridz dyngridsize dyngrid_count num_dyngridx dyngrid_index dynobj_count dyngrid dyngrid_list dynobj_list ObjCheckNum
+src/code/game/atree.c: AtreeRemoveNodeSub AtreeNodeList AnimDataList AtreeNumNodes AtreeNodeFirstFree AnodeMax AnimDataNum AnimDataFirstFree AnimDataMax atree_count AtreeNodeListLock AtreeDataListLock
+src/code/mb/mb_blit.6.cpp: HILITE_END HILITE_END_INV HILITE_FRAC blit_lastflags blit_lastzflags
+src/code/mb/pb_objregs.cpp: ?setLmapInfo@@YAXPAUOBJECTINFO@@HH@Z ?setTexInfo@@YAXPAUOBJECTINFO@@IH@Z ?setTexShift@@YAXPAUOBJECTINFO@@PAUROMTEXSHIFT@@1H@Z ?setPrimColor@@YAXPAUOBJECTINFO@@HPAUmbnode@@@Z ?setPrimAlpha@@YAXPAUOBJECTINFO@@HPAUmbnode@@@Z ?setChrome@@YAPAIPAUOBJECTINFO@@PAIPAUmbnode@@PAY03M@Z ?setupKeepA@@YAXPAUOBJECTINFO@@H@Z
+src/code/mb/pb_objregs.2.cpp: ?sSetGFXEnv@@YAXPBUsGFXEnvironment_t@@@Z ?sFlushSubVertBuffer@@YAXHPAUsVertInfo@@@Z ?sFlushVertBuffer@@YAXHPAUsVertInfo@@@Z
+src/code/game/enemy.19.c: calc_enemy_to_player_distance get_actual_closest_player find_closest_player find_closest_chest
+src/code/game/enemy.5.c: enemy_knockback_control enemy_mod_alpha FoundSuicideBomber DeadEnd get_turn_dir
+src/code/game/enemy.30.c: set_turn_dir
+src/code/game/enemy.5b.c: set_turn_to_ms get_target_ang get_face_ang
+src/code/game/enemy.6.c: get_milestone_ang set_enemy_trans turn_enemy_ang
+src/code/game/enemy.6b.c: xlate31
+src/code/game/enemy.6c.c: move_logic11
+src/code/game/enemy.21.c: blocked20
+src/code/game/enemy.22.c: blocked10
+src/code/game/enemy.23.c: EnemyWorldDamage EnemyCollideWalls
+src/code/game/enemy.11.c: move_logic28 move_logic24 move_logic23 move_logic22 move_logic21 move_logic20
+src/code/game/enemy.12.c: move_logic19
+src/code/game/enemy.12b.c: move_logic18 move_logic16 move_logic15
+src/code/game/enemy.13.c: move_logic14 move_logic13 move_logic12 logic10_attacking
+src/code/game/enemy.14.c: move_logic10
+src/code/game/enemy.34.c: move_logic08 move_logic07
+src/code/game/enemy.34b.c: move_logic04
+src/code/game/enemy.16.c: move_logic01
+src/code/game/enemy.45.c: move_logic00
+src/code/game/enemy.16b.c: move_logic30 move_logic27
+src/code/game/enemy.37.c: enemy_ai_control
+src/code/mb/mb_particle.cpp: ?freeQueuedPsys@@YAXXZ ?setAngle@@YAXPAUPSYS@@M@Z ?allocPsys@@YAPAUPSYS@@H@Z
+src/code/mb/pb_texture.2.cpp: ?sFindAndRemoveVideoSpace@@YAPAUsVideoSpaceNode_s@@PAU1@@Z ?sFindPaletteVideoSpace@@YAPAUsVideoSpaceNode_s@@I@Z ?sAllocateVideoSpace@@YAPAUsVideoSpaceNode_s@@PAU1@@Z ?sFreeVideoSpaceData@@YAXPAUsVideoSpaceNode_s@@D@Z ?sFreeVideoSpace@@YAXIW4sDataType@@@Z
+src/code/mb/pb_texture.4.cpp: lbl_00150F3C lbl_00150F4C lbl_00150F68 lbl_00150F90 lbl_00150F94 lbl_00150F9C lbl_00150FA0 lbl_00150FA4 lbl_00150FAC
+src/code/game/btricol.c: WorldVectorNorm BodyVectorNorm
+src/code/game/view.4.c: MenuModD MenuModFP
+src/code/game/view.6b.c: DispTexMenu
+src/code/game/view.8.c: AudSetMasterVol
+src/code/mb/mb_particle.6.cpp: psys_proj_left psys_projpix_y psys_projpix_x psys_proj_right psys_clip_right psys_clip_bot psys_proj16pix_x psys_clip_left psys_proj_bot psys_proj16pix_y psys_proj_top psys_clip_top ?setupPsys@@YAXPAUPSYS@@@Z
+src/code/mb/mb_particle.4.cpp: ?getSinCos@@YAMPAMM@Z ?getCurrentDir@@YAXPAUPSYS@@PAY03MPAM@Z ?getOrthoVecs@@YAXPAM00@Z ?getRandomIdx@@YAHHPAE@Z ?getConeDir@@YAXPAMPAY03MM000@Z ?getPosRect@@YAXPAMPAY03M0@Z
+src/code/game/items.21.c: AtreeMatchAnyHeader
+src/code/game/items.22.c: ItemFindMBObjectL1 GetActiveTime ItemGenDesc AddItemWobj show_item SetItemGeo
+src/code/game/items.23.c: SetSafeRock
+src/code/game/items.24.c: SkipItem
+src/code/game/items.25.c: ReplaceItemAtreeHeader ReplaceItemAtree
+src/code/game/items.27.c: find_closest_item ActivateNearestEnemy
+src/code/game/btricol.c: WorldVectorNorm BodyVectorNorm
+src/code/game/btricol.3.c: PointLineDist PointLineDist2D LineLineDist
+src/code/game/btricol.3b.c: LineLineDist3D2D
+src/code/game/view.4.c: MenuModD MenuModFP
+src/code/game/view.6b.c: DispTexMenu
+src/code/game/view.8.c: AudSetMasterVol
+src/code/game/auxanim_3.c: special_texmod_num texmod_scrollidx special_texmods
+src/code/game/auxanim.2.c: CalcTexScroll
+src/code/game/items.31.c: OnWobj
+src/code/game/items.32.c: generate_now did_generate generate_single
+src/code/game/items.47.c: place_logic12
+src/code/game/items.33.c: place_logic13 place_logic14 distance_to_closest_player
+src/code/game/critter.33.c: CritterAnimInterrupt CritterMoveDone
+src/code/game/critter.25.c: CritterMoveTargetPos MaxPlayerDist
+src/code/game/critter.28.c: CritterDoDamageFX CritterDoDamage
+src/code/game/critter.50.c: CritterLookForBlock
+src/code/game/critter.51.c: CritterLookForTranslate CritterDoActions
+src/code/game/critter.51b.c: CritterDoTransition CritterKill
+src/code/game/critter.52.c: CritterWorldDamage
+src/code/game/items.48.c: ProcessItemWobjs
+src/code/game/items.49.c: ProcessEnemyItem
+src/code/game/critter.5.c: CritterGetDoAction CritterLookForCriticalMove CritterChildCriticalMove CritterLookForReady
+src/code/game/select.4.c: player_selected LimitSeltype vmu_formating init_player_change
+src/code/game/camera.6.c: MoveCam_satellite att_dest_pyr
+src/code/game/auxanim_3.c: special_texmod_num texmod_scrollidx special_texmods
+src/code/game/camera.11.c: cam_orient_to MoveCam_walk
+src/code/game/camera.32.c: recalc_lookat
+src/code/game/camera.22.c: avoid_vibration NextPlayer
+src/code/game/camera.22d.c: adjust_position
+src/code/game/camera.22c.c: MoveCam_startstage MoveCam_event
+src/code/game/camera.30.c: att_receive_yaw
+src/code/game/camera.7.c: att_rotate_camera
+src/code/game/camera.7b.c: MoveCam_flyby_mode
+src/code/game/camera.31.c: MoveCam_hstable
+src/code/game/camera.13.c: FirstPersonCamera
+src/code/game/camera.12.c: someone_will_be_off_screen
+src/code/game/camera.14.c: StandardCamera
+src/code/game/camera.15.c: change_camera_mode
+src/code/game/camera.26.c: fix_radius set_camera_mode ProcCamera
+src/code/game/camera.27.c: calc_cam_pyr
+src/code/game/camera.3c.c: DecHorz TransHorz
+src/code/game/camera.28.c: TransVert
+src/code/game/camera.33.c: DiffRate
+src/code/game/camera.28b.c: adjust_radius cam_collide_to_all_targets
+src/code/game/camera.28c.c: get_cam_dist
+src/code/game/camera.29.c: get_rotation_for_multiplayer
+src/code/game/camera.23.c: turn_wsel_cam MoveCam_worldsel
+src/code/game/camera.23b.c: receive_yaw rotate_camera
+src/code/game/anim.2.c: CalcAnimInfo
+src/code/game/anim_play.c: GetPYR GetPYRComp GetXYZ GetXYZComp GetScale GetScaleComp NextKey PrevKey
+src/code/game/message.7.c: disp_piece
+src/code/game/message.7b.c: animate_panel_piece
+src/code/game/memcard.7.c: updateCardState
+src/code/game/memcard.7a.c: backpollCheck
+src/code/game/memcard.7b.c: backpollWait getSaveFileName init_files
+src/code/game/auxscreen.3.c: calc_wizard_pos
+src/code/game/auxscreen.3b.c: calc_good_wiz_attn
+src/code/mb/mb_model.5.c: strCopyFix objcmp
+src/code/mb/mb_tree.5.c: MBNodeInit
+src/code/game/sounds.2.c: PlayWorldSound
+src/code/game/player.9.c: player_dies drop_keys
+src/code/game/player.26.c: kill_got_it
+src/code/game/shop.2.c: calc_shop_ypos write_shop_menu
+src/code/game/shop.3.c: recalc_last_available_idx do_shopping
+src/code/game/shop_10.c: init_piles
+src/code/game/shop.4.c: show_piles
+src/code/game/shop.5.c: show_gold
+src/code/game/shop_8.c: shop_show_lv
+src/code/game/auxscreen_3b.c: calc_wizard_pos calc_good_wiz_attn
+src/code/game/sfx.12.c: ZeroEffect
+src/code/game/sfx.35.c: UpdateFXStreak
+src/code/game/sfx.13.c: SfxSkipItem
+src/code/game/player.16b.c: PlayerProcessSkinFX WriteName
+src/code/game/enemy.8b.c: blocked00
+src/code/game/enemy.8c.c: EnemyCollideFloor
+src/code/game/enemy.28.c: uncouple_enemy enemy_dies enemy_death_fx
+src/code/game/enemy.4b.c: shoot_missile enemy_attack_control
+src/code/game/enemy.29.c: update_enemy_milestone
+src/code/game/enemy.32b.c: move_logic31
+src/code/game/enemy.34c.c: move_logic06 move_logic05
+src/code/game/enemy.27.c: format_brain
+src/code/game/enemy.27c.c: gendir
+src/code/game/enemy.6d.c: find_neighbor_milestone
+src/code/game/enemy.32c.c: check_vacancy
+src/code/game/enemy.1c.c: EnemyDesc
+src/code/game/enemy.26.c: SetEnemyObj
+src/code/game/enemy.7.c: EnemyCollideEnemy
+src/code/game/enemy.7b.c: do_enemy_attack
+src/code/game/enemy.32d.c: move_logic29
+src/code/game/player.3c.c: ReplaceTree
+src/code/game/player.19.c: ClosestChest end_see_thru
+src/code/game/player.19b.c: do_see_thru
+src/code/game/select.7b.c: useable_class init_blit_fx
+src/code/game/select.7c.c: setup_tex
+src/code/game/select.7d.c: set_selected_blit
+src/code/game/select.9.c: sel_set_choice sel_set_inactive
+src/code/game/select.9b.c: verify_vmu_file_ok
+src/code/game/player.32.c: write_gold write_health debug_player_pos
+src/code/game/player.32b.c: show_crystals
+src/code/game/player.14c.c: write_health_and_items
+src/code/game/sfx.c: InitCustomEffectSub
+src/code/game/sfx.12.c: ZeroEffect
+src/code/game/sfx.35.c: UpdateFXStreak
+src/code/game/sfx.13.c: SfxSkipItem
+src/code/game/critter.18.c: CritterGetNodeIdx
+src/code/game/critter.18b.c: CritterInitMoves GetCritterDesc CritterLoadFinish CritterAllocType
+src/code/game/critter.2d.c: CritterAddAnimInsts
+src/code/game/critter.2e.c: CritterInitColnodes
+src/code/game/critter.39.c: CritterUpdateColnodes
+src/code/game/critter.39b.c: CritterColnodeUpdateMoves CritterRemoveColnodeSub
+src/code/game/critter.39c.c: CritterUpdateSkinfx
+src/code/game/critter.15.c: CritterBossAI
+src/code/game/critter.3b.c: CritterInitInst CritterAddShadow
+src/code/game/critter.3c.c: CritterAddHealthMeter CritterInitGeo
+src/code/game/critter.3d.c: CritterInitChild CritterEmptyInst
+src/code/game/critter.34.c: CritterLineRootColSub CritterLineNodeColSub
+src/code/game/critter.34b.c: CritterMoveNodeCol
+src/code/game/critter.23.c: CritGetTgtPrintInfo
+src/code/game/critter.23b.c: CritterUpdateCounters
+src/code/game/critter.23c.c: CritterDoKnockback
+src/code/game/critter.23d.c: CritterUpdateChild
+src/code/game/critter.24.c: CritterCalcTarget
+src/code/game/critter.47.c: CritterPlayerAnger
+src/code/game/critter.47b.c: CritterGetTargetPlayers
+src/code/game/critter.47c.c: CritterGetSingleTargetPlayer CritterReCalcTarget
+src/code/game/critter.48.c: CritterDamagePlayer
+src/code/game/critter.48b.c: CritterAwardExp
+src/code/game/critter.48c.c: CritterNodePlayerCollide CritterFirePlayerCollide CritterGrabPlayer CritterReleasePlayer
+src/code/game/critter.48d.c: CritterLookAtPlayer
+src/code/game/critter.48e.c: SafeRockNearestTarget
+src/code/game/critter.27.c: CritterNodeEnemyCollide
+src/code/game/critter.32.c: CritterDoSfx
+src/code/game/critter.41.c: CritterDoParticle
+src/code/game/critter.41b.c: CritterDoTexmodNode
+src/code/game/critter.41c.c: CritterDoSfxSub
+src/code/game/critter.43.c: CritterGetNextMove
+src/code/game/critter.43b.c: CritterRotate
+src/code/game/critter.43c.c: GetVectorNormalXZ CritterActivate CritterDropItem CritterUpdateHealthMeter
+src/code/game/player.31b.c: ModifyExp
+src/code/game/player.31d.c: SetPlayerLevel
+src/code/game/message.7b.c: animate_panel_piece
+src/code/game/menu.4b.c: get_adjust_value
+src/code/game/player.29.c: anybody_playing
+src/code/game/player.29b.c: all_players_go_to_same_level
+src/code/game/player.29c.c: do_weakening do_exit
+src/code/game/psfx_6.c: ResolvePlyrData
+src/code/game/enemy.32.c: check_enemy_pos
+src/code/game/enemy.35.c: move_logic03
+src/code/game/enemy.35b.c: move_logic02
+src/code/game/sounds.13.c: AudioWithName
+src/code/game/sounds.13b.c: AudioHasItem
+src/code/mb/vsprintf.3.c: sRound exponent
+src/code/game/pmotion.15.c: PlayerCheckMovingFloor
+src/code/game/pmotion.17.c: PlayerFacePlayer
+src/code/game/pmotion.17b.c: combo_player GetPlayerDMotion
+src/code/game/pmotion.17c.c: PlayerCollideWalls
+src/code/game/pmotion.15b.c: PlayerNewFloor
+src/code/game/pmotion.18.c: PlayerCollideItems
+src/code/game/pmotion.18b.c: VerifyItemCol
+src/code/game/pmotion.18c.c: DoExit DoTransporter
+src/code/game/pmotion.18d.c: PlayerGetTarget
+src/code/game/pmotion.19.c: PlayerDamageItem PlayerDamagePlayer
+src/code/game/pmotion.19b.c: PlayerWorldDamage
+src/code/game/pmotion.20.c: GetAttackDir UpdatePlayerShadow

@@ -1,0 +1,567 @@
+/* Player settings: defaults, then the settings file, then the environment.
+ *
+ * The settings file is gdl.ini in the user folder (GDL_USER_DIR, else SDL's
+ * pref path, the same folder the saves are in), or GDL_CONFIG. A windowed
+ * run writes it with every setting at its default when there is none, and
+ * adds settings a newer build knows. Headless runs never read or write it
+ * unless GDL_CONFIG names one, so tests and reference runs don't depend on
+ * the player's choices. docs/pc-settings.md lists the settings. */
+#include "gdl_platform.h"
+
+#include <SDL.h>
+#include <ctype.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+GdlConfig gdl_config;
+
+/* The PC's GPUs take both at little cost; the Switch's GPU has no time to
+ * spare at full speed yet, so it starts with both off. */
+#ifdef __SWITCH__
+#define GDL_DEFAULT_ANISOTROPY "1"
+#define GDL_DEFAULT_MSAA "0"
+#else
+#define GDL_DEFAULT_ANISOTROPY "16"
+#define GDL_DEFAULT_MSAA "4"
+#endif
+
+typedef GdlSetting Setting;
+
+static const Setting settings[] = {
+    {"GDL_SETTINGS_VERSION", "settings", "version", "3", "this file's format; leave it as it is"},
+    {"GDL_FULLSCREEN", "video", "fullscreen", "0", "0 = window, 1 = desktop fullscreen (Alt+Enter or F11 switches)"},
+    {"GDL_WIDTH", "video", "width", "0", "window size at start; 0 = the largest multiple of 640x480 that fits"},
+    {"GDL_HEIGHT", "video", "height", "0", NULL},
+    {"GDL_SCALE", "video", "scale", "0", "internal resolution, N x 640x480 (1-8); 0 = fit the window"},
+    {"GDL_FILTER", "video", "filter", "linear", "linear (smooth) or nearest (sharp pixels)"},
+    {"GDL_ANISOTROPY", "video", "anisotropy", GDL_DEFAULT_ANISOTROPY,
+     "anisotropic texture filtering: 1 (off), 2, 4, 8 or 16; sharper floors and walls at a slant"},
+    {"GDL_MSAA", "video", "msaa", GDL_DEFAULT_MSAA,
+     "anti-aliasing (MSAA): 0 (off), 2, 4 or 8 samples; smoother edges, costs GPU time"},
+    {"GDL_ASPECT", "video", "aspect", "auto",
+     "auto (as wide as the window or screen), 4:3 (the original), 16:9 or any W:H, or stretch"},
+#ifdef __SWITCH__
+    /* The Switch's screen and TV output are 60 Hz: two vblanks a frame is
+     * a steady 30.00 fps (measured on A1: 33.33 ms a frame, worst 35 ms). */
+    {"GDL_VSYNC", "video", "vsync", "1",
+#else
+    {"GDL_VSYNC", "video", "vsync", "0",
+#endif
+     "1 = wait for the display (no tearing) if its refresh suits the game's 29.4 fps\n"
+     "# (60, 90, 120, 144 or 240 Hz; else it stays off); 0 = off, the game's own timing"},
+#ifdef __SWITCH__
+    /* Off until a hardware run shows the console keeps its frame time
+     * with the second draw (docs/pc-settings.md). */
+    {"GDL_INTERPOLATE", "video", "interpolate", "0",
+#else
+    {"GDL_INTERPOLATE", "video", "interpolate", "1",
+#endif
+     "1 = about 60 fps: a picture blended between each two of the game's (shown half a\n"
+     "# frame later); the game itself still runs at its own 29.4 fps. 0 = the game's frames only"},
+    {"GDL_HD_TEXTURES", "video", "hd_textures", "auto",
+     "auto = the HD texture pack the launcher built (hd-textures.gtp next to this file), off, or a pack's path"},
+    {"GDL_MOVIES", "video", "movies", "1",
+     "1 = play the game's movies (intro, attract, level and ending), 0 = skip them (LAN games too: any player's button skips one for all)"},
+    {"GDL_VOLUME", "audio", "volume", "100", "master volume, 0-100"},
+#ifdef __SWITCH__
+    /* Read by gdl.nro (src/platform/switch/nx_cpu.c) and gdlrc.nro
+     * (src/recomp/rc_os_nx.c); GDL_NX_CPU_MHZ overrides. */
+    {"GDL_NX_CPU_BOOST", "switch", "cpu_boost", "1",
+     "1 = run the CPU at 1785 MHz while the game runs (the stock clock is back at exit);\n"
+     "# 0 = the stock clock, which is too slow for full speed today"},
+#endif
+    /* The keyboard drives player 1 (src/platform/xdk/xapi/pad.c). */
+    {"GDL_KEY_A", "keyboard", "a", "Z",
+     "player 1's keys: SDL key names, comma-separated (Return, Space, Left Shift, Keypad 8, ...)"},
+    {"GDL_KEY_B", "keyboard", "b", "X", NULL},
+    {"GDL_KEY_X", "keyboard", "x", "C", NULL},
+    {"GDL_KEY_Y", "keyboard", "y", "V", NULL},
+    {"GDL_KEY_BLACK", "keyboard", "black", "S", NULL},
+    {"GDL_KEY_WHITE", "keyboard", "white", "A", NULL},
+    {"GDL_KEY_LT", "keyboard", "lt", "Q", NULL},
+    {"GDL_KEY_RT", "keyboard", "rt", "E", NULL},
+    {"GDL_KEY_START", "keyboard", "start", "Return", NULL},
+    {"GDL_KEY_BACK", "keyboard", "back", "Backspace, Escape", NULL},
+    {"GDL_KEY_LS", "keyboard", "ls", "1", NULL},
+    {"GDL_KEY_RS", "keyboard", "rs", "2", NULL},
+    {"GDL_KEY_DPAD_UP", "keyboard", "dpad_up", "T", NULL},
+    {"GDL_KEY_DPAD_DOWN", "keyboard", "dpad_down", "G", NULL},
+    {"GDL_KEY_DPAD_LEFT", "keyboard", "dpad_left", "F", NULL},
+    {"GDL_KEY_DPAD_RIGHT", "keyboard", "dpad_right", "H", NULL},
+    {"GDL_KEY_LEFT_UP", "keyboard", "left_up", "Up", "the sticks, at full tilt"},
+    {"GDL_KEY_LEFT_DOWN", "keyboard", "left_down", "Down", NULL},
+    {"GDL_KEY_LEFT_LEFT", "keyboard", "left_left", "Left", NULL},
+    {"GDL_KEY_LEFT_RIGHT", "keyboard", "left_right", "Right", NULL},
+    {"GDL_KEY_RIGHT_UP", "keyboard", "right_up", "I", NULL},
+    {"GDL_KEY_RIGHT_DOWN", "keyboard", "right_down", "K", NULL},
+    {"GDL_KEY_RIGHT_LEFT", "keyboard", "right_left", "J", NULL},
+    {"GDL_KEY_RIGHT_RIGHT", "keyboard", "right_right", "L", NULL},
+    /* Every pad, by SDL's game controller names (Xbox layout); the sticks
+     * stay the sticks. */
+    {"GDL_BUTTON_A", "controller", "a", "a",
+     "each pad: SDL controller buttons (a b x y back start guide leftstick rightstick\n"
+     "# leftshoulder rightshoulder dpup dpdown dpleft dpright) or axes (lefttrigger\n"
+     "# righttrigger), comma-separated, in Xbox positions; empty = unbound"},
+    {"GDL_BUTTON_B", "controller", "b", "b", NULL},
+    {"GDL_BUTTON_X", "controller", "x", "x", NULL},
+    {"GDL_BUTTON_Y", "controller", "y", "y", NULL},
+    {"GDL_BUTTON_BLACK", "controller", "black", "rightshoulder", NULL},
+    {"GDL_BUTTON_WHITE", "controller", "white", "leftshoulder", NULL},
+    {"GDL_BUTTON_LT", "controller", "lt", "lefttrigger", NULL},
+    {"GDL_BUTTON_RT", "controller", "rt", "righttrigger", NULL},
+    {"GDL_BUTTON_START", "controller", "start", "start", NULL},
+    {"GDL_BUTTON_BACK", "controller", "back", "back", NULL},
+    {"GDL_BUTTON_LS", "controller", "ls", "leftstick", NULL},
+    {"GDL_BUTTON_RS", "controller", "rs", "rightstick", NULL},
+    {"GDL_BUTTON_DPAD_UP", "controller", "dpad_up", "dpup", NULL},
+    {"GDL_BUTTON_DPAD_DOWN", "controller", "dpad_down", "dpdown", NULL},
+    {"GDL_BUTTON_DPAD_LEFT", "controller", "dpad_left", "dpleft", NULL},
+    {"GDL_BUTTON_DPAD_RIGHT", "controller", "dpad_right", "dpright", NULL},
+    /* Each player's own buttons, from the game's Options > Controls >
+     * Buttons page (src/game/buttons_menu.c, src/platform/xdk/xapi/bindings.c). */
+    {"GDL_PAD1_BUTTONS", "controller", "player1", "",
+     "a player's own buttons, set in the game (Options, Controls, Buttons): the\n"
+     "# controls above as control=buttons pairs (a=b; b=a; ...); empty = the ones above"},
+    {"GDL_PAD2_BUTTONS", "controller", "player2", "", NULL},
+    {"GDL_PAD3_BUTTONS", "controller", "player3", "", NULL},
+    {"GDL_PAD4_BUTTONS", "controller", "player4", "", NULL},
+    /* The game's A/B/X/Y button pictures (src/platform/xdk/gfx/button_glyphs.c),
+     * its controller picture (controller_picture.c) and START in its text
+     * (src/platform/button_words.c). */
+#ifdef __SWITCH__
+    {"GDL_GLYPHS", "controller", "glyphs", "switch",
+#else
+    {"GDL_GLYPHS", "controller", "glyphs", "xbox",
+#endif
+     "the controller the game shows: xbox (the original buttons and picture)\n"
+     "# or switch (the Switch button in each place: B, A, Y, X; a Pro Controller\n"
+     "# on the Control Style screen; PLUS for START in the text)"},
+    /* LAN play (src/platform/xdk/xapi/net.c, docs/netplay.md). */
+    {"GDL_START_SCREEN", "net", "start_screen", "1",
+     "1 = the start screen (Play, Host a LAN game, Join a LAN game) before the game; 0 = straight in"},
+    {"GDL_NET", "net", "mode", "off",
+     "LAN play: off, host (wait for players, then START) or join (find a host);\n"
+     "# host-online or join-online (with GDL_NET_ROOM) through the server below"},
+    {"GDL_NET_ADDRESS", "net", "address", "auto",
+     "the host to join: auto (look for one on the LAN) or its address (a.b.c.d)"},
+    {"GDL_NET_DELAY", "net", "delay", "auto",
+     "frames between a press and its move: auto (the host picks 2-8 from the\n"
+     "# players' pings) or 1-10, the same for every ping"},
+    {"GDL_NET_PORT", "net", "port", "47474", "the UDP port the host listens on"},
+    {"GDL_NET_SERVER", "net", "server", "",
+     "the online server, host:port (port 47475 if left out); empty: online play off"},
+    {"GDL_NET_TIMEOUT", "net", "timeout", "20",
+     "seconds without a word from a console before it is dropped (the link shows as lost after 2)"},
+    /* Updates (docs/updater.md): the launcher on the PC, the start screen
+     * on the Switch. Release builds only; saves and settings are never
+     * touched. */
+    {"GDL_UPDATE_CHECK", "update", "check", "1",
+     "1 = look for a new release at start (release builds only); 0 = never"},
+    {"GDL_UPDATE_URL", "update", "url", "",
+     "the release feed; empty = the project's GitHub releases"},
+    {"GDL_UPDATE_MODE", "update", "mode", "",
+     "apply (download and install a new release) or notify (only say so and show\n"
+     "# its page); empty = the build's choice"},
+    {"GDL_UPDATE_RESTART", "update", "restart", "0",
+     "Switch: after an update, 0 = quit to the Homebrew Menu to be started again,\n"
+     "# 1 = start the new version straight away (not yet proven on hardware)"},
+};
+#define NSETTINGS (sizeof(settings) / sizeof(settings[0]))
+
+/* The file's format: 2 added [settings] version and made auto the
+ * default aspect; 3 made auto the default [net] delay. */
+#define SETTINGS_VERSION 3
+#define SETTINGS_VERSION_STR "3"
+
+static char *values[NSETTINGS]; /* from the file; NULL when it has none */
+static char config_path[1024];
+
+static int config_new; /* this load wrote the file for the first time */
+
+const char *gdl_config_path(void)
+{
+    return config_path;
+}
+
+int gdl_config_is_new(void)
+{
+    return config_new;
+}
+
+const char *gdl_setting(const char *env)
+{
+    const char *v = getenv(env);
+    size_t i;
+
+    if (v && *v)
+        return v;
+    for (i = 0; i < NSETTINGS; i++)
+        if (strcmp(settings[i].env, env) == 0)
+            return values[i];
+    return NULL;
+}
+
+const char *gdl_setting_default(const char *env)
+{
+    size_t i;
+
+    for (i = 0; i < NSETTINGS; i++)
+        if (strcmp(settings[i].env, env) == 0)
+            return settings[i].def;
+    return NULL;
+}
+
+const char *gdl_setting_or_default(const char *env)
+{
+    const char *v = gdl_setting(env);
+
+    return v ? v : gdl_setting_default(env);
+}
+
+int gdl_setting_count(void)
+{
+    return (int)NSETTINGS;
+}
+
+const GdlSetting *gdl_setting_at(int i)
+{
+    return i >= 0 && i < (int)NSETTINGS ? &settings[i] : NULL;
+}
+
+const char *gdl_setting_saved(const char *env)
+{
+    size_t i;
+
+    for (i = 0; i < NSETTINGS; i++)
+        if (strcmp(settings[i].env, env) == 0)
+            return values[i] ? values[i] : settings[i].def;
+    return NULL;
+}
+
+static int write_file(const char *path);
+
+int gdl_setting_save(const char *env, const char *value)
+{
+    size_t i;
+
+    if (!config_path[0])
+        return -1;
+    for (i = 0; i < NSETTINGS; i++)
+        if (strcmp(settings[i].env, env) == 0) {
+            SDL_free(values[i]);
+            values[i] = SDL_strdup(value ? value : "");
+            return write_file(config_path);
+        }
+    return -1;
+}
+
+int gdl_setting_save_many(const char *const *envs, const char *const *vals, int n)
+{
+    int k, found = 0;
+    size_t i;
+
+    if (!config_path[0])
+        return -1;
+    for (k = 0; k < n; k++)
+        for (i = 0; i < NSETTINGS; i++)
+            if (strcmp(settings[i].env, envs[k]) == 0) {
+                SDL_free(values[i]);
+                values[i] = SDL_strdup(vals[k] ? vals[k] : "");
+                found++;
+            }
+    return found ? write_file(config_path) : -1;
+}
+
+static int setting_int(const char *env, int fallback)
+{
+    const char *v = gdl_setting(env);
+    return (v && *v) ? atoi(v) : fallback;
+}
+
+static int env_int(const char *name, int fallback)
+{
+    const char *v = getenv(name);
+    return (v && *v) ? atoi(v) : fallback;
+}
+
+static char *trim(char *s)
+{
+    char *e;
+
+    while (isspace((unsigned char)*s))
+        s++;
+    e = s + strlen(s);
+    while (e > s && isspace((unsigned char)e[-1]))
+        *--e = 0;
+    return s;
+}
+
+/* Reads `key = value` lines under `[section]` headers; `#` and `;` start
+ * comments. Unknown sections and keys are ignored. Returns how many known
+ * settings the file has, or -1 if it can't be read. */
+static int read_file(const char *path)
+{
+    char line[512], section[64] = "";
+    int found = 0;
+    FILE *f = fopen(path, "r");
+
+    if (!f)
+        return -1;
+    while (fgets(line, sizeof line, f)) {
+        char *s = trim(line), *eq;
+        size_t i;
+
+        if (!*s || *s == '#' || *s == ';')
+            continue;
+        if (*s == '[') {
+            char *end = strchr(s, ']');
+            if (end) {
+                *end = 0;
+                snprintf(section, sizeof section, "%s", trim(s + 1));
+            }
+            continue;
+        }
+        if (!(eq = strchr(s, '=')))
+            continue;
+        *eq = 0;
+        s = trim(s);
+        for (i = 0; i < NSETTINGS; i++) {
+            if (SDL_strcasecmp(settings[i].section, section) || SDL_strcasecmp(settings[i].key, s))
+                continue;
+            if (!values[i])
+                found++;
+            SDL_free(values[i]);
+            values[i] = SDL_strdup(trim(eq + 1));
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+/* Every setting, with the file's value where it has one, written to
+ * path.tmp and renamed over path. 0 on success. */
+static int write_file(const char *path)
+{
+    const char *section = "";
+    char tmp[1040];
+    size_t i;
+    FILE *f;
+    int ok;
+
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (!(f = fopen(tmp, "w"))) {
+        fprintf(stderr, "gdl: can't write settings to %s (%s)\n", tmp, strerror(errno));
+        return -1;
+    }
+    fprintf(f, "# Legacy Unbound settings. Environment variables\n"
+               "# (GDL_SCALE, ...) override these; docs/pc-settings.md lists them.\n");
+    for (i = 0; i < NSETTINGS; i++) {
+        const Setting *s = &settings[i];
+        if (strcmp(s->section, section) != 0) {
+            section = s->section;
+            fprintf(f, "\n[%s]\n", section);
+        }
+        if (s->help)
+            fprintf(f, "# %s\n", s->help);
+        fprintf(f, "%s = %s\n", s->key, values[i] ? values[i] : s->def);
+    }
+    ok = fclose(f) == 0;
+#ifdef _WIN32
+    ok = ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
+#else
+    /* POSIX rename replaces the old file; the Switch's SD card (newlib
+     * over FAT) refuses with EEXIST, so there the old one goes first. */
+    if (ok && rename(tmp, path) != 0)
+        ok = errno == EEXIST && remove(path) == 0 && rename(tmp, path) == 0;
+#endif
+    if (!ok) {
+        fprintf(stderr, "gdl: can't write settings to %s (%s)\n", path, strerror(errno));
+        remove(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+/* GDL_CONFIG, else gdl.ini in the user folder (GDL_USER_DIR, else SDL's
+ * pref path, as the xapi lane picks it for saves). */
+static int find_file(void)
+{
+    const char *env = getenv("GDL_CONFIG");
+    const char *dir = getenv("GDL_USER_DIR");
+    char *pref = NULL;
+
+    config_path[0] = 0;
+    if (env && *env) {
+        snprintf(config_path, sizeof config_path, "%s", env);
+        return 1;
+    }
+    if (gdl_config.headless)
+        return 0;
+    if (!(dir && *dir) && (pref = SDL_GetPrefPath("gdl-port", "gdl")) != NULL)
+        dir = pref;
+    if (dir && *dir) {
+        size_t n = strlen(dir);
+        int slash = dir[n - 1] == '/' || dir[n - 1] == '\\';
+        snprintf(config_path, sizeof config_path, "%s%sgdl.ini", dir, slash ? "" : "/");
+    }
+    SDL_free(pref);
+    return config_path[0] != 0;
+}
+
+static int index_of(const char *env)
+{
+    int i;
+
+    for (i = 0; i < (int)NSETTINGS; i++)
+        if (strcmp(settings[i].env, env) == 0)
+            return i;
+    return 0;
+}
+
+static void load_file(void)
+{
+    size_t i;
+    int found, migrated = 0;
+    int v_version = index_of("GDL_SETTINGS_VERSION"), v_aspect = index_of("GDL_ASPECT");
+    int v_delay = index_of("GDL_NET_DELAY");
+
+    for (i = 0; i < NSETTINGS; i++) {
+        SDL_free(values[i]);
+        values[i] = NULL;
+    }
+    config_new = 0;
+    if (!find_file())
+        return;
+    found = read_file(config_path);
+    /* Version 1 files (no [settings] version) wrote every default out, so
+     * an aspect of 4:3 there is the old default, not a choice: it becomes
+     * auto, the new default. Later files keep whatever they say. */
+    if (found > 0 && (!values[v_version] || atoi(values[v_version]) < SETTINGS_VERSION)) {
+        int was = values[v_version] ? atoi(values[v_version]) : 1;
+        if (was < 2 && values[v_aspect] && strcmp(values[v_aspect], "4:3") == 0) {
+            SDL_free(values[v_aspect]);
+            values[v_aspect] = SDL_strdup("auto");
+        }
+        /* Before 3 every file had the old default delay of 2 written out,
+         * not chosen: it becomes auto (the host picks it from the pings). */
+        if (was < 3 && values[v_delay] && strcmp(values[v_delay], "2") == 0) {
+            SDL_free(values[v_delay]);
+            values[v_delay] = SDL_strdup("auto");
+        }
+        SDL_free(values[v_version]);
+        values[v_version] = SDL_strdup(SETTINGS_VERSION_STR);
+        migrated = 1;
+    }
+    config_new = found < 0 && !gdl_config.headless;
+    /* A new file, one from a build that knew fewer settings, or an older
+     * format. */
+    if ((found < (int)NSETTINGS || migrated) && !gdl_config.headless) {
+        if (write_file(config_path) == 0)
+            fprintf(stderr, "gdl: settings %s %s\n", found < 0 ? "written to" : "updated in", config_path);
+    } else if (found >= 0) {
+        fprintf(stderr, "gdl: settings from %s\n", config_path);
+    }
+}
+
+void gdl_config_set_aspect(const char *a)
+{
+    float w = 0.0f, h = 0.0f;
+
+    gdl_config.aspect = 0.0f;
+    gdl_config.aspect_auto = 0;
+    gdl_config.stretch = 0;
+    if (!a || !*a)
+        a = gdl_config.headless ? "4:3" : "auto";
+    if (SDL_strcasecmp(a, "auto") == 0)
+        gdl_config.aspect_auto = 1;
+    else if (SDL_strcasecmp(a, "stretch") == 0)
+        gdl_config.stretch = 1;
+    else if (sscanf(a, "%f:%f", &w, &h) == 2 && w > 0.0f && h > 0.0f)
+        gdl_config.aspect = w / h > 4.0f / 3.0f + 0.001f ? w / h : 0.0f; /* 0: the game's own */
+    else
+        fprintf(stderr, "gdl: aspect %s is not auto, 4:3, W:H or stretch; using 4:3\n", a);
+}
+
+void gdl_config_load(void)
+{
+    memset(&gdl_config, 0, sizeof(gdl_config));
+    gdl_config.headless = env_int("GDL_HEADLESS", 0) != 0;
+    gdl_config.fixed_clock = env_int("GDL_FIXED_CLOCK", gdl_config.headless) != 0;
+    gdl_config.max_frames = env_int("GDL_FRAMES", 0);
+    load_file();
+    /* The window's size. The Xbox renders 640x480; a windowed run with no
+     * size set opens at the largest whole multiple of that which fits the
+     * desktop (open_window), a headless run at 640x480. */
+    gdl_config.width = setting_int("GDL_WIDTH", 0);
+    gdl_config.height = setting_int("GDL_HEIGHT", 0);
+    if (gdl_config.headless && (gdl_config.width <= 0 || gdl_config.height <= 0)) {
+        gdl_config.width = 640;
+        gdl_config.height = 480;
+    }
+    gdl_config.fullscreen = setting_int("GDL_FULLSCREEN", 0) != 0;
+    /* Headless runs keep the Xbox's own 640x480, so reference frames never
+     * change; a window fits its internal resolution to its size. */
+    gdl_config.scale = setting_int("GDL_SCALE", gdl_config.headless ? 1 : 0);
+    if (gdl_config.scale < 0)
+        gdl_config.scale = 0;
+    {
+        const char *f = gdl_setting("GDL_FILTER");
+        gdl_config.filter_nearest = f && (SDL_strcasecmp(f, "nearest") == 0 || SDL_strcasecmp(f, "sharp") == 0);
+    }
+    /* GDL_ASPECT: auto (the window's own shape, the default for a window),
+     * 4:3 (the game's own, the default headless, so reference frames never
+     * change), W:H such as 16:9 (Hor+), or stretch (fill the window,
+     * distorted). */
+    gdl_config_set_aspect(gdl_setting("GDL_ASPECT"));
+    /* Headless runs keep the original's look (no filtering extras), so
+     * reference frames never change unless the environment asks. */
+    gdl_config.anisotropy = setting_int("GDL_ANISOTROPY", gdl_config.headless ? 1 : atoi(GDL_DEFAULT_ANISOTROPY));
+    gdl_config.msaa = setting_int("GDL_MSAA", gdl_config.headless ? 0 : atoi(GDL_DEFAULT_MSAA));
+    if (gdl_config.anisotropy < 1)
+        gdl_config.anisotropy = 1;
+    if (gdl_config.anisotropy > 16)
+        gdl_config.anisotropy = 16;
+    if (gdl_config.msaa < 0)
+        gdl_config.msaa = 0;
+    if (gdl_config.msaa > 16)
+        gdl_config.msaa = 16;
+    /* Headless runs are paced by the fixed clock, never the display. */
+#ifdef __SWITCH__
+    gdl_config.vsync = !gdl_config.headless && setting_int("GDL_VSYNC", 1) != 0;
+#else
+    gdl_config.vsync = !gdl_config.headless && setting_int("GDL_VSYNC", 0) != 0;
+#endif
+    /* Headless runs keep the game's own frames unless asked, so reference
+     * frames never change. */
+#ifdef __SWITCH__
+    gdl_config.interpolate = setting_int("GDL_INTERPOLATE", 0) != 0;
+#else
+    gdl_config.interpolate = setting_int("GDL_INTERPOLATE", gdl_config.headless ? 0 : 1) != 0;
+#endif
+    /* LAN play: every console steps the same frames, so the game runs on
+     * the fixed clock (at 34 ms a frame, set when the session starts) and
+     * the window only shows them. */
+    {
+        const char *n = gdl_setting("GDL_NET");
+        gdl_config.net = !n                                                                   ? 0
+                         : SDL_strcasecmp(n, "host") == 0 || SDL_strcasecmp(n, "host-online") == 0 ? 1
+                         : SDL_strcasecmp(n, "join") == 0 || SDL_strcasecmp(n, "join-online") == 0 ? 2
+                                                                                                   : 0;
+        if (gdl_config.net) {
+            gdl_config.fixed_clock = 1;
+            gdl_config.interpolate = 0;
+            gdl_config.vsync = 0;
+        }
+    }
+    gdl_config.volume = setting_int("GDL_VOLUME", 100);
+    if (gdl_config.volume < 0)
+        gdl_config.volume = 0;
+    if (gdl_config.volume > 100)
+        gdl_config.volume = 100;
+}

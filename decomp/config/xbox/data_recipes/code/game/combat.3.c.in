@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/combat.3.c .data 0x0011B03C 0x0011B04C
+#@ var streak_color 0x0011B03C 0x10
+/* Initialised data of code/game/combat.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int streak_color[0x4] = {${u32@0x0011B03C:x}, ${u32@0x0011B040:x}, ${u32@0x0011B044:x}, ${u32@0x0011B048:x}}; /* type not in the PDB */

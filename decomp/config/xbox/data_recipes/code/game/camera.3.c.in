@@ -1,0 +1,68 @@
+#@ datagen 1
+#@ unit src/data/code/game/camera.3.c .data 0x00119470 0x0011955C
+#@ var itemsubname 0x00119470 0xEC
+/* Initialised data of code/game/camera.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00119350[];
+extern char lbl_00119358[];
+extern char lbl_00119360[];
+extern char lbl_00119364[];
+extern char lbl_0011936C[];
+extern char lbl_00119374[];
+extern char lbl_0011937C[];
+extern char lbl_00119384[];
+extern char lbl_0011938C[];
+extern char lbl_00119394[];
+extern char lbl_0011939C[];
+extern char lbl_001193A8[];
+extern char lbl_001193B4[];
+extern char lbl_001193BC[];
+extern char lbl_001193C8[];
+extern char lbl_001193D0[];
+extern char lbl_001193DC[];
+extern char lbl_001193E4[];
+extern char lbl_001193EC[];
+extern char lbl_001193F4[];
+extern char lbl_001193FC[];
+extern char lbl_00119404[];
+extern char lbl_0011940C[];
+extern char lbl_00119418[];
+extern char lbl_00119420[];
+extern char lbl_00119428[];
+extern char lbl_00119434[];
+extern char lbl_00119440[];
+extern char lbl_00119448[];
+extern char lbl_00119454[];
+extern char lbl_00119460[];
+extern char lbl_00134378[];
+extern char lbl_00134379[];
+extern char lbl_0013437A[];
+extern char lbl_0013437B[];
+extern char lbl_0013437C[];
+extern char lbl_0013437D[];
+extern char lbl_0013437E[];
+extern char lbl_0013437F[];
+extern char lbl_00134380[];
+extern char lbl_00134381[];
+extern char lbl_00134382[];
+extern char lbl_00134383[];
+extern char lbl_00134384[];
+extern char lbl_00134385[];
+extern char lbl_00134386[];
+extern char lbl_00134387[];
+extern char lbl_00134388[];
+extern char lbl_00134389[];
+extern char lbl_0013438A[];
+extern char lbl_0013438B[];
+extern char lbl_0013438C[];
+extern char lbl_0013438D[];
+extern char lbl_0013438E[];
+extern char lbl_0013438F[];
+extern char lbl_00134390[];
+extern char lbl_00134391[];
+extern char lbl_00134392[];
+extern char lbl_00134393[];
+
+char *itemsubname[0x3b] = {lbl_00119350, lbl_00119358, lbl_00119360, lbl_00119364, lbl_0011936C, lbl_00119374, lbl_0011937C, lbl_00119384, lbl_0011938C, lbl_00119394, lbl_0011939C, lbl_00134378, lbl_00134379, lbl_0013437A, lbl_0013437B, lbl_0013437C, lbl_0013437D, lbl_0013437E, lbl_0013437F, lbl_00134380, lbl_001193A8, lbl_001193B4, lbl_001193BC, lbl_001193C8, lbl_001193D0, lbl_001193DC, lbl_001193E4, lbl_001193EC, lbl_001193F4, lbl_001193FC, lbl_00134381, lbl_00134382, lbl_00134383, lbl_00134384, lbl_00134385, lbl_00134386, lbl_00134387, lbl_00134388, lbl_00134389, lbl_0013438A, lbl_00119404, lbl_0011940C, lbl_00119418, lbl_00119420, lbl_00119428, lbl_00119434, lbl_00119440, lbl_00119448, lbl_00119454, lbl_00119460, lbl_0013438B, lbl_0013438C, lbl_0013438D, lbl_0013438E, lbl_0013438F, lbl_00134390, lbl_00134391, lbl_00134392, lbl_00134393}; /* not in the PDB; every word is an address or 0, so a pointer table */

@@ -1,0 +1,200 @@
+/* A clean-room reader for XDVDFS, the Xbox game disc file system, written
+ * from the public description of the format:
+ *
+ * - 2048-byte sectors. The volume descriptor is sector 32 of the
+ *   partition: the 20-byte magic "MICROSOFT*XBOX*MEDIA", the root
+ *   directory's sector (u32) and size in bytes (u32), a timestamp, and the
+ *   magic again at byte 0x7EC.
+ * - A directory is a table of entries forming a binary search tree:
+ *   left and right subtree offsets (u16, in 4-byte units from the table's
+ *   start, 0 for none), the data's sector (u32) and size (u32), attributes
+ *   (u8, 0x10 for a directory), the name length (u8) and the name. Entries
+ *   are 4-byte aligned and never cross a sector; unused space is 0xFF.
+ *   Names compare case-insensitively.
+ * - Images are either the bare partition (an "XISO", base 0) or a whole
+ *   disc dump with the partition further in; the offsets below are the
+ *   public ones for the three disc layouts.
+ */
+#define _FILE_OFFSET_BITS 64
+#include "xapi_internal.h"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char magic[20] = {'M', 'I', 'C', 'R', 'O', 'S', 'O', 'F', 'T', '*',
+                               'X', 'B', 'O', 'X', '*', 'M', 'E', 'D', 'I', 'A'};
+
+static const uint64_t partition_bases[] = {
+    0,           /* XISO: the partition alone */
+    0x18300000u, /* full dump, first-generation disc */
+    0x0FD90000u, /* full dump, second generation */
+    0x02080000u, /* full dump, third generation */
+};
+
+#define MAX_DIR_BYTES (64u << 20)
+
+static uint32_t rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static uint16_t rd16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] | p[1] << 8);
+}
+
+static int read_at(GdlXiso *iso, uint64_t pos, void *buf, size_t n)
+{
+    if (gdl_host_seek(iso->fp, (int64_t)pos) != 0)
+        return -1;
+    return fread(buf, 1, n, iso->fp) == n ? 0 : -1;
+}
+
+int gdl_xiso_open(GdlXiso *iso, const char *path)
+{
+    uint8_t vd[GDL_XISO_SECTOR];
+
+    memset(iso, 0, sizeof(*iso));
+    iso->fp = fopen(path, "rb");
+    if (!iso->fp)
+        return -1;
+    for (size_t i = 0; i < sizeof(partition_bases) / sizeof(partition_bases[0]); i++) {
+        iso->base = partition_bases[i];
+        if (read_at(iso, iso->base + 32u * GDL_XISO_SECTOR, vd, sizeof(vd)) != 0)
+            continue;
+        if (memcmp(vd, magic, 20) != 0 || memcmp(vd + 0x7EC, magic, 20) != 0)
+            continue;
+        iso->root_sector = rd32(vd + 20);
+        iso->root_size = rd32(vd + 24);
+        return 0;
+    }
+    fclose(iso->fp);
+    iso->fp = NULL;
+    return -1;
+}
+
+void gdl_xiso_close(GdlXiso *iso)
+{
+    if (iso->fp)
+        fclose(iso->fp);
+    iso->fp = NULL;
+}
+
+static int name_equal(const uint8_t *name, size_t len, const char *want, size_t want_len)
+{
+    if (len != want_len)
+        return 0;
+    for (size_t i = 0; i < len; i++)
+        if (toupper(name[i]) != toupper((unsigned char)want[i]))
+            return 0;
+    return 1;
+}
+
+static int name_compare(const uint8_t *name, size_t len, const char *want, size_t want_len)
+{
+    size_t n = len < want_len ? len : want_len;
+    for (size_t i = 0; i < n; i++) {
+        int a = toupper((unsigned char)want[i]), b = toupper(name[i]);
+        if (a != b)
+            return a < b ? -1 : 1;
+    }
+    return want_len == len ? 0 : (want_len < len ? -1 : 1);
+}
+
+/* The entry at `off` in the table, or NULL if it isn't a whole entry. */
+static const uint8_t *entry_at(const uint8_t *table, uint32_t size, uint32_t off)
+{
+    if (off + 14 > size || (rd16(table + off) == 0xFFFF && rd16(table + off + 2) == 0xFFFF))
+        return NULL;
+    if (off + 14u + table[off + 13] > size)
+        return NULL;
+    return table + off;
+}
+
+/* Finds `want` in one directory table: a binary search first, then a walk
+ * of the whole tree in case the image sorted names some other way. */
+static int find_in_table(const uint8_t *table, uint32_t size, const char *want, size_t want_len,
+                         GdlXisoEntry *out)
+{
+    uint32_t off = 0, *stack;
+    uint32_t steps = 0, limit = size / 4 + 1;
+    int top = 0, found = 0;
+    const uint8_t *e;
+
+    while ((e = entry_at(table, size, off)) != NULL && steps++ < limit) {
+        int c = name_compare(e + 14, e[13], want, want_len);
+        if (c == 0)
+            goto hit;
+        off = (uint32_t)(c < 0 ? rd16(e) : rd16(e + 2)) * 4u;
+        if (off == 0)
+            break;
+    }
+    stack = malloc(sizeof(uint32_t) * (size_t)limit);
+    if (!stack)
+        return -1;
+    stack[top++] = 0;
+    steps = 0;
+    while (top > 0 && steps++ < limit) {
+        uint16_t l, r;
+        off = stack[--top];
+        if (!(e = entry_at(table, size, off)))
+            continue;
+        if (name_equal(e + 14, e[13], want, want_len)) {
+            found = 1;
+            break;
+        }
+        l = rd16(e);
+        r = rd16(e + 2);
+        if (r && top < (int)limit)
+            stack[top++] = (uint32_t)r * 4u;
+        if (l && top < (int)limit)
+            stack[top++] = (uint32_t)l * 4u;
+    }
+    free(stack);
+    if (!found)
+        return -1;
+hit:
+    out->sector = rd32(e + 4);
+    out->size = rd32(e + 8);
+    out->attributes = e[12];
+    return 0;
+}
+
+int gdl_xiso_lookup(GdlXiso *iso, const char *path, GdlXisoEntry *out)
+{
+    GdlXisoEntry cur;
+
+    cur.sector = iso->root_sector;
+    cur.size = iso->root_size;
+    cur.attributes = GDL_XISO_ATTR_DIRECTORY;
+    while (*path) {
+        const char *end = path;
+        uint8_t *table;
+        int r;
+
+        while (*end && *end != '\\' && *end != '/')
+            end++;
+        if (end == path) {
+            path++;
+            continue;
+        }
+        if (!(cur.attributes & GDL_XISO_ATTR_DIRECTORY) || cur.size == 0 ||
+            cur.size > MAX_DIR_BYTES)
+            return -1;
+        table = malloc(cur.size);
+        if (!table)
+            return -1;
+        if (read_at(iso, iso->base + (uint64_t)cur.sector * GDL_XISO_SECTOR, table, cur.size) != 0) {
+            free(table);
+            return -1;
+        }
+        r = find_in_table(table, cur.size, path, (size_t)(end - path), &cur);
+        free(table);
+        if (r != 0)
+            return -1;
+        path = end;
+    }
+    *out = cur;
+    return 0;
+}

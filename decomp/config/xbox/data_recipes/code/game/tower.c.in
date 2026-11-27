@@ -1,0 +1,10 @@
+#@ datagen 1
+#@ unit src/data/code/game/tower.c .data 0x00129B08 0x00129B30
+#@ var TowerStartPos 0x00129B08 0x4
+#@ var MAX_CRYSTALS 0x00129B0C 0x24
+/* Initialised data of code/game/tower.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int TowerStartPos[0x1] = {${u32@0x00129B08:x}}; /* type not in the PDB */
+unsigned int MAX_CRYSTALS[0x9] = {${u32@0x00129B0C:x}, ${u32@0x00129B10:x}, ${u32@0x00129B14:x}, ${u32@0x00129B18:x}, ${u32@0x00129B1C:x}, ${u32@0x00129B20:x}, ${u32@0x00129B24:x}, ${u32@0x00129B28:x}, ${u32@0x00129B2C:x}}; /* type not in the PDB */

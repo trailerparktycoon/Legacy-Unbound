@@ -1,0 +1,20 @@
+#@ datagen 1
+#@ unit src/data/code/game/message.5.c .data 0x00120AA0 0x00120B30
+#@ var Panel_Pieces 0x00120AA0 0x90
+/* Initialised data of code/game/message.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/message.h"
+
+extern char lbl_00120A74[];
+extern char lbl_00120A7C[];
+extern char lbl_00120A84[];
+extern char lbl_00120A90[];
+
+struct _inv_pieces Panel_Pieces[0x4] = {
+    {lbl_00120A74, ${u32@0x00120AA4:x}, ${u32@0x00120AA8:x}, ${u32@0x00120AAC:x}, ${f32@0x00120AB0:g+f}, ${u32@0x00120AB4:x}, ${u32@0x00120AB8:x}, ${u32@0x00120ABC:x}, ${u32@0x00120AC0:x}},
+    {lbl_00120A7C, ${u32@0x00120AC8:x}, ${u32@0x00120ACC:x}, ${u32@0x00120AD0:x}, ${f32@0x00120AD4:g+f}, ${u32@0x00120AD8:x}, ${u32@0x00120ADC:x}, ${u32@0x00120AE0:x}, ${u32@0x00120AE4:x}},
+    {lbl_00120A84, ${u32@0x00120AEC:x}, ${u32@0x00120AF0:x}, ${u32@0x00120AF4:x}, ${f32@0x00120AF8:g+f}, ${u32@0x00120AFC:x}, ${u32@0x00120B00:x}, ${u32@0x00120B04:x}, ${u32@0x00120B08:x}},
+    {lbl_00120A90, ${u32@0x00120B10:x}, ${u32@0x00120B14:x}, ${u32@0x00120B18:x}, ${f32@0x00120B1C:g+f}, ${u32@0x00120B20:x}, ${u32@0x00120B24:x}, ${u32@0x00120B28:x}, ${u32@0x00120B2C:x}},
+}; /* struct _inv_pieces[0x4] */

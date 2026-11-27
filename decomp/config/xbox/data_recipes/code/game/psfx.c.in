@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/psfx.c .data 0x00124F48 0x00124FA8
+#@ var plight_color 0x00124F48 0x60
+/* Initialised data of code/game/psfx.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int plight_color[0x18] = {${u32@0x00124F48:x}, ${u32@0x00124F4C:x}, ${u32@0x00124F50:x}, ${u32@0x00124F54:x}, ${u32@0x00124F58:x}, ${u32@0x00124F5C:x}, ${u32@0x00124F60:x}, ${u32@0x00124F64:x}, ${u32@0x00124F68:x}, ${u32@0x00124F6C:x}, ${u32@0x00124F70:x}, ${u32@0x00124F74:x}, ${u32@0x00124F78:x}, ${u32@0x00124F7C:x}, ${u32@0x00124F80:x}, ${u32@0x00124F84:x}, ${u32@0x00124F88:x}, ${u32@0x00124F8C:x}, ${u32@0x00124F90:x}, ${u32@0x00124F94:x}, ${u32@0x00124F98:x}, ${u32@0x00124F9C:x}, ${u32@0x00124FA0:x}, ${u32@0x00124FA4:x}}; /* float[0x3][0x8] */

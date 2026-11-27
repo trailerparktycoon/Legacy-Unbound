@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/mb/infblock.c .data 0x0012C538 0x0012C584
+#@ var border 0x0012C538 0x4C
+/* Initialised data of code/mb/infblock.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int border[0x13] = {${u32@0x0012C538:d}, ${u32@0x0012C53C:d}, ${u32@0x0012C540:d}, ${u32@0x0012C544:d}, ${u32@0x0012C548:d}, ${u32@0x0012C54C:d}, ${u32@0x0012C550:d}, ${u32@0x0012C554:d}, ${u32@0x0012C558:d}, ${u32@0x0012C55C:d}, ${u32@0x0012C560:d}, ${u32@0x0012C564:d}, ${u32@0x0012C568:d}, ${u32@0x0012C56C:d}, ${u32@0x0012C570:d}, ${u32@0x0012C574:d}, ${u32@0x0012C578:d}, ${u32@0x0012C57C:d}, ${u32@0x0012C580:d}};

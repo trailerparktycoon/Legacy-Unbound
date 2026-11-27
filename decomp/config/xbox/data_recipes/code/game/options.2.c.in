@@ -1,0 +1,19 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.2.c .data 0x00121108 0x00121260
+#@ var title_menu_entries 0x00121108 0x70
+#@ var title_menu 0x00121178 0xE8
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char titlemenu_rgb_off[];
+extern char titlemenu_rgb_on[];
+extern char titlemenu_rgb_hi[];
+extern char lbl_001210B8[];
+extern char lbl_001210F8[];
+extern char lbl_00121100[];
+
+OPTMENU_ENTRY title_menu_entries[3] = {(void *)&lbl_001210F8, ${u32@0x0012110C:d}, ${u32@0x00121110:d}, ${u32@0x00121114:d}, ${u32@0x00121118:x}, ${u32@0x0012111C:d}, ${u32@0x00121120:d}, ${u32@0x00121124:d}, ${u32@0x00121128:d}, (void *)&lbl_00121100, ${u32@0x00121130:d}, ${u32@0x00121134:d}, ${u32@0x00121138:d}, ${u32@0x0012113C:x}, ${u32@0x00121140:d}, ${u32@0x00121144:d}, ${u32@0x00121148:d}, ${u32@0x0012114C:d}, ${u32@0x00121150:d}, ${u32@0x00121154:d}, ${u32@0x00121158:d}, ${u32@0x0012115C:d}, ${u32@0x00121160:x}, ${u32@0x00121164:d}, ${u32@0x00121168:d}, ${u32@0x0012116C:d}, ${u32@0x00121170:d}}; /* type not in the PDB; OPTMENU_ENTRY (game/options.h), as C uses it */
+OPTMENU title_menu = {${u32@0x00121178:d}, ${f32@0x0012117C:g+f}, ${u32@0x00121180:d}, ${i32@0x00121184:d}, ${u32@0x00121188:d}, ${i32@0x0012118C:d}, ${i32@0x00121190:d}, (void *)&title_menu_entries, ${u32@0x00121198:d}, ${u32@0x0012119C:d}, (void *)&titlemenu_rgb_off, (void *)&titlemenu_rgb_on, (void *)&titlemenu_rgb_hi, ${f32@0x001211AC:g+f}, (void *)&lbl_001210B8, ${f32@0x001211B4:g+f}, ${i32@0x001211B8:d}, ${u32@0x001211BC:d}, ${i32@0x001211C0:d}, ${i32@0x001211C4:d}, ${u32@0x001211C8:d}, ${u32@0x001211CC:d}, ${u32@0x001211D0:d}, ${i32@0x001211D4:d}, ${i32@0x001211D8:d}, ${u32@0x001211DC:d}, ${u32@0x001211E0:d}, ${u32@0x001211E4:d}, ${u32@0x001211E8:d}, ${u32@0x001211EC:d}, ${u32@0x001211F0:d}, ${u32@0x001211F4:d}, ${u32@0x001211F8:d}, ${u32@0x001211FC:d}, ${u32@0x00121200:d}, ${u32@0x00121204:d}, ${u32@0x00121208:d}, ${u32@0x0012120C:d}, ${u32@0x00121210:d}, ${u16@0x00121214:d}, ${u16@0x00121216:d}, ${u16@0x00121218:d}, ${u8@0x0012121A:d}, ${u8@0x0012121B:x}, ${f32@0x0012121C:g+f}, ${f32@0x00121220:g+f}, ${u16@0x00121224:d}, ${u16@0x00121226:d}, ${f32@0x00121228:g+f}, ${f32@0x0012122C:g+f}, ${f32@0x00121230:g+f}, ${f32@0x00121234:g+f}, ${f32@0x00121238:g+f}, ${u16@0x0012123C:d}, ${u16@0x0012123E:x}, ${u32@0x00121240:d}, ${u32@0x00121244:d}, ${u32@0x00121248:d}, ${u32@0x0012124C:d}, ${u32@0x00121250:d}, ${u32@0x00121254:d}, ${u32@0x00121258:d}, ${u32@0x0012125C:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */

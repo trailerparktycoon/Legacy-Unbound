@@ -1,0 +1,53 @@
+#@ datagen 1
+#@ unit src/data/code/game/enemy.2.c .data 0x0011CAD0 0x0011CB84
+#@ var enemy_names 0x0011CAD0 0xB4
+/* Initialised data of code/game/enemy.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0011C960[];
+extern char lbl_0011C96C[];
+extern char lbl_0011C974[];
+extern char lbl_0011C97C[];
+extern char lbl_0011C980[];
+extern char lbl_0011C988[];
+extern char lbl_0011C990[];
+extern char lbl_0011C998[];
+extern char lbl_0011C9A4[];
+extern char lbl_0011C9AC[];
+extern char lbl_0011C9B4[];
+extern char lbl_0011C9C0[];
+extern char lbl_0011C9CC[];
+extern char lbl_0011C9D4[];
+extern char lbl_0011C9DC[];
+extern char lbl_0011C9E4[];
+extern char lbl_0011C9EC[];
+extern char lbl_0011C9F8[];
+extern char lbl_0011CA04[];
+extern char lbl_0011CA08[];
+extern char lbl_0011CA14[];
+extern char lbl_0011CA1C[];
+extern char lbl_0011CA24[];
+extern char lbl_0011CA2C[];
+extern char lbl_0011CA30[];
+extern char lbl_0011CA38[];
+extern char lbl_0011CA3C[];
+extern char lbl_0011CA48[];
+extern char lbl_0011CA50[];
+extern char lbl_0011CA58[];
+extern char lbl_0011CA60[];
+extern char lbl_0011CA64[];
+extern char lbl_0011CA70[];
+extern char lbl_0011CA78[];
+extern char lbl_0011CA80[];
+extern char lbl_0011CA88[];
+extern char lbl_0011CA90[];
+extern char lbl_0011CA98[];
+extern char lbl_0011CAA0[];
+extern char lbl_0011CAA8[];
+extern char lbl_0011CAB0[];
+extern char lbl_0011CAB8[];
+extern char lbl_0011CAC0[];
+extern char lbl_0011CAC8[];
+
+char *enemy_names[0x2d] = {lbl_0011C960, lbl_0011C96C, lbl_0011C974, lbl_0011C97C, lbl_0011C980, lbl_0011C988, lbl_0011C990, lbl_0011C998, lbl_0011C9A4, lbl_0011C9AC, lbl_0011C9B4, lbl_0011C9C0, lbl_0011C9CC, lbl_0011C9D4, lbl_0011C9DC, lbl_0011C9E4, lbl_0011C9EC, lbl_0011C9F8, lbl_0011CA04, lbl_0011CA08, lbl_0011CA14, lbl_0011CA1C, lbl_0011CA24, lbl_0011CA2C, lbl_0011CA30, lbl_0011CA38, lbl_0011CA3C, lbl_0011CA48, ${u32@0x0011CB40:d}, lbl_0011CA50, lbl_0011CA58, lbl_0011CA60, lbl_0011CA64, lbl_0011CA70, lbl_0011CA78, lbl_0011CA80, lbl_0011CA88, lbl_0011CA90, lbl_0011CA98, lbl_0011CAA0, lbl_0011CAA8, lbl_0011CAB0, lbl_0011CAB8, lbl_0011CAC0, lbl_0011CAC8}; /* not in the PDB; every word is an address or 0, so a pointer table */

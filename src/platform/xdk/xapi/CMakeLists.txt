@@ -1,0 +1,71 @@
+# xapi: pads, files, saves, timers and the rest of XAPI (docs/xapi.md).
+add_library(gdl_xdk_xapi STATIC
+  file.c
+  hostfs.c
+  net.c
+  net_wire.c
+  os.c
+  pad.c
+  bindings.c
+  save.c
+  timer.c
+  xiso.c)
+gdl_target_defaults(gdl_xdk_xapi)
+# Plain C library calls; MSVC's _s variants aren't portable.
+target_compile_definitions(gdl_xdk_xapi PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(gdl_xdk_xapi PUBLIC gdl_platform)
+# LAN play (net.c): the build both ends must share, from the port's and the
+# decomp's commits when this was configured.
+find_package(Git QUIET)
+set(GDL_NET_BUILD "unknown")
+if(GIT_FOUND)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=10 HEAD
+                  WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" OUTPUT_VARIABLE gdl_port_rev
+                  OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=10 HEAD
+                  WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/decomp" OUTPUT_VARIABLE gdl_decomp_rev
+                  OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(gdl_port_rev AND gdl_decomp_rev)
+    set(GDL_NET_BUILD "${gdl_port_rev}/${gdl_decomp_rev}")
+  endif()
+endif()
+set_source_files_properties(net.c PROPERTIES COMPILE_DEFINITIONS "GDL_NET_BUILD=\"${GDL_NET_BUILD}\"")
+if(WIN32)
+  target_link_libraries(gdl_xdk_xapi PUBLIC ws2_32)
+endif()
+
+# Headless unit tests, one executable each, run by ctest (and so ci.py).
+function(gdl_xapi_test name)
+  add_executable(xapi_${name} tests/test_${name}.c)
+  gdl_target_defaults(xapi_${name})
+  target_compile_definitions(xapi_${name} PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(xapi_${name} PRIVATE gdl_xdk_xapi)
+  add_test(NAME xapi_${name} COMMAND xapi_${name})
+  set_tests_properties(xapi_${name} PROPERTIES
+    ENVIRONMENT "GDL_HEADLESS=1;SDL_AUDIODRIVER=dummy;SDL_VIDEODRIVER=dummy")
+endfunction()
+
+gdl_xapi_test(os)
+gdl_xapi_test(pad)
+add_test(NAME xapi_pad_env COMMAND xapi_pad env)
+set_tests_properties(xapi_pad_env PROPERTIES ENVIRONMENT
+  "GDL_HEADLESS=1;SDL_AUDIODRIVER=dummy;GDL_PAD_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tests/pad_script.txt")
+# Button remapping: script lines as pad buttons, player 2's own buttons, a
+# scratch gdl.ini to save to (bindings.c).
+add_test(NAME xapi_pad_remap COMMAND xapi_pad remap)
+set_tests_properties(xapi_pad_remap PROPERTIES ENVIRONMENT
+  "GDL_HEADLESS=1;SDL_AUDIODRIVER=dummy;GDL_PAD_SCRIPT_RAW=1;GDL_PAD2_BUTTONS=a=y;GDL_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/test_remap.ini")
+add_executable(xapi_file tests/test_file.c)
+gdl_target_defaults(xapi_file)
+target_compile_definitions(xapi_file PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(xapi_file PRIVATE gdl_xdk_xapi)
+foreach(mode dir image)
+  add_test(NAME xapi_file_${mode} COMMAND xapi_file ${mode})
+  set_tests_properties(xapi_file_${mode} PROPERTIES ENVIRONMENT "GDL_HEADLESS=1;SDL_AUDIODRIVER=dummy")
+endforeach()
+gdl_xapi_test(save)
+# LAN play's packets: protocol 2's header and the 1,200-byte cap (net_wire.c).
+gdl_xapi_test(net)
+gdl_xapi_test(timer)
+add_test(NAME xapi_timer_live COMMAND xapi_timer live)
+set_tests_properties(xapi_timer_live PROPERTIES ENVIRONMENT "GDL_HEADLESS=1;GDL_FIXED_CLOCK=0;SDL_AUDIODRIVER=dummy")

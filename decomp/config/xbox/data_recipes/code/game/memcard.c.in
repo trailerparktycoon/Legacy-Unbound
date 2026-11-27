@@ -1,0 +1,16 @@
+#@ datagen 1
+#@ unit src/data/code/game/memcard.c .data 0x0011F0A0 0x0011F0B8
+#@ var pOk 0x0011F0A0 0x4
+#@ var pOkChoice 0x0011F0A4 0x4
+#@ var pYes 0x0011F0A8 0x4
+#@ var pNo 0x0011F0AC 0x4
+#@ var pYesNoChoice 0x0011F0B0 0x8
+/* Initialised data of code/game/memcard.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int pOk[0x1] = {${u32@0x0011F0A0:x}}; /* type not in the PDB */
+char *pOkChoice[0x1] = {(char *)pOk}; /* type not in the PDB; pointers, so 64-bit builds can initialise it */
+unsigned int pYes[0x1] = {${u32@0x0011F0A8:x}}; /* type not in the PDB; "${cstr@0x0011F0A8}", not a pointer (relocs.txt) */
+unsigned int pNo[0x1] = {${u32@0x0011F0AC:x}}; /* type not in the PDB */
+char *pYesNoChoice[0x2] = {(char *)pYes, (char *)pNo}; /* type not in the PDB; pointers */

@@ -1,0 +1,10 @@
+#@ datagen 1
+#@ unit src/data/code/game/tower.4.c .data 0x00129E38 0x00129E68
+#@ var max_garg_items 0x00129E38 0xC
+#@ var secret_char 0x00129E44 0x24
+/* Initialised data of code/game/tower.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int max_garg_items[0x3] = {${u32@0x00129E38:d}, ${u32@0x00129E3C:d}, ${u32@0x00129E40:d}};
+unsigned int secret_char[0x9] = {${u32@0x00129E44:x}, ${u32@0x00129E48:x}, ${u32@0x00129E4C:x}, ${u32@0x00129E50:x}, ${u32@0x00129E54:x}, ${u32@0x00129E58:x}, ${u32@0x00129E5C:x}, ${u32@0x00129E60:x}, ${u32@0x00129E64:x}}; /* type not in the PDB */

@@ -1,0 +1,18 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.15.c .data 0x00121CF0 0x00121DD8
+#@ var quitlevel_question 0x00121CF0 0xE8
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char optmenu_rgb_off[];
+extern char optmenu_rgb_on[];
+extern char optmenu_rgb_hi[];
+extern char lbl_001210B8[];
+extern char lbl_001210DC[];
+extern char quitlevel_entries[];
+extern char lbl_00121CDC[];
+
+OPTMENU quitlevel_question = {${u32@0x00121CF0:d}, ${f32@0x00121CF4:g+f}, (void *)&lbl_00121CDC, ${i32@0x00121CFC:d}, ${i32@0x00121D00:d}, ${i32@0x00121D04:d}, ${i32@0x00121D08:d}, (void *)&quitlevel_entries, ${u32@0x00121D10:d}, ${u32@0x00121D14:d}, (void *)&optmenu_rgb_off, (void *)&optmenu_rgb_on, (void *)&optmenu_rgb_hi, ${f32@0x00121D24:g+f}, (void *)&lbl_001210B8, ${f32@0x00121D2C:g+f}, ${i32@0x00121D30:d}, (void *)&lbl_001210DC, ${i32@0x00121D38:d}, ${u32@0x00121D3C:d}, ${u32@0x00121D40:d}, ${u32@0x00121D44:d}, ${u32@0x00121D48:d}, ${u32@0x00121D4C:d}, ${u32@0x00121D50:d}, ${u32@0x00121D54:d}, ${u32@0x00121D58:d}, ${u32@0x00121D5C:d}, ${u32@0x00121D60:d}, ${u32@0x00121D64:d}, ${u32@0x00121D68:d}, ${u32@0x00121D6C:d}, ${u32@0x00121D70:d}, ${u32@0x00121D74:d}, ${u32@0x00121D78:d}, ${u32@0x00121D7C:d}, ${u32@0x00121D80:d}, ${u32@0x00121D84:d}, ${u32@0x00121D88:d}, ${u16@0x00121D8C:d}, ${u16@0x00121D8E:d}, ${u16@0x00121D90:d}, ${u8@0x00121D92:d}, ${u8@0x00121D93:x}, ${f32@0x00121D94:g+f}, ${f32@0x00121D98:g+f}, ${u16@0x00121D9C:d}, ${u16@0x00121D9E:d}, ${f32@0x00121DA0:g+f}, ${f32@0x00121DA4:g+f}, ${f32@0x00121DA8:g+f}, ${f32@0x00121DAC:g+f}, ${f32@0x00121DB0:g+f}, ${u16@0x00121DB4:d}, ${u16@0x00121DB6:x}, ${u32@0x00121DB8:d}, ${u32@0x00121DBC:d}, ${u32@0x00121DC0:d}, ${u32@0x00121DC4:d}, ${u32@0x00121DC8:d}, ${u32@0x00121DCC:d}, ${u32@0x00121DD0:d}, ${u32@0x00121DD4:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */

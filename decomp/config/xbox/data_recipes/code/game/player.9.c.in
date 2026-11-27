@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/player.9.c .data 0x001243A8 0x001243E8
+#@ var player_multiple_models 0x001243A8 0x40
+/* Initialised data of code/game/player.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int player_multiple_models[0x10] = {${u32@0x001243A8:d}, ${u32@0x001243AC:d}, ${u32@0x001243B0:d}, ${u32@0x001243B4:d}, ${u32@0x001243B8:d}, ${u32@0x001243BC:d}, ${u32@0x001243C0:d}, ${u32@0x001243C4:d}, ${u32@0x001243C8:d}, ${u32@0x001243CC:d}, ${u32@0x001243D0:d}, ${u32@0x001243D4:d}, ${u32@0x001243D8:d}, ${u32@0x001243DC:d}, ${u32@0x001243E0:d}, ${u32@0x001243E4:d}};

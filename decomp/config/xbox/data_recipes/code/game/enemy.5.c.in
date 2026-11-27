@@ -1,0 +1,14 @@
+#@ datagen 1
+#@ unit src/data/code/game/enemy.5.c .data 0x0011D68C 0x0011D714
+#@ var angoff10 0x0011D68C 0x20
+#@ var angoff08 0x0011D6AC 0x20
+#@ var angoff07 0x0011D6CC 0x20
+#@ var angoff00 0x0011D6EC 0x28
+/* Initialised data of code/game/enemy.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+float angoff10[0x8] = {${f32@0x0011D68C:g+f}, ${f32@0x0011D690:g+f}, ${f32@0x0011D694:g+f}, ${f32@0x0011D698:g+f}, ${f32@0x0011D69C:g+f}, ${f32@0x0011D6A0:g+f}, ${f32@0x0011D6A4:g+f}, ${f32@0x0011D6A8:g+f}};
+float angoff08[0x8] = {${f32@0x0011D6AC:g+f}, ${f32@0x0011D6B0:g+f}, ${f32@0x0011D6B4:g+f}, ${f32@0x0011D6B8:g+f}, ${f32@0x0011D6BC:g+f}, ${f32@0x0011D6C0:g+f}, ${f32@0x0011D6C4:g+f}, ${f32@0x0011D6C8:g+f}};
+float angoff07[0x8] = {${f32@0x0011D6CC:g+f}, ${f32@0x0011D6D0:g+f}, ${f32@0x0011D6D4:g+f}, ${f32@0x0011D6D8:g+f}, ${f32@0x0011D6DC:g+f}, ${f32@0x0011D6E0:g+f}, ${f32@0x0011D6E4:g+f}, ${f32@0x0011D6E8:g+f}};
+float angoff00[0xa] = {${f32@0x0011D6EC:g+f}, ${f32@0x0011D6F0:g+f}, ${f32@0x0011D6F4:g+f}, ${f32@0x0011D6F8:g+f}, ${f32@0x0011D6FC:g+f}, ${f32@0x0011D700:g+f}, ${f32@0x0011D704:g+f}, ${f32@0x0011D708:g+f}, ${f32@0x0011D70C:g+f}, ${f32@0x0011D710:g+f}};

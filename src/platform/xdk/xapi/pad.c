@@ -1,0 +1,844 @@
+/* XAPI pad: XInput on SDL game controllers and the keyboard, or on a
+ * deterministic pad script (docs/xapi.md). */
+#include "gdl_net.h"
+#include "gdl_platform.h"
+#include "xapi_internal.h"
+#include "xdk/xapi.h"
+
+#include <SDL.h>
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define PORTS 4
+
+XPP_DEVICE_TYPE XDEVICE_TYPE_GAMEPAD_TABLE;
+
+typedef GdlPadState PadState;
+
+/* One script line: from `frame` on, `port` reads `state` (or is gone). */
+typedef struct ScriptEvent {
+    uint64_t frame;
+    int order;
+    int port;
+    int connected;
+    PadState state;
+} ScriptEvent;
+
+typedef struct Port {
+    int open;          /* a handle is open on it */
+    unsigned open_gen; /* the connection it was opened on */
+    unsigned gen;      /* bumped on every connect */
+    int connected;
+    SDL_GameController *gc;
+    SDL_JoystickID joy;
+    int slot;          /* SDL device index it was opened from */
+    DWORD packet;
+    PadState last;
+    int have_last;
+    WORD rumble_left, rumble_right;
+} Port;
+
+static Port ports[PORTS];
+/* What the game was last told (XGetDevices, XGetDeviceChanges). A port
+ * that dropped and came back since counts as removed and inserted. */
+static DWORD reported;
+static unsigned reported_gen[PORTS];
+
+static int inited;
+static int live; /* real pads and the keyboard */
+static ScriptEvent *script;
+static int script_len;
+static int script_on;
+
+/* Pad scripts ---------------------------------------------------------- */
+
+static const struct {
+    const char *name;
+    WORD bit;
+} digital_names[] = {
+    {"UP", XINPUT_GAMEPAD_DPAD_UP},        {"DOWN", XINPUT_GAMEPAD_DPAD_DOWN},
+    {"LEFT", XINPUT_GAMEPAD_DPAD_LEFT},    {"RIGHT", XINPUT_GAMEPAD_DPAD_RIGHT},
+    {"START", XINPUT_GAMEPAD_START},       {"BACK", XINPUT_GAMEPAD_BACK},
+    {"LTHUMB", XINPUT_GAMEPAD_LEFT_THUMB}, {"RTHUMB", XINPUT_GAMEPAD_RIGHT_THUMB},
+};
+
+static const char *const analog_names[8] = {"A", "B", "X", "Y", "BLACK", "WHITE", "LT", "RT"};
+
+static int script_cmp(const void *a, const void *b)
+{
+    const ScriptEvent *x = a, *y = b;
+
+    if (x->frame != y->frame)
+        return x->frame < y->frame ? -1 : 1;
+    return x->order < y->order ? -1 : x->order > y->order;
+}
+
+/* Splits *p at blanks; returns the next token or NULL. */
+static char *next_token(char **p)
+{
+    char *s = *p, *t;
+
+    while (*s == ' ' || *s == '\t')
+        s++;
+    if (!*s)
+        return NULL;
+    t = s;
+    while (*s && *s != ' ' && *s != '\t')
+        s++;
+    if (*s)
+        *s++ = 0;
+    *p = s;
+    return t;
+}
+
+static int parse_item(char *tok, ScriptEvent *ev)
+{
+    char *eq = strchr(tok, '=');
+    long v = 255;
+    size_t i;
+
+    if (eq) {
+        char *end;
+        *eq = 0;
+        v = strtol(eq + 1, &end, 0);
+        if (*end || end == eq + 1)
+            return -1;
+    }
+    for (char *c = tok; *c; c++)
+        *c = (char)toupper((unsigned char)*c);
+    if (!eq && strcmp(tok, "NONE") == 0)
+        return 0;
+    if (!eq && strcmp(tok, "UNPLUG") == 0) {
+        ev->connected = 0;
+        return 0;
+    }
+    for (i = 0; i < sizeof(digital_names) / sizeof(digital_names[0]); i++)
+        if (!eq && strcmp(tok, digital_names[i].name) == 0) {
+            ev->state.buttons |= digital_names[i].bit;
+            return 0;
+        }
+    for (i = 0; i < 8; i++)
+        if (strcmp(tok, analog_names[i]) == 0) {
+            if (v < 0 || v > 255)
+                return -1;
+            ev->state.analog[i] = (BYTE)v;
+            return 0;
+        }
+    if (!eq || v < -32768 || v > 32767)
+        return -1;
+    if (strcmp(tok, "LX") == 0)
+        ev->state.lx = (SHORT)v;
+    else if (strcmp(tok, "LY") == 0)
+        ev->state.ly = (SHORT)v;
+    else if (strcmp(tok, "RX") == 0)
+        ev->state.rx = (SHORT)v;
+    else if (strcmp(tok, "RY") == 0)
+        ev->state.ry = (SHORT)v;
+    else
+        return -1;
+    return 0;
+}
+
+int gdl_pad_script_load(const char *text, const char *name)
+{
+    ScriptEvent *evs = NULL;
+    int n = 0, cap = 0, line_no = 0;
+    uint64_t prev = 0;
+    const char *p = text;
+
+    if (!name)
+        name = "pad script";
+    while (*p) {
+        char line[1024], *rest = line, *tok, *hash, *end;
+        size_t len = strcspn(p, "\r\n");
+        ScriptEvent ev;
+
+        line_no++;
+        if (len >= sizeof(line)) {
+            fprintf(stderr, "gdl: %s:%d: line too long\n", name, line_no);
+            goto fail;
+        }
+        memcpy(line, p, len);
+        line[len] = 0;
+        p += len;
+        if (*p == '\r')
+            p++;
+        if (*p == '\n')
+            p++;
+        if ((hash = strchr(line, '#')) != NULL)
+            *hash = 0;
+        if (!(tok = next_token(&rest)))
+            continue;
+        memset(&ev, 0, sizeof(ev));
+        ev.connected = 1;
+        ev.order = n;
+        if (!isdigit((unsigned char)tok[tok[0] == '+'])) {
+            fprintf(stderr, "gdl: %s:%d: bad frame '%s'\n", name, line_no, tok);
+            goto fail;
+        }
+        ev.frame = strtoull(tok + (tok[0] == '+'), &end, 10);
+        if (tok[0] == '+')
+            ev.frame += prev;
+        if (*end) {
+            fprintf(stderr, "gdl: %s:%d: bad frame '%s'\n", name, line_no, tok);
+            goto fail;
+        }
+        tok = next_token(&rest);
+        if (!tok || tok[1] || tok[0] < '0' || tok[0] > '3') {
+            fprintf(stderr, "gdl: %s:%d: port must be 0-3\n", name, line_no);
+            goto fail;
+        }
+        ev.port = tok[0] - '0';
+        while ((tok = next_token(&rest)) != NULL) {
+            char item[64];
+            snprintf(item, sizeof(item), "%s", tok);
+            if (parse_item(item, &ev) != 0) {
+                fprintf(stderr, "gdl: %s:%d: unknown item '%s'\n", name, line_no, tok);
+                goto fail;
+            }
+        }
+        if (!ev.connected)
+            memset(&ev.state, 0, sizeof(ev.state));
+        prev = ev.frame;
+        if (n == cap) {
+            ScriptEvent *grown;
+            cap = cap ? cap * 2 : 64;
+            grown = realloc(evs, (size_t)cap * sizeof(*evs));
+            if (!grown)
+                goto fail;
+            evs = grown;
+        }
+        evs[n++] = ev;
+    }
+    if (n)
+        qsort(evs, (size_t)n, sizeof(*evs), script_cmp);
+    free(script);
+    script = evs;
+    script_len = n;
+    script_on = 1;
+    return 0;
+fail:
+    free(evs);
+    return -1;
+}
+
+/* A port's script state at `frame`, and how many times it has been
+ * plugged in by then, so a pull and replug between two polls is seen even
+ * when nothing polled in between. */
+static void script_state(uint64_t frame, int port, int *connected, unsigned *gen, PadState *st)
+{
+    *connected = 0;
+    *gen = 0;
+    memset(st, 0, sizeof(*st));
+    for (int i = 0; i < script_len && script[i].frame <= frame; i++)
+        if (script[i].port == port) {
+            if (script[i].connected && !*connected)
+                ++*gen;
+            *connected = script[i].connected;
+            *st = script[i].state;
+        }
+}
+
+static int load_script_file(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    long size;
+    char *text;
+    int r;
+
+    if (!f) {
+        fprintf(stderr, "gdl: GDL_PAD_SCRIPT: can't open %s\n", path);
+        return -1;
+    }
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    text = size >= 0 ? malloc((size_t)size + 1) : NULL;
+    if (!text || fread(text, 1, (size_t)size, f) != (size_t)size) {
+        fclose(f);
+        free(text);
+        return -1;
+    }
+    fclose(f);
+    text[size] = 0;
+    r = gdl_pad_script_load(text, path);
+    free(text);
+    return r;
+}
+
+/* Recording: GDL_PAD_RECORD=<file> writes each port's state, as the game
+ * reads it, as a pad script line at every frame it changes. Recorded with
+ * the fixed clock, the file replays the run through GDL_PAD_SCRIPT. */
+static FILE *record;
+static int record_tried;
+static PadState recorded[PORTS];
+static int recorded_on[PORTS];
+
+static void record_state(int port, const PadState *st)
+{
+    char line[256];
+    int n, base, i;
+
+    if (!record_tried) {
+        const char *path = getenv("GDL_PAD_RECORD");
+        record_tried = 1;
+        if (path && *path) {
+            record = fopen(path, "w");
+            if (!record)
+                fprintf(stderr, "gdl: GDL_PAD_RECORD: can't write %s\n", path);
+            else
+                fprintf(record, "# recorded by GDL_PAD_RECORD%s\n",
+                        gdl_config.fixed_clock ? "" : " without the fixed clock: frames are approximate");
+        }
+    }
+    if (!record || (recorded_on[port] && memcmp(st, &recorded[port], sizeof(*st)) == 0))
+        return;
+    /* A port's first line is at frame 0: it was plugged in from the start. */
+    n = base = snprintf(line, sizeof(line), "%llu %d",
+                        recorded_on[port] ? (unsigned long long)gdl_clock_frame() : 0ull, port);
+    for (i = 0; i < (int)(sizeof(digital_names) / sizeof(digital_names[0])); i++)
+        if (st->buttons & digital_names[i].bit)
+            n += snprintf(line + n, sizeof(line) - (size_t)n, " %s", digital_names[i].name);
+    for (i = 0; i < 8; i++)
+        if (st->analog[i] == 255)
+            n += snprintf(line + n, sizeof(line) - (size_t)n, " %s", analog_names[i]);
+        else if (st->analog[i])
+            n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%d", analog_names[i], st->analog[i]);
+    if (st->lx)
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " LX=%d", st->lx);
+    if (st->ly)
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " LY=%d", st->ly);
+    if (st->rx)
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " RX=%d", st->rx);
+    if (st->ry)
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " RY=%d", st->ry);
+    fprintf(record, "%s%s\n", line, n == base ? " NONE" : "");
+    fflush(record);
+    recorded[port] = *st;
+    recorded_on[port] = 1;
+}
+
+/* Live pads --------------------------------------------------------------- */
+
+#ifdef __SWITCH__
+/* src/platform/switch/nx_pad.c: switch-sdl2 opens every Npad slot as a
+ * controller whether or not one is attached, so libnx says which are. */
+int gdl_nx_pad_present(int device_index);
+/* The system's controller screen, for up to four players. */
+int gdl_nx_pad_setup(void);
+
+/* Minus and plus held together on any pad open the controller screen
+ * (docs/switch.md, "Pads"), once per press: the way to pair a third and
+ * fourth controller, or split a Joy-Con pair, during a game. */
+static void nx_setup_combo(int port, SDL_GameController *gc)
+{
+    static int held[PORTS];
+    int both = SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_BACK) &&
+               SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_START);
+
+    if (both && !held[port])
+        gdl_nx_pad_setup();
+    held[port] = both;
+}
+#endif
+
+/* A real controller is behind the port's SDL device. */
+static int port_present(int i)
+{
+#ifdef __SWITCH__
+    return gdl_nx_pad_present(ports[i].slot);
+#else
+    (void)i;
+    return 1;
+#endif
+}
+
+static void connect_port(int i)
+{
+    ports[i].connected = 1;
+    ports[i].gen++;
+}
+
+static int port_of_joystick(SDL_JoystickID id)
+{
+    for (int i = 0; i < PORTS; i++)
+        if (ports[i].gc && ports[i].joy == id)
+            return i;
+    return -1;
+}
+
+static void add_controller(int device_index)
+{
+    SDL_GameController *gc;
+    SDL_JoystickID id;
+    int i;
+
+    if (!SDL_IsGameController(device_index))
+        return;
+    id = SDL_JoystickGetDeviceInstanceID(device_index);
+    if (port_of_joystick(id) >= 0)
+        return;
+    for (i = 0; i < PORTS && ports[i].gc; i++)
+        ;
+    if (i == PORTS)
+        return;
+    gc = SDL_GameControllerOpen(device_index);
+    if (!gc)
+        return;
+    ports[i].gc = gc;
+    ports[i].joy = id;
+    ports[i].slot = device_index;
+    /* Port 0 is always there for the keyboard; a pad joining it is not a
+     * new device. */
+    if (i != 0 && port_present(i))
+        connect_port(i);
+}
+
+static void remove_controller(SDL_JoystickID id)
+{
+    int i = port_of_joystick(id);
+
+    if (i < 0)
+        return;
+    SDL_GameControllerClose(ports[i].gc);
+    ports[i].gc = NULL;
+    if (i != 0)
+        ports[i].connected = 0;
+}
+
+static void pad_init(void)
+{
+    const char *path = getenv("GDL_PAD_SCRIPT");
+
+    if (inited)
+        return;
+    inited = 1;
+    if (path && *path) {
+        if (!gdl_config.fixed_clock)
+            fprintf(stderr, "gdl: GDL_PAD_SCRIPT is read by frame; use the fixed clock "
+                            "(GDL_FIXED_CLOCK=1) for repeatable runs\n");
+        if (load_script_file(path) != 0)
+            exit(2);
+        return;
+    }
+    if (script_on || gdl_config.headless)
+        return;
+    live = 1;
+    connect_port(0);
+    if (SDL_WasInit(SDL_INIT_GAMECONTROLLER))
+        for (int d = 0; d < SDL_NumJoysticks(); d++)
+            add_controller(d);
+}
+
+void gdl_pad_event(const void *sdl_event)
+{
+    const SDL_Event *ev = sdl_event;
+
+    if (!live || !ev)
+        return;
+    if (ev->type == SDL_CONTROLLERDEVICEADDED)
+        add_controller(ev->cdevice.which);
+    else if (ev->type == SDL_CONTROLLERDEVICEREMOVED)
+        remove_controller(ev->cdevice.which);
+}
+
+static SHORT flip(Sint16 v)
+{
+    /* SDL's Y axes point down, XInput's up. */
+    return (SHORT)(v == -32768 ? 32767 : -v);
+}
+
+static BYTE trigger(Sint16 v)
+{
+    return (BYTE)(v <= 0 ? 0 : v * 255 / 32767);
+}
+
+/* A pad's own buttons and triggers, by SDL's numbers. */
+static void controller_phys(SDL_GameController *gc, GdlPhys *ph)
+{
+    int i;
+
+    memset(ph, 0, sizeof(*ph));
+    for (i = 0; i < SDL_CONTROLLER_BUTTON_MAX && i < GDL_PHYS_BUTTONS; i++)
+        ph->button[i] = SDL_GameControllerGetButton(gc, (SDL_GameControllerButton)i) ? 255 : 0;
+    for (i = 0; i < SDL_CONTROLLER_AXIS_MAX && i < GDL_PHYS_AXES; i++)
+        ph->axis[i] = trigger(SDL_GameControllerGetAxis(gc, (SDL_GameControllerAxis)i));
+}
+
+/* The player's controls from a pad, through the bindings (bindings.c);
+ * the sticks stay the sticks. */
+static void controller_state(int player, SDL_GameController *gc, PadState *st)
+{
+    GdlPhys ph;
+
+    controller_phys(gc, &ph);
+    gdl_bind_pad(player, &ph, st);
+    st->lx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX);
+    st->ly = flip(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY));
+    st->rx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTX);
+    st->ry = flip(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTY));
+}
+
+const uint8_t *gdl_pad_keys(int *nkeys)
+{
+    int n = 0;
+    const Uint8 *k;
+
+    *nkeys = 0;
+    if (!live || !SDL_WasInit(SDL_INIT_VIDEO) || !(k = SDL_GetKeyboardState(&n)))
+        return NULL;
+    *nkeys = n;
+    return k;
+}
+
+/* The keyboard drives port 0. */
+static void keyboard_state(PadState *st)
+{
+    const uint8_t *k;
+    int n;
+
+    if (!(k = gdl_pad_keys(&n)))
+        return;
+    gdl_bind_keys(k, n, (SDL_GetModState() & KMOD_ALT) != 0, st);
+}
+
+/* Devices, from either source ---------------------------------------------- */
+
+static void refresh_connections(void)
+{
+    /* Netplay: the ports with a player in the session, the same on every
+     * console at every frame. */
+    if (gdl_net_active()) {
+        for (int i = 0; i < PORTS; i++) {
+            int now = gdl_net_port_connected(i);
+            if (now && !ports[i].connected)
+                connect_port(i);
+            else if (!now)
+                ports[i].connected = 0;
+        }
+        return;
+    }
+#ifdef __SWITCH__
+    /* No hot-plug events on the Switch: ask libnx each time. */
+    if (live) {
+        for (int i = 1; i < PORTS; i++) {
+            int now = ports[i].gc && port_present(i);
+            if (now && !ports[i].connected)
+                connect_port(i);
+            else if (!now)
+                ports[i].connected = 0;
+        }
+        return;
+    }
+#endif
+    if (!script_on)
+        return;
+    for (int i = 0; i < PORTS; i++) {
+        PadState st;
+        script_state(gdl_clock_frame(), i, &ports[i].connected, &ports[i].gen, &st);
+    }
+}
+
+static DWORD connected_mask(void)
+{
+    DWORD m = 0;
+
+    refresh_connections();
+    for (int i = 0; i < PORTS; i++)
+        if (ports[i].connected)
+            m |= 1u << i;
+    return m;
+}
+
+VOID WINAPI XInitDevices(DWORD dwPreallocTypeCount, PXDEVICE_PREALLOC_TYPE PreallocTypes)
+{
+    (void)dwPreallocTypeCount;
+    (void)PreallocTypes;
+    pad_init();
+}
+
+DWORD WINAPI XGetDevices(PXPP_DEVICE_TYPE DeviceType)
+{
+    DWORD m;
+
+    pad_init();
+    if (DeviceType != XDEVICE_TYPE_GAMEPAD)
+        return 0;
+    m = connected_mask();
+    reported = m;
+    for (int i = 0; i < PORTS; i++)
+        reported_gen[i] = ports[i].gen;
+    return m;
+}
+
+BOOL WINAPI XGetDeviceChanges(PXPP_DEVICE_TYPE DeviceType, LPDWORD pdwInsertions,
+                              LPDWORD pdwRemovals)
+{
+    DWORD now, ins = 0, rem = 0;
+
+    pad_init();
+    if (DeviceType == XDEVICE_TYPE_GAMEPAD) {
+        now = connected_mask();
+        for (int i = 0; i < PORTS; i++) {
+            DWORD bit = 1u << i;
+            int churn = (now & reported & bit) && ports[i].gen != reported_gen[i];
+            if ((reported & bit) && (!(now & bit) || churn))
+                rem |= bit;
+            if ((now & bit) && (!(reported & bit) || churn))
+                ins |= bit;
+            reported_gen[i] = ports[i].gen;
+        }
+        reported = now;
+    }
+    if (pdwInsertions)
+        *pdwInsertions = ins;
+    if (pdwRemovals)
+        *pdwRemovals = rem;
+    return (ins | rem) != 0;
+}
+
+static Port *port_of(HANDLE h)
+{
+    for (int i = 0; i < PORTS; i++)
+        if (h == (HANDLE)&ports[i])
+            return ports[i].open ? &ports[i] : NULL;
+    return NULL;
+}
+
+HANDLE WINAPI XInputOpen(PXPP_DEVICE_TYPE DeviceType, DWORD dwPort, DWORD dwSlot,
+                         PXINPUT_POLLING_PARAMETERS pPollingParameters)
+{
+    Port *p;
+
+    (void)dwSlot;
+    (void)pPollingParameters;
+    pad_init();
+    if (DeviceType != XDEVICE_TYPE_GAMEPAD || dwPort >= PORTS) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    refresh_connections();
+    p = &ports[dwPort];
+    if (!p->connected) {
+        SetLastError(ERROR_DEVICE_NOT_CONNECTED);
+        return NULL;
+    }
+    p->open = 1;
+    p->open_gen = p->gen;
+    p->have_last = 0;
+    return p;
+}
+
+VOID WINAPI XInputClose(HANDLE hDevice)
+{
+    Port *p = port_of(hDevice);
+
+    if (p)
+        p->open = 0;
+}
+
+/* The pad the handle was opened on, if it is still plugged in. */
+static Port *live_port(HANDLE h)
+{
+    Port *p = port_of(h);
+
+    if (!p)
+        return NULL;
+    refresh_connections();
+    if (!p->connected || p->gen != p->open_gen)
+        return NULL;
+    return p;
+}
+
+/* GDL_PAD_SCRIPT_RAW=1: a script's lines are the pad's own buttons, in
+ * Xbox positions, and go through the player's bindings as a real pad's
+ * do (tests of the Buttons page). Otherwise a line is what the game reads. */
+static int script_raw(void)
+{
+    static int raw = -1;
+
+    if (raw < 0) {
+        const char *v = getenv("GDL_PAD_SCRIPT_RAW");
+        raw = v && *v && *v != '0';
+    }
+    return raw;
+}
+
+int gdl_pad_phys(int port, GdlPhys *ph)
+{
+    memset(ph, 0, sizeof(*ph));
+    pad_init();
+    if (port < 0 || port >= PORTS)
+        return 0;
+    if (script_on) {
+        PadState st;
+        int c;
+        unsigned gen;
+        script_state(gdl_clock_frame(), port, &c, &gen, &st);
+        gdl_bind_xbox_phys(&st, ph);
+        return c;
+    }
+    if (!ports[port].gc)
+        return 0;
+    controller_phys(ports[port].gc, ph);
+    return 1;
+}
+
+/* A port's own pad now, as the player's controls: its script line, or its
+ * controller (and on port 0 the keyboard). Nothing while the Buttons page
+ * waits for a press on it. */
+static void local_state(Port *p, int player, PadState *st)
+{
+    memset(st, 0, sizeof(*st));
+    if (gdl_bind_holding((int)(p - ports)))
+        return;
+    if (script_on) {
+        int c;
+        unsigned gen;
+        script_state(gdl_clock_frame(), (int)(p - ports), &c, &gen, st);
+        if (script_raw()) {
+            GdlPhys ph;
+            gdl_bind_xbox_phys(st, &ph);
+            st->buttons = 0;
+            memset(st->analog, 0, sizeof(st->analog));
+            gdl_bind_pad(player, &ph, st);
+        }
+    } else {
+#ifdef __SWITCH__
+        if (p->gc)
+            nx_setup_combo((int)(p - ports), p->gc);
+#endif
+        if (p->gc)
+            controller_state(player, p->gc, st);
+        if (p == &ports[0]) {
+            PadState kb;
+            memset(&kb, 0, sizeof(kb));
+            keyboard_state(&kb);
+            st->buttons |= kb.buttons;
+            for (int i = 0; i < 8; i++)
+                if (kb.analog[i] > st->analog[i])
+                    st->analog[i] = kb.analog[i];
+            if (kb.lx)
+                st->lx = kb.lx;
+            if (kb.ly)
+                st->ly = kb.ly;
+            if (kb.rx)
+                st->rx = kb.rx;
+            if (kb.ry)
+                st->ry = kb.ry;
+        }
+    }
+}
+
+/* Netplay's local player: pad 0 and the keyboard, or the script's port 0,
+ * through the bindings of the player this console is. */
+void gdl_pad_local_state(GdlNetPad *np)
+{
+    PadState st;
+
+    pad_init();
+    local_state(&ports[0], gdl_net_local_port(), &st);
+    np->buttons = st.buttons;
+    memcpy(np->analog, st.analog, 8);
+    np->lx = st.lx;
+    np->ly = st.ly;
+    np->rx = st.rx;
+    np->ry = st.ry;
+}
+
+DWORD WINAPI XInputGetState(HANDLE hDevice, PXINPUT_STATE pState)
+{
+    Port *p = live_port(hDevice);
+    PadState st;
+
+    if (!p)
+        return ERROR_DEVICE_NOT_CONNECTED;
+    if (!pState)
+        return ERROR_INVALID_PARAMETER;
+    memset(&st, 0, sizeof(st));
+    if (gdl_net_active()) {
+        GdlNetPad np;
+        gdl_net_port_state((int)(p - ports), &np);
+        st.buttons = np.buttons;
+        memcpy(st.analog, np.analog, 8);
+        st.lx = np.lx;
+        st.ly = np.ly;
+        st.rx = np.rx;
+        st.ry = np.ry;
+    } else {
+        local_state(p, (int)(p - ports), &st);
+    }
+    record_state((int)(p - ports), &st);
+    if (!p->have_last || memcmp(&st, &p->last, sizeof(st)) != 0) {
+        p->packet++;
+        p->last = st;
+        p->have_last = 1;
+    }
+    pState->dwPacketNumber = p->packet;
+    pState->Gamepad.wButtons = st.buttons;
+    memcpy(pState->Gamepad.bAnalogButtons, st.analog, 8);
+    pState->Gamepad.sThumbLX = st.lx;
+    pState->Gamepad.sThumbLY = st.ly;
+    pState->Gamepad.sThumbRX = st.rx;
+    pState->Gamepad.sThumbRY = st.ry;
+    return ERROR_SUCCESS;
+}
+
+DWORD WINAPI XInputSetState(HANDLE hDevice, PXINPUT_FEEDBACK pFeedback)
+{
+    Port *p = live_port(hDevice);
+
+    if (!p)
+        return ERROR_DEVICE_NOT_CONNECTED;
+    if (!pFeedback)
+        return ERROR_INVALID_PARAMETER;
+    p->rumble_left = pFeedback->Rumble.wLeftMotorSpeed;
+    p->rumble_right = pFeedback->Rumble.wRightMotorSpeed;
+    /* The Switch sends HD rumble itself (both Joy-Cons); elsewhere SDL. The
+     * Xbox holds a rumble until the next one; SDL wants a length. */
+    {
+        /* Netplay: only this console's player rumbles, on pad 0. */
+        Port *pad = p;
+        if (gdl_net_active())
+            pad = (int)(p - ports) == gdl_net_local_port() ? &ports[0] : NULL;
+        if (pad && pad->gc && gdl_host_rumble(pad->joy, p->rumble_left, p->rumble_right) != 0)
+            SDL_GameControllerRumble(pad->gc, p->rumble_left, p->rumble_right, 60000);
+    }
+    /* Done at once: the game sees the packet taken. */
+    pFeedback->Header.dwStatus = ERROR_SUCCESS;
+    return ERROR_SUCCESS;
+}
+
+DWORD WINAPI XInputGetCapabilities(HANDLE hDevice, PXINPUT_CAPABILITIES pCapabilities)
+{
+    Port *p = live_port(hDevice);
+
+    if (!p)
+        return ERROR_DEVICE_NOT_CONNECTED;
+    if (!pCapabilities)
+        return ERROR_INVALID_PARAMETER;
+    /* Every control and both motors, at full range. */
+    memset(pCapabilities, 0, sizeof(*pCapabilities));
+    pCapabilities->SubType = XINPUT_DEVSUBTYPE_GC_GAMEPAD;
+    pCapabilities->In.Gamepad.wButtons = 0x00FF;
+    memset(pCapabilities->In.Gamepad.bAnalogButtons, 0xFF, 8);
+    pCapabilities->In.Gamepad.sThumbLX = (SHORT)-1;
+    pCapabilities->In.Gamepad.sThumbLY = (SHORT)-1;
+    pCapabilities->In.Gamepad.sThumbRX = (SHORT)-1;
+    pCapabilities->In.Gamepad.sThumbRY = (SHORT)-1;
+    pCapabilities->Out.Rumble.wLeftMotorSpeed = 0xFFFF;
+    pCapabilities->Out.Rumble.wRightMotorSpeed = 0xFFFF;
+    return ERROR_SUCCESS;
+}
+
+void gdl_pad_rumble(DWORD port, WORD *left, WORD *right)
+{
+    if (port >= PORTS)
+        return;
+    if (left)
+        *left = ports[port].rumble_left;
+    if (right)
+        *right = ports[port].rumble_right;
+}

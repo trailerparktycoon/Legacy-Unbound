@@ -1,0 +1,73 @@
+# Legal rule: never commit game code, binaries, debug symbols or asset dumps.
+# The player supplies their own copy of the game.
+
+# Game executables, symbols and disc images (anywhere in the tree)
+*.xbe
+*.pdb
+*.dol
+*.rel
+*.elf
+*.iso
+*.xiso
+*.gcm
+*.rvz
+*.ciso
+*.wbfs
+*.nkit.*
+*.bin
+*.cue
+*.img
+*.mdf
+*.mds
+*.chd
+
+# Downloaded tool binaries; tracked scripts live in tools/scripts/
+tools/**
+!tools/
+!tools/README.md
+!tools/scripts/
+!tools/scripts/**
+!tools/hooks/
+!tools/hooks/**
+!tools/release.py
+!tools/update_mock_server.py
+!tools/ci.py
+!tools/ci_status.py
+!tools/publish/
+!tools/publish/**
+
+# Build output and scratch
+build/
+out/
+scratch/
+cmake-build-*/
+CMakeUserPresets.json
+
+# Editors and OS
+.vs/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+__pycache__/
+*.pyc
+
+# User dumps never live in the port; they belong in gdl-decomp/orig/
+orig/
+
+# Extracted assets
+assets/**
+!assets/
+!assets/README.md
+
+# HD texture packs and the upscaler (docs/hd-textures.md): built on the player's PC, never committed
+*.gtp
+*.gtp.tmp
+hd-textures-work/
+upscaler/
+
+# The online server built locally (server/, docs/online.md).
+server/gdl-relay
+server/gdl-relay.exe

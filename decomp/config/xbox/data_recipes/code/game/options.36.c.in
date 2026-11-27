@@ -1,0 +1,33 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.36.c .data 0x00123258 0x001232AC
+#@ var opt_ctlblit 0x00123258 0x48
+#@ var OPTCTL_FONT 0x001232A0 0x4
+#@ var OPTCTL_SCALE 0x001232A4 0x4
+#@ var OPTCTL_DY 0x001232A8 0x4
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+/* options_all.h's OPT_CTLBLIT (type not in the PDB). */
+struct blitinst;
+typedef struct OPT_CTLBLIT {
+    char *name;
+    int x;
+    int y;
+    int w;
+    int h;
+    struct blitinst *blit;
+} OPT_CTLBLIT;
+
+extern char lbl_00123230[];
+extern char lbl_0012323C[];
+extern char lbl_00123248[];
+
+OPT_CTLBLIT opt_ctlblit[0x3] = {
+    {lbl_00123230, ${u32@0x0012325C:x}, ${u32@0x00123260:x}, ${i32@0x00123264:d}, ${i32@0x00123268:d}, ${u32@0x0012326C:d}},
+    {lbl_0012323C, ${u32@0x00123274:x}, ${u32@0x00123278:x}, ${i32@0x0012327C:d}, ${i32@0x00123280:d}, ${u32@0x00123284:d}},
+    {lbl_00123248, ${u32@0x0012328C:x}, ${u32@0x00123290:x}, ${i32@0x00123294:d}, ${i32@0x00123298:d}, ${u32@0x0012329C:d}},
+}; /* type not in the PDB */
+int OPTCTL_FONT = ${i32@0x001232A0:d};
+float OPTCTL_SCALE = ${f32@0x001232A4:g+f};
+int OPTCTL_DY = ${u32@0x001232A8:d};

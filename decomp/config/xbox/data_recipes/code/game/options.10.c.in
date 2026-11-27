@@ -1,0 +1,19 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.10.c .data 0x00121880 0x00121968
+#@ var game_menu 0x00121880 0xE8
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char optmenu_rgb_off[];
+extern char optmenu_rgb_on[];
+extern char optmenu_rgb_hi[];
+extern char lbl_001210B8[];
+extern char lbl_001210C4[];
+extern char lbl_001210D0[];
+extern char game_menu_entries[];
+extern char lbl_00121874[];
+
+OPTMENU game_menu = {${u32@0x00121880:d}, ${f32@0x00121884:g+f}, (void *)&lbl_00121874, ${u32@0x0012188C:d}, ${i32@0x00121890:d}, ${i32@0x00121894:d}, ${i32@0x00121898:d}, (void *)&game_menu_entries, ${u32@0x001218A0:d}, ${u32@0x001218A4:d}, (void *)&optmenu_rgb_off, (void *)&optmenu_rgb_on, (void *)&optmenu_rgb_hi, ${f32@0x001218B4:g+f}, (void *)&lbl_001210B8, ${f32@0x001218BC:g+f}, ${i32@0x001218C0:d}, (void *)&lbl_001210C4, ${i32@0x001218C8:d}, ${u32@0x001218CC:d}, ${u32@0x001218D0:d}, ${u32@0x001218D4:d}, (void *)&lbl_001210D0, ${u32@0x001218DC:d}, ${u32@0x001218E0:d}, ${u32@0x001218E4:d}, ${u32@0x001218E8:d}, ${u32@0x001218EC:d}, ${u32@0x001218F0:d}, ${u32@0x001218F4:d}, ${u32@0x001218F8:d}, ${u32@0x001218FC:d}, ${u32@0x00121900:d}, ${u32@0x00121904:d}, ${u32@0x00121908:d}, ${u32@0x0012190C:d}, ${u32@0x00121910:d}, ${u32@0x00121914:d}, ${u32@0x00121918:d}, ${u16@0x0012191C:d}, ${u16@0x0012191E:d}, ${u16@0x00121920:d}, ${u8@0x00121922:d}, ${u8@0x00121923:x}, ${f32@0x00121924:g+f}, ${f32@0x00121928:g+f}, ${u16@0x0012192C:d}, ${u16@0x0012192E:d}, ${f32@0x00121930:g+f}, ${f32@0x00121934:g+f}, ${f32@0x00121938:g+f}, ${f32@0x0012193C:g+f}, ${f32@0x00121940:g+f}, ${u16@0x00121944:d}, ${u16@0x00121946:x}, ${u32@0x00121948:d}, ${u32@0x0012194C:d}, ${u32@0x00121950:d}, ${u32@0x00121954:d}, ${u32@0x00121958:d}, ${u32@0x0012195C:d}, ${u32@0x00121960:d}, ${u32@0x00121964:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */

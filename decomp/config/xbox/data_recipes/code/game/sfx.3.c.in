@@ -1,0 +1,10 @@
+#@ datagen 1
+#@ unit src/data/code/game/sfx.3.c .data 0x001277FC 0x0012781C
+#@ var fam_dmg_type 0x001277FC 0x14
+#@ var pyrvel_00127810 0x00127810 0xC
+/* Initialised data of code/game/sfx.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int fam_dmg_type[0x5] = {${u32@0x001277FC:x}, ${u32@0x00127800:x}, ${u32@0x00127804:x}, ${u32@0x00127808:x}, ${u32@0x0012780C:x}}; /* type not in the PDB */
+float pyrvel_00127810[0x3] = {${f32@0x00127810:g+f}, ${f32@0x00127814:g+f}, ${f32@0x00127818:g+f}};

@@ -1,0 +1,24 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.16.c .data 0x00121DE0 0x00121F3C
+#@ var audio_options 0x00121DE0 0xE8
+#@ var lbl_00121EC8 0x00121EC8 0x4
+#@ var lbl_00121ECC 0x00121ECC 0x4
+#@ var quitgame_entries 0x00121ED0 0x6C
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char audio_options_entries[];
+extern char optmenu_rgb_off[];
+extern char optmenu_rgb_on[];
+extern char optmenu_rgb_hi[];
+extern char lbl_001210B8[];
+extern char lbl_001210DC[];
+extern char lbl_00121DD8[];
+
+OPTMENU audio_options = {${u32@0x00121DE0:d}, ${f32@0x00121DE4:g+f}, (void *)&lbl_00121DD8, ${u32@0x00121DEC:d}, ${u32@0x00121DF0:d}, ${i32@0x00121DF4:d}, ${i32@0x00121DF8:d}, (void *)&audio_options_entries, ${u32@0x00121E00:d}, ${u32@0x00121E04:d}, (void *)&optmenu_rgb_off, (void *)&optmenu_rgb_on, (void *)&optmenu_rgb_hi, ${f32@0x00121E14:g+f}, (void *)&lbl_001210B8, ${f32@0x00121E1C:g+f}, ${i32@0x00121E20:d}, (void *)&lbl_001210DC, ${i32@0x00121E28:d}, ${u32@0x00121E2C:d}, ${u32@0x00121E30:d}, ${u32@0x00121E34:d}, ${u32@0x00121E38:d}, ${u32@0x00121E3C:d}, ${u32@0x00121E40:d}, ${u32@0x00121E44:d}, ${u32@0x00121E48:d}, ${u32@0x00121E4C:d}, ${u32@0x00121E50:d}, ${u32@0x00121E54:d}, ${u32@0x00121E58:d}, ${u32@0x00121E5C:d}, ${u32@0x00121E60:d}, ${u32@0x00121E64:d}, ${u32@0x00121E68:d}, ${u32@0x00121E6C:d}, ${u32@0x00121E70:d}, ${u32@0x00121E74:d}, ${u32@0x00121E78:d}, ${u16@0x00121E7C:d}, ${u16@0x00121E7E:d}, ${u16@0x00121E80:d}, ${u8@0x00121E82:d}, ${u8@0x00121E83:x}, ${f32@0x00121E84:g+f}, ${f32@0x00121E88:g+f}, ${u16@0x00121E8C:d}, ${u16@0x00121E8E:d}, ${f32@0x00121E90:g+f}, ${f32@0x00121E94:g+f}, ${f32@0x00121E98:g+f}, ${f32@0x00121E9C:g+f}, ${f32@0x00121EA0:g+f}, ${u16@0x00121EA4:d}, ${u16@0x00121EA6:x}, ${u32@0x00121EA8:d}, ${u32@0x00121EAC:d}, ${u32@0x00121EB0:d}, ${u32@0x00121EB4:d}, ${u32@0x00121EB8:d}, ${u32@0x00121EBC:d}, ${u32@0x00121EC0:d}, ${u32@0x00121EC4:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */
+unsigned int lbl_00121EC8[0x1] = {${u32@0x00121EC8:x}}; /* type not in the PDB */
+unsigned int lbl_00121ECC[0x1] = {${u32@0x00121ECC:x}}; /* type not in the PDB; "${cstr@0x00121ECC}", not a pointer (relocs.txt) */
+OPTMENU_ENTRY quitgame_entries[3] = {(void *)&lbl_00121EC8, ${i32@0x00121ED4:d}, ${u32@0x00121ED8:d}, ${u32@0x00121EDC:d}, ${u32@0x00121EE0:x}, ${u32@0x00121EE4:d}, ${u32@0x00121EE8:d}, ${u32@0x00121EEC:d}, ${u32@0x00121EF0:d}, (void *)&lbl_00121ECC, ${u32@0x00121EF8:d}, ${u32@0x00121EFC:d}, ${u32@0x00121F00:d}, ${u32@0x00121F04:x}, ${u32@0x00121F08:d}, ${u32@0x00121F0C:d}, ${u32@0x00121F10:d}, ${u32@0x00121F14:d}, ${u32@0x00121F18:d}, ${u32@0x00121F1C:d}, ${u32@0x00121F20:d}, ${u32@0x00121F24:d}, ${u32@0x00121F28:x}, ${u32@0x00121F2C:d}, ${u32@0x00121F30:d}, ${u32@0x00121F34:d}, ${u32@0x00121F38:d}}; /* type not in the PDB; OPTMENU_ENTRY (game/options.h), as C uses it */

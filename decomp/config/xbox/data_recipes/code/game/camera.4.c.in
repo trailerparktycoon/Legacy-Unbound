@@ -1,0 +1,12 @@
+#@ datagen 1
+#@ unit src/data/code/game/camera.4.c .data 0x00119B20 0x00119B78
+#@ var c_style 0x00119B20 0x10
+#@ var a_style 0x00119B30 0x28
+#@ var boss_cam_00119B58 0x00119B58 0x20
+/* Initialised data of code/game/camera.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int c_style[0x4] = {${u32@0x00119B20:d}, ${u32@0x00119B24:d}, ${u32@0x00119B28:d}, ${u32@0x00119B2C:d}};
+unsigned int a_style[0xa] = {${u32@0x00119B30:d}, ${u32@0x00119B34:d}, ${u32@0x00119B38:d}, ${u32@0x00119B3C:d}, ${u32@0x00119B40:d}, ${u32@0x00119B44:d}, ${u32@0x00119B48:d}, ${u32@0x00119B4C:d}, ${u32@0x00119B50:d}, ${u32@0x00119B54:d}};
+int boss_cam_00119B58[0x8] = {${u32@0x00119B58:d}, ${u32@0x00119B5C:d}, ${u32@0x00119B60:d}, ${u32@0x00119B64:d}, ${u32@0x00119B68:d}, ${u32@0x00119B6C:d}, ${u32@0x00119B70:d}, ${u32@0x00119B74:d}};

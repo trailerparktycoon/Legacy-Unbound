@@ -1,0 +1,24 @@
+#@ datagen 1
+#@ unit src/data/code/game/btext.c .data 0x00118F88 0x00118FF0
+#@ var font_desc 0x00118F88 0x34
+#@ var font_space 0x00118FBC 0x34
+/* Initialised data of code/game/btext.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00118F04[];
+extern char lbl_00118F0C[];
+extern char lbl_00118F18[];
+extern char lbl_00118F20[];
+extern char lbl_00118F28[];
+extern char lbl_00118F30[];
+extern char lbl_00118F38[];
+extern char lbl_00118F40[];
+extern char lbl_00118F4C[];
+extern char lbl_00118F58[];
+extern char lbl_00118F64[];
+extern char lbl_00118F70[];
+extern char lbl_00118F7C[];
+
+char *font_desc[0xd] = {lbl_00118F04, lbl_00118F0C, lbl_00118F18, lbl_00118F20, lbl_00118F28, lbl_00118F30, lbl_00118F38, lbl_00118F40, lbl_00118F4C, lbl_00118F58, lbl_00118F64, lbl_00118F70, lbl_00118F7C}; /* not in the PDB; every word is an address or 0, so a pointer table */
+unsigned int font_space[0xd] = {${u32@0x00118FBC:x}, ${u32@0x00118FC0:x}, ${u32@0x00118FC4:x}, ${u32@0x00118FC8:x}, ${u32@0x00118FCC:x}, ${u32@0x00118FD0:x}, ${u32@0x00118FD4:x}, ${u32@0x00118FD8:x}, ${u32@0x00118FDC:x}, ${u32@0x00118FE0:x}, ${u32@0x00118FE4:x}, ${u32@0x00118FE8:x}, ${u32@0x00118FEC:x}}; /* type not in the PDB */

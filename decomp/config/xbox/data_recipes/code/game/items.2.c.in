@@ -1,0 +1,16 @@
+#@ datagen 1
+#@ unit src/data/code/game/items.2.c .data 0x0011E870 0x0011E8A4
+#@ var reason_tab 0x0011E870 0x14
+#@ var rand_rot_0011E884 0x0011E884 0x20
+/* Initialised data of code/game/items.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0011E828[];
+extern char lbl_0011E838[];
+extern char lbl_0011E848[];
+extern char lbl_0011E858[];
+extern char lbl_0011E864[];
+
+char *reason_tab[0x5] = {lbl_0011E828, lbl_0011E838, lbl_0011E848, lbl_0011E858, lbl_0011E864}; /* every word is an address or 0, so a pointer table */
+float rand_rot_0011E884[0x8] = {${f32@0x0011E884:g+f}, ${f32@0x0011E888:g+f}, ${f32@0x0011E88C:g+f}, ${f32@0x0011E890:g+f}, ${f32@0x0011E894:g+f}, ${f32@0x0011E898:g+f}, ${f32@0x0011E89C:g+f}, ${f32@0x0011E8A0:g+f}};

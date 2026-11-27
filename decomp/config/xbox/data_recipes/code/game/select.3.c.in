@@ -1,0 +1,37 @@
+#@ datagen 1
+#@ unit src/data/code/game/select.3.c .data 0x00125D10 0x00125D6C
+#@ var pclass_msg 0x00125D10 0x40
+#@ var sel_attr_pos 0x00125D50 0x8
+#@ var sel_attr_text_font 0x00125D58 0x4
+#@ var sel_attr_text_scale 0x00125D5C 0x4
+#@ var sel_attr_text_dy 0x00125D60 0x4
+#@ var sel_attr_lvl_y 0x00125D64 0x4
+#@ var sel_attr_lvl_scale 0x00125D68 0x4
+/* Initialised data of code/game/select.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00125C7C[];
+extern char lbl_00125C84[];
+extern char lbl_00125C90[];
+extern char lbl_00125C98[];
+extern char lbl_00125CA0[];
+extern char lbl_00125CA8[];
+extern char lbl_00125CB0[];
+extern char lbl_00125CBC[];
+extern char lbl_00125CC4[];
+extern char lbl_00125CD0[];
+extern char lbl_00125CDC[];
+extern char lbl_00125CE4[];
+extern char lbl_00125CEC[];
+extern char lbl_00125CF4[];
+extern char lbl_00125CFC[];
+extern char lbl_00125D04[];
+
+char *pclass_msg[0x10] = {lbl_00125C7C, lbl_00125C84, lbl_00125C90, lbl_00125C98, lbl_00125CA0, lbl_00125CA8, lbl_00125CB0, lbl_00125CBC, lbl_00125CC4, lbl_00125CD0, lbl_00125CDC, lbl_00125CE4, lbl_00125CEC, lbl_00125CF4, lbl_00125CFC, lbl_00125D04}; /* not in the PDB; every word is an address or 0, so a pointer table */
+int sel_attr_pos[0x2] = {${u32@0x00125D50:d}, ${u32@0x00125D54:d}};
+int sel_attr_text_font = ${u32@0x00125D58:d};
+float sel_attr_text_scale = ${f32@0x00125D5C:g+f};
+int sel_attr_text_dy = ${u32@0x00125D60:d};
+int sel_attr_lvl_y = ${u32@0x00125D64:d};
+float sel_attr_lvl_scale = ${f32@0x00125D68:g+f};

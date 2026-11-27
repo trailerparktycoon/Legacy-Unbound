@@ -1,0 +1,18 @@
+#@ datagen 1
+#@ unit src/data/code/game/tower.2.c .data 0x00129BB0 0x00129C30
+#@ var WorldOrder 0x00129BB0 0x38
+#@ var WorldCrystal 0x00129BE8 0x38
+#@ var sumner_pidx 0x00129C20 0x4
+#@ var sumner_plyr_fxidx 0x00129C24 0x4
+#@ var sumner_plyr_fxidx2 0x00129C28 0x4
+#@ var sumner_plyr_sidx 0x00129C2C 0x4
+/* Initialised data of code/game/tower.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int WorldOrder[0xe] = {${u32@0x00129BB0:x}, ${u32@0x00129BB4:x}, ${u32@0x00129BB8:x}, ${u32@0x00129BBC:x}, ${u32@0x00129BC0:x}, ${u32@0x00129BC4:x}, ${u32@0x00129BC8:x}, ${u32@0x00129BCC:x}, ${u32@0x00129BD0:x}, ${u32@0x00129BD4:x}, ${u32@0x00129BD8:x}, ${u32@0x00129BDC:x}, ${u32@0x00129BE0:x}, ${u32@0x00129BE4:x}}; /* type not in the PDB */
+unsigned int WorldCrystal[0xe] = {${u32@0x00129BE8:x}, ${u32@0x00129BEC:x}, ${u32@0x00129BF0:x}, ${u32@0x00129BF4:x}, ${u32@0x00129BF8:x}, ${u32@0x00129BFC:x}, ${u32@0x00129C00:x}, ${u32@0x00129C04:x}, ${u32@0x00129C08:x}, ${u32@0x00129C0C:x}, ${u32@0x00129C10:x}, ${u32@0x00129C14:x}, ${u32@0x00129C18:x}, ${u32@0x00129C1C:x}}; /* type not in the PDB */
+int sumner_pidx = ${i32@0x00129C20:d};
+int sumner_plyr_fxidx = ${i32@0x00129C24:d};
+int sumner_plyr_fxidx2 = ${i32@0x00129C28:d};
+int sumner_plyr_sidx = ${i32@0x00129C2C:d};

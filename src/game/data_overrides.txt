@@ -1,0 +1,44 @@
+# Data stubs whose layout the decomp's declarations don't give the Switch
+# build (tools/scripts/switch_stubs.py, read_data_overrides). Each line:
+#     name ptr | ptrarray [count] | raw
+#     name struct COUNT FIELD,FIELD,... [header.h:Type]
+# Fields are ptr, int, short or char, xN for an array (charx8), and N*(...)
+# for an array of a nested struct (it keeps its own alignment). With
+# header.h:Type (a header under include/), the build checks that the list's
+# host size is sizeof(Type) (datafill_checks.cpp).
+# A struct line is for initialised tables of structs that hold pointers
+# when the struct type has no offset comments or lives in a .c file, so
+# gen_layouts.py can't lay it out: datafill.c fills COUNT elements in the
+# host layout and turns each ptr field into a host pointer. Delete a line
+# once the decomp's types cover it.
+
+# shop_all.h struct SHOP_MISC {char *blit; int xoff, yoff, zoff;}
+shop_misctab struct 6 ptr,int,int,int
+
+# g_3d, shell3d/g3d.h class g3d: mCurrentRenderStateFlags, mTextureCache[2]
+# (g3dhwtexture {int mNext; void *mHWHandle;}), three ints, mLightCache[8]
+# (g3dhwlight {int mNext; g3dlight_t, 0x70 bytes of floats and an enum}),
+# mUsedLightList, mFreeLightList. Its free lists are .data on the Xbox;
+# filled raw, AddLight read mFreeLightList from the strings after it
+# (hardware run 18).
+lbl_00130498 struct 1 int,2*(int,ptr),int,int,int,8*(int,intx28),int,int shell3d/g3d.h:g3d
+
+# The camera slots and targets (game/camera.h), .bss on the Xbox. The units
+# declare them several ways (struct CAMERA[6], partial struct cam views),
+# so the generator fills them raw (zeros); each stub gets room for COUNT
+# host-sized entries (switch_stubs.py), and datafill_checks.cpp checks it
+# (CAMERA is 0x198 on AArch64, 0x18C on the Xbox).
+lbl_00BEB5E0 bss 6 game/camera.h:CAMERA
+lbl_00BEB260 bss 15 game/camera.h:TARGET
+
+# CritterLoadFile's file per crit_header (critter.2b.c), 4 pointers; the
+# symbols give 4 bytes, so the stub had room for 2 host pointers and the
+# third level's header wrote past it (ASan, A1).
+lbl_00BEACC0 ptrarray 4
+
+# EnemyMissileTree[type][3] (combat_whole.c), 0x150 bytes on the Xbox: 28
+# types, though enemy_anim has 45 and InitEnemyMissiles runs for any type
+# loaded. Higher types write past it on the Xbox too, into WeaponStreakTex,
+# PojoTree, BossElecTree and WeapHoldFxTree; here they get room for all 45
+# (ASan, A1 loads type 30).
+lbl_00BEAF60 ptrarray 135

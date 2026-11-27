@@ -1,0 +1,45 @@
+#@ datagen 1
+#@ unit src/data/code/game/sounds.2.c .data 0x001280F0 0x001281F4
+#@ var MovieBanks 0x001280F0 0x80
+#@ var MovieMusic 0x00128170 0x80
+#@ var lbl_001281F0 0x001281F0 0x4
+/* Initialised data of code/game/sounds.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00127F68[];
+extern char lbl_00127F70[];
+extern char lbl_00127F78[];
+extern char lbl_00127F84[];
+extern char lbl_00127F90[];
+extern char lbl_00127F9C[];
+extern char lbl_00127FA8[];
+extern char lbl_00127FB4[];
+extern char lbl_00127FC0[];
+extern char lbl_00127FCC[];
+extern char lbl_00127FD8[];
+extern char lbl_00127FE0[];
+extern char lbl_00127FEC[];
+extern char lbl_00127FF8[];
+extern char lbl_00128004[];
+extern char lbl_0012800C[];
+extern char lbl_00128014[];
+extern char lbl_00128024[];
+extern char lbl_00128030[];
+extern char lbl_0012803C[];
+extern char lbl_00128048[];
+extern char lbl_00128054[];
+extern char lbl_00128060[];
+extern char lbl_0012806C[];
+extern char lbl_00128078[];
+extern char lbl_00128084[];
+extern char lbl_00128090[];
+extern char lbl_0012809C[];
+extern char lbl_001280AC[];
+extern char lbl_001280BC[];
+extern char lbl_001280CC[];
+extern char lbl_001280DC[];
+
+char *MovieBanks[0x20] = {lbl_00127F68, lbl_00127F70, lbl_00127F78, lbl_00127F84, lbl_00127F90, lbl_00127F9C, lbl_00127FA8, lbl_00127FB4, lbl_00127FC0, lbl_00127FCC, lbl_00127FD8, lbl_00127FE0, lbl_00127FEC, lbl_00127FF8, lbl_00128004, lbl_0012800C, lbl_00128014, lbl_00128024, lbl_00128030, lbl_0012803C, lbl_00128048, lbl_00128054, lbl_00128060, lbl_0012806C, lbl_00128078, lbl_00128084, lbl_00128090, lbl_0012809C, lbl_001280AC, lbl_001280BC, lbl_001280CC, lbl_001280DC}; /* every word is an address or 0, so a pointer table */
+int MovieMusic[0x20] = {${u32@0x00128170:d}, ${u32@0x00128174:d}, ${i32@0x00128178:d}, ${i32@0x0012817C:d}, ${i32@0x00128180:d}, ${i32@0x00128184:d}, ${u32@0x00128188:d}, ${u32@0x0012818C:d}, ${u32@0x00128190:d}, ${u32@0x00128194:d}, ${u32@0x00128198:d}, ${u32@0x0012819C:d}, ${u32@0x001281A0:d}, ${u32@0x001281A4:d}, ${u32@0x001281A8:d}, ${u32@0x001281AC:d}, ${u32@0x001281B0:d}, ${u32@0x001281B4:d}, ${u32@0x001281B8:d}, ${u32@0x001281BC:d}, ${u32@0x001281C0:d}, ${u32@0x001281C4:d}, ${u32@0x001281C8:d}, ${u32@0x001281CC:d}, ${u32@0x001281D0:d}, ${u32@0x001281D4:d}, ${u32@0x001281D8:d}, ${u32@0x001281DC:d}, ${u32@0x001281E0:d}, ${u32@0x001281E4:d}, ${u32@0x001281E8:d}, ${u32@0x001281EC:d}};
+unsigned int lbl_001281F0[0x1] = {${u32@0x001281F0:x}}; /* type not in the PDB */

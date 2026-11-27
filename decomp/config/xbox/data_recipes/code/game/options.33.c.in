@@ -1,0 +1,14 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.33.c .data 0x00123088 0x00123098
+#@ var optmenu_choice_twice 0x00123088 0x4
+#@ var optmenu_icon_z 0x0012308C 0x4
+#@ var msg_scale 0x00123090 0x4
+#@ var optplyr_scale 0x00123094 0x4
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int optmenu_choice_twice = ${u32@0x00123088:d};
+float optmenu_icon_z = ${f32@0x0012308C:g+f};
+float msg_scale = ${f32@0x00123090:g+f};
+float optplyr_scale = ${f32@0x00123094:g+f};

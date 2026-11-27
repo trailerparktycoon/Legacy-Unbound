@@ -1,0 +1,54 @@
+// Corrections to decomp/config/xbox/symbols.txt for the boot link, in its
+// format. Each replaces the decomp's entry at the same address or name.
+// Report them in docs/handoff.md so symbols_manual.txt can take them.
+//
+// 0xC47E0 is `mov eax, 1; ret 4`. InitializeDisplay calls it with 0 and
+// keeps the result as its IDirect3D8 pointer: Direct3DCreate8, which the
+// mapper (conf:medium) named D3DBaseTexture_GetLevelCount@4.
+_Direct3DCreate8@4 = D3D:0x000C47E0; // type:function size:0x8 scope:global conf:manual area:d3d8
+//
+// 0xB1B72 is `mov eax, [KeTickCount thunk]; mov eax, [eax]; ret`, XAPI's
+// GetTickCount, unnamed in the decomp. The pad manager waits a second on it.
+_GetTickCount@0 = .text:0x000B1B72; // type:function size:0x8 scope:global conf:manual area:xapi
+//
+// Library functions game code calls that the decomp leaves unnamed. Each
+// matches an unmatched.txt entry by size and by what its code does, so the
+// boot link cuts it like the rest of the XDK.
+_D3DDevice_CreateTexture@28 = D3D:0x000C2790; // type:function size:0x2C scope:global conf:manual area:d3d8 (ret 0x1c into D3D::CreateTexture)
+_D3DDevice_GetViewport@4 = D3D:0x000C28D0; // type:function size:0x1D scope:global conf:manual area:d3d8 (copies 6 dwords from the device's viewport)
+_D3DDevice_AddRef@0 = D3D:0x000C28F0; // type:function size:0x15 scope:global conf:manual area:d3d8 (increments the device refcount)
+_D3DDevice_BlockUntilVerticalBlank@0 = D3D:0x000C2910; // type:function size:0x24 scope:global conf:manual area:d3d8 (waits on the vblank event; covers the decomp's GetPersistedSurface at 0xC2930)
+_D3DPalette_Lock@12 = D3D:0x000C39F0; // type:function size:0x22 scope:global conf:manual area:d3d8 (ret 0xc, GetDataFromResource)
+_XGSwizzleRect@32 = XGRPH:0x000D31E4; // type:function size:0x751 scope:global conf:manual area:xgraphics (called by sXlatTexture, ends the section)
+_IDirectSoundBuffer_SetMixBinVolumes@8 = DSOUND:0x000D5A46; // type:function size:0x1C scope:global conf:manual area:dsound (SetChannelVolume passes a DSMIXBINS on its stack, after SetVolume(0); the callee the decomp calls CDirectSoundBuffer::SetPitch is the same size. As SetPitch, the pointer became a pitch and set voices to 1 Hz)
+_IDirectSoundBuffer_Play@16 = DSOUND:0x000D5A62; // type:function size:0x24 scope:global conf:manual area:dsound (forwards to CDirectSoundBuffer::Play)
+_IDirectSoundStream_Pause@8 = DSOUND:0x000D5ADA; // type:function size:0x5 scope:global conf:manual area:dsound (jmp CDirectSoundStream::Pause)
+_DirectSoundDoWork@0 = DSOUND:0x000D5ADF; // type:function size:0x29 scope:global conf:manual area:dsound (calls CDirectSound::DoWork on the global)
+_IDirectSoundBuffer_SetFormat@8 = DSOUND:0x000D5DE7; // type:function size:0x1C scope:global conf:manual area:dsound (forwards to CDirectSoundBuffer::SetFormat)
+_IDirectSoundBuffer_SetFrequency@8 = DSOUND:0x000D5E03; // type:function size:0x1C scope:global conf:manual area:dsound (forwards to CDirectSoundBuffer::SetFrequency)
+_IDirectSoundBuffer_Stop@4 = DSOUND:0x000D5A86; // type:function size:0x18 scope:global conf:manual area:dsound (ret 4, after Play; VoiceStop calls it)
+//
+// Relabels from docs/audio.md (found by what each wrapper calls), so the
+// audio lane's corrected functions bind at the right sites.
+_IDirectSound_GetTime@8 = DSOUND:0x000D5A0E; // type:function size:0x1C scope:global conf:manual area:dsound (decomp: GetCaps)
+_IDirectSoundBuffer_SetVolume@8 = DSOUND:0x000D5A2A; // type:function size:0x1C scope:global conf:manual area:dsound (decomp: GetSpeakerConfig)
+_IDirectSoundBuffer_SetBufferData@12 = DSOUND:0x000D6295; // type:function size:0x20 scope:global conf:manual area:dsound (decomp: IDirectSound_SetAllParameters)
+//
+// D3D's state shadows, which game code writes directly through the XDK's
+// inline SetRenderState (docs/gfx.md). redirect:1 makes the boot host patch
+// every recovered reference into the range to the gfx lane's variable of
+// the same name, so the lane sees what the game wrote.
+_D3D__DirtyFlags = D3D:0x000D0190; // type:object size:0x4 scope:global conf:manual area:d3d8 redirect:1
+_D3D__TextureState = D3D:0x000D0198; // type:object size:0x200 scope:global conf:manual area:d3d8 redirect:1
+_D3D__RenderState = D3D:0x000D0398; // type:object size:0x248 scope:global conf:manual area:d3d8 redirect:1
+//
+// XAPI's gamepad device type, known by its address: the game pushes
+// 0xBF2740 to XGetDevices, XGetDeviceChanges and XInputOpen, and the xapi
+// lane compares against its own XDEVICE_TYPE_GAMEPAD_TABLE.
+_XDEVICE_TYPE_GAMEPAD_TABLE = .XPP&Dat:0x00BF2740; // type:object size:0xC scope:global conf:manual area:xapi redirect:1
+//
+// 0x9F190 is inside an instruction (the fmul at 0x9F18E) of the unnamed
+// 3x3 matrix times vector function at 0x9F150, which runs to its ret at
+// 0x9F1A2. As a function start it cut that one short for the lifter
+// (docs/recomp.md), so it is no function here.
+_WorldZ = .text:0x0009F190; // type:object size:0x0 scope:global conf:manual area:game

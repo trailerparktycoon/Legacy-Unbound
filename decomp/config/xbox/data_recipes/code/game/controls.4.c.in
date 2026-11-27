@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/controls.4.c .data 0x0011BEA8 0x0011BEBC
+#@ var vibe_inten 0x0011BEA8 0x14
+/* Initialised data of code/game/controls.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+float vibe_inten[0x5] = {${f32@0x0011BEA8:g+f}, ${f32@0x0011BEAC:g+f}, ${f32@0x0011BEB0:g+f}, ${f32@0x0011BEB4:g+f}, ${f32@0x0011BEB8:g+f}};

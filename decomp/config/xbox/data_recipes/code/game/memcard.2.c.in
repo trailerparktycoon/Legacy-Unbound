@@ -1,0 +1,14 @@
+#@ datagen 1
+#@ unit src/data/code/game/memcard.2.c .data 0x0011F824 0x0011F838
+#@ var pRetryContinueChoice 0x0011F824 0x8
+#@ var pFormatRetryContinueChoice 0x0011F82C 0xC
+/* Initialised data of code/game/memcard.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0011F0B8[];
+extern char lbl_0011F0C0[];
+extern char lbl_0011F190[];
+
+char *pRetryContinueChoice[0x2] = {lbl_0011F0B8, lbl_0011F0C0}; /* type not in the PDB; pointers, so 64-bit builds can initialise it */
+char *pFormatRetryContinueChoice[0x3] = {lbl_0011F190, lbl_0011F0B8, lbl_0011F0C0}; /* type not in the PDB; pointers */

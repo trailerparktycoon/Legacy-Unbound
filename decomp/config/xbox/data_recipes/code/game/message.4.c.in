@@ -1,0 +1,29 @@
+#@ datagen 1
+#@ unit src/data/code/game/message.4.c .data 0x00120930 0x00120A74
+#@ var Shard_Pieces 0x00120930 0x144
+/* Initialised data of code/game/message.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/message.h"
+
+extern char lbl_001208B8[];
+extern char lbl_001208C4[];
+extern char lbl_001208D4[];
+extern char lbl_001208E4[];
+extern char lbl_001208F4[];
+extern char lbl_00120904[];
+extern char lbl_00120910[];
+extern char lbl_0012091C[];
+
+struct _inv_pieces Shard_Pieces[0x9] = {
+    {${u32@0x00120930:d}, ${u32@0x00120934:x}, ${u32@0x00120938:x}, ${u32@0x0012093C:x}, ${f32@0x00120940:g+f}, ${u32@0x00120944:x}, ${u32@0x00120948:x}, ${u32@0x0012094C:x}, ${u32@0x00120950:x}},
+    {lbl_001208B8, ${u32@0x00120958:x}, ${u32@0x0012095C:x}, ${u32@0x00120960:x}, ${f32@0x00120964:g+f}, ${u32@0x00120968:x}, ${u32@0x0012096C:x}, ${u32@0x00120970:x}, ${u32@0x00120974:x}},
+    {lbl_001208C4, ${u32@0x0012097C:x}, ${u32@0x00120980:x}, ${u32@0x00120984:x}, ${f32@0x00120988:g+f}, ${u32@0x0012098C:x}, ${u32@0x00120990:x}, ${u32@0x00120994:x}, ${u32@0x00120998:x}},
+    {lbl_001208D4, ${u32@0x001209A0:x}, ${u32@0x001209A4:x}, ${u32@0x001209A8:x}, ${f32@0x001209AC:g+f}, ${u32@0x001209B0:x}, ${u32@0x001209B4:x}, ${u32@0x001209B8:x}, ${u32@0x001209BC:x}},
+    {lbl_001208E4, ${u32@0x001209C4:x}, ${u32@0x001209C8:x}, ${u32@0x001209CC:x}, ${f32@0x001209D0:g+f}, ${u32@0x001209D4:x}, ${u32@0x001209D8:x}, ${u32@0x001209DC:x}, ${u32@0x001209E0:x}},
+    {lbl_001208F4, ${u32@0x001209E8:x}, ${u32@0x001209EC:x}, ${u32@0x001209F0:x}, ${f32@0x001209F4:g+f}, ${u32@0x001209F8:x}, ${u32@0x001209FC:x}, ${u32@0x00120A00:x}, ${u32@0x00120A04:x}},
+    {lbl_00120904, ${u32@0x00120A0C:x}, ${u32@0x00120A10:x}, ${u32@0x00120A14:x}, ${f32@0x00120A18:g+f}, ${u32@0x00120A1C:x}, ${u32@0x00120A20:x}, ${u32@0x00120A24:x}, ${u32@0x00120A28:x}},
+    {lbl_00120910, ${u32@0x00120A30:x}, ${u32@0x00120A34:x}, ${u32@0x00120A38:x}, ${f32@0x00120A3C:g+f}, ${u32@0x00120A40:x}, ${u32@0x00120A44:x}, ${u32@0x00120A48:x}, ${u32@0x00120A4C:x}},
+    {lbl_0012091C, ${u32@0x00120A54:x}, ${u32@0x00120A58:x}, ${u32@0x00120A5C:x}, ${f32@0x00120A60:g+f}, ${u32@0x00120A64:x}, ${u32@0x00120A68:x}, ${u32@0x00120A6C:x}, ${u32@0x00120A70:x}},
+}; /* struct _inv_pieces[0x9] */

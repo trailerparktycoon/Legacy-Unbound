@@ -1,0 +1,15 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.31.c .data 0x00122D50 0x00122E04
+#@ var hint_menu_entries 0x00122D50 0xB4
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char lbl_00122D18[];
+extern char lbl_00122D28[];
+extern char lbl_00122D34[];
+extern char lbl_00122D44[];
+
+OPTMENU_ENTRY hint_menu_entries[5] = {(void *)&lbl_00122D18, ${u32@0x00122D54:d}, ${u32@0x00122D58:d}, ${u32@0x00122D5C:d}, ${u32@0x00122D60:x}, ${u32@0x00122D64:d}, ${u32@0x00122D68:d}, ${u32@0x00122D6C:d}, ${u32@0x00122D70:d}, (void *)&lbl_00122D28, ${u32@0x00122D78:d}, ${u32@0x00122D7C:d}, ${u32@0x00122D80:d}, ${u32@0x00122D84:x}, ${u32@0x00122D88:d}, ${u32@0x00122D8C:d}, ${u32@0x00122D90:d}, ${u32@0x00122D94:d}, (void *)&lbl_00122D34, ${u32@0x00122D9C:d}, ${u32@0x00122DA0:d}, ${u32@0x00122DA4:d}, ${u32@0x00122DA8:x}, ${u32@0x00122DAC:d}, ${u32@0x00122DB0:d}, ${u32@0x00122DB4:d}, ${u32@0x00122DB8:d}, (void *)&lbl_00122D44, ${u32@0x00122DC0:d}, ${u32@0x00122DC4:d}, ${u32@0x00122DC8:d}, ${u32@0x00122DCC:x}, ${u32@0x00122DD0:d}, ${u32@0x00122DD4:d}, ${u32@0x00122DD8:d}, ${u32@0x00122DDC:d}, ${u32@0x00122DE0:d}, ${u32@0x00122DE4:d}, ${u32@0x00122DE8:d}, ${u32@0x00122DEC:d}, ${u32@0x00122DF0:x}, ${u32@0x00122DF4:d}, ${u32@0x00122DF8:d}, ${u32@0x00122DFC:d}, ${u32@0x00122E00:d}}; /* type not in the PDB; OPTMENU_ENTRY (game/options.h), as C uses it */

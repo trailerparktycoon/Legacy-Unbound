@@ -1,0 +1,14 @@
+#@ datagen 1
+#@ unit src/data/code/game/player.2.c .data 0x00123404 0x00123418
+#@ var potionicon_tab 0x00123404 0x14
+/* Initialised data of code/game/player.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_001233B4[];
+extern char lbl_001233C4[];
+extern char lbl_001233D4[];
+extern char lbl_001233E4[];
+extern char lbl_001233F4[];
+
+char *potionicon_tab[0x5] = {lbl_001233B4, lbl_001233C4, lbl_001233D4, lbl_001233E4, lbl_001233F4}; /* every word is an address or 0, so a pointer table */

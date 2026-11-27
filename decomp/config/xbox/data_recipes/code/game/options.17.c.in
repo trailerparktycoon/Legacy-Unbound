@@ -1,0 +1,18 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.17.c .data 0x00121F48 0x00122030
+#@ var quitgame_question 0x00121F48 0xE8
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char optmenu_rgb_off[];
+extern char optmenu_rgb_on[];
+extern char optmenu_rgb_hi[];
+extern char lbl_001210B8[];
+extern char lbl_001210DC[];
+extern char quitgame_entries[];
+extern char lbl_00121F3C[];
+
+OPTMENU quitgame_question = {${u32@0x00121F48:d}, ${f32@0x00121F4C:g+f}, (void *)&lbl_00121F3C, ${i32@0x00121F54:d}, ${i32@0x00121F58:d}, ${i32@0x00121F5C:d}, ${i32@0x00121F60:d}, (void *)&quitgame_entries, ${u32@0x00121F68:d}, ${u32@0x00121F6C:d}, (void *)&optmenu_rgb_off, (void *)&optmenu_rgb_on, (void *)&optmenu_rgb_hi, ${f32@0x00121F7C:g+f}, (void *)&lbl_001210B8, ${f32@0x00121F84:g+f}, ${i32@0x00121F88:d}, (void *)&lbl_001210DC, ${i32@0x00121F90:d}, ${u32@0x00121F94:d}, ${u32@0x00121F98:d}, ${u32@0x00121F9C:d}, ${u32@0x00121FA0:d}, ${u32@0x00121FA4:d}, ${u32@0x00121FA8:d}, ${u32@0x00121FAC:d}, ${u32@0x00121FB0:d}, ${u32@0x00121FB4:d}, ${u32@0x00121FB8:d}, ${u32@0x00121FBC:d}, ${u32@0x00121FC0:d}, ${u32@0x00121FC4:d}, ${u32@0x00121FC8:d}, ${u32@0x00121FCC:d}, ${u32@0x00121FD0:d}, ${u32@0x00121FD4:d}, ${u32@0x00121FD8:d}, ${u32@0x00121FDC:d}, ${u32@0x00121FE0:d}, ${u16@0x00121FE4:d}, ${u16@0x00121FE6:d}, ${u16@0x00121FE8:d}, ${u8@0x00121FEA:d}, ${u8@0x00121FEB:x}, ${f32@0x00121FEC:g+f}, ${f32@0x00121FF0:g+f}, ${u16@0x00121FF4:d}, ${u16@0x00121FF6:d}, ${f32@0x00121FF8:g+f}, ${f32@0x00121FFC:g+f}, ${f32@0x00122000:g+f}, ${f32@0x00122004:g+f}, ${f32@0x00122008:g+f}, ${u16@0x0012200C:d}, ${u16@0x0012200E:x}, ${u32@0x00122010:d}, ${u32@0x00122014:d}, ${u32@0x00122018:d}, ${u32@0x0012201C:d}, ${u32@0x00122020:d}, ${u32@0x00122024:d}, ${u32@0x00122028:d}, ${u32@0x0012202C:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */

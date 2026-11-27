@@ -1,0 +1,23 @@
+[Unit]
+Description=Gauntlet online server: rooms and relay on UDP 47475 (gdl-relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/gdl-online/gdl-relay -listen :47475
+Restart=always
+RestartSec=2
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

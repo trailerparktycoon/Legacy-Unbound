@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/enemy.4.c .data 0x0011D638 0x0011D658
+#@ var angoff20 0x0011D638 0x20
+/* Initialised data of code/game/enemy.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+float angoff20[0x8] = {${f32@0x0011D638:g+f}, ${f32@0x0011D63C:g+f}, ${f32@0x0011D640:g+f}, ${f32@0x0011D644:g+f}, ${f32@0x0011D648:g+f}, ${f32@0x0011D64C:g+f}, ${f32@0x0011D650:g+f}, ${f32@0x0011D654:g+f}};

@@ -1,0 +1,6 @@
+# Functions whose declarations may disagree on pointer, integer, float or
+# void (tools/scripts/protos.py), one name per line, with the reason.
+# Keep it short: each line is a 64-bit bug left on purpose or a stub whose
+# arguments nobody reads.
+
+AudioEndGame          # the empty stub that printf and Errorf are folded onto; nothing reads its arguments

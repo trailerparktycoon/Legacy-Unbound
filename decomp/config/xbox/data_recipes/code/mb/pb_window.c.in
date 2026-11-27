@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/mb/pb_window.c .data 0x0012FAB8 0x0012FAE8
+#@ var wdb 0x0012FAB8 0x30
+/* Initialised data of code/mb/pb_window.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int wdb[0xc] = {${u32@0x0012FAB8:x}, ${u32@0x0012FABC:x}, ${u32@0x0012FAC0:x}, ${u32@0x0012FAC4:x}, ${u32@0x0012FAC8:x}, ${u32@0x0012FACC:x}, ${u32@0x0012FAD0:x}, ${u32@0x0012FAD4:x}, ${u32@0x0012FAD8:x}, ${u32@0x0012FADC:x}, ${u32@0x0012FAE0:x}, ${u32@0x0012FAE4:x}}; /* struct PBWINDEBUG */

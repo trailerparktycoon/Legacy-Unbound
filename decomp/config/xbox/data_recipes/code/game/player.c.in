@@ -1,0 +1,33 @@
+#@ datagen 1
+#@ unit src/data/code/game/player.c .data 0x00123328 0x001233B4
+#@ var tb_info 0x00123328 0x8C
+/* Initialised data of code/game/player.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+/* player.6b.c's plyr_panelicon (struct _blit_setup in the PDB). */
+struct plyr_panelicon {
+    int tex;                                     /* 0x00 */
+    char *name;                                  /* 0x04 */
+    int x;                                       /* 0x08 */
+    int y;                                       /* 0x0C */
+    int z;                                       /* 0x10 */
+}; /* 0x14 */
+
+extern char lbl_001232C8[];
+extern char lbl_001232D8[];
+extern char lbl_001232E8[];
+extern char lbl_001232F4[];
+extern char lbl_00123304[];
+extern char lbl_00123310[];
+extern char lbl_0012331C[];
+
+struct plyr_panelicon tb_info[0x7] = {
+    {${i32@0x00123328:d}, lbl_001232C8, ${u32@0x00123330:x}, ${u32@0x00123334:x}, ${u32@0x00123338:x}},
+    {${i32@0x0012333C:d}, lbl_001232D8, ${u32@0x00123344:x}, ${u32@0x00123348:x}, ${u32@0x0012334C:x}},
+    {${i32@0x00123350:d}, lbl_001232E8, ${u32@0x00123358:x}, ${u32@0x0012335C:x}, ${u32@0x00123360:x}},
+    {${i32@0x00123364:d}, lbl_001232F4, ${u32@0x0012336C:x}, ${u32@0x00123370:x}, ${u32@0x00123374:x}},
+    {${i32@0x00123378:d}, lbl_00123304, ${i32@0x00123380:d}, ${i32@0x00123384:d}, ${u32@0x00123388:x}},
+    {${i32@0x0012338C:d}, lbl_00123310, ${i32@0x00123394:d}, ${i32@0x00123398:d}, ${u32@0x0012339C:x}},
+    {${i32@0x001233A0:d}, lbl_0012331C, ${u32@0x001233A8:x}, ${u32@0x001233AC:x}, ${u32@0x001233B0:x}},
+}; /* struct _blit_setup[0x7] */

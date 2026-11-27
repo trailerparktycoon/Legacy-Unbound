@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/gamemain.c .data 0x0011D954 0x0011D974
+#@ var screenblitxy_0011D954 0x0011D954 0x20
+/* Initialised data of code/game/gamemain.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int screenblitxy_0011D954[0x8] = {${u32@0x0011D954:x}, ${u32@0x0011D958:x}, ${u32@0x0011D95C:x}, ${u32@0x0011D960:x}, ${u32@0x0011D964:x}, ${u32@0x0011D968:x}, ${u32@0x0011D96C:x}, ${u32@0x0011D970:x}}; /* int[0x2][0x4] */

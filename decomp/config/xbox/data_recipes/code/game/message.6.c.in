@@ -1,0 +1,37 @@
+#@ datagen 1
+#@ unit src/data/code/game/message.6.c .data 0x00120B88 0x00120D40
+#@ var Quest_Pieces 0x00120B88 0x1B0
+#@ var IFONT_FONT 0x00120D38 0x4
+#@ var SWIRL_RATE 0x00120D3C 0x4
+/* Initialised data of code/game/message.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/message.h"
+
+extern char lbl_00120B30[];
+extern char lbl_00120B3C[];
+extern char lbl_00120B44[];
+extern char lbl_00120B4C[];
+extern char lbl_00120B54[];
+extern char lbl_00120B60[];
+extern char lbl_00120B68[];
+extern char lbl_00120B74[];
+extern char lbl_00120B7C[];
+
+struct _inv_pieces Quest_Pieces[0xc] = {
+    {${u32@0x00120B88:d}, ${u32@0x00120B8C:x}, ${u32@0x00120B90:x}, ${u32@0x00120B94:x}, ${f32@0x00120B98:g+f}, ${u32@0x00120B9C:x}, ${u32@0x00120BA0:x}, ${u32@0x00120BA4:x}, ${u32@0x00120BA8:x}},
+    {lbl_00120B30, ${u32@0x00120BB0:x}, ${u32@0x00120BB4:x}, ${u32@0x00120BB8:x}, ${f32@0x00120BBC:g+f}, ${u32@0x00120BC0:x}, ${u32@0x00120BC4:x}, ${u32@0x00120BC8:x}, ${u32@0x00120BCC:x}},
+    {lbl_00120B3C, ${u32@0x00120BD4:x}, ${u32@0x00120BD8:x}, ${u32@0x00120BDC:x}, ${f32@0x00120BE0:g+f}, ${u32@0x00120BE4:x}, ${u32@0x00120BE8:x}, ${u32@0x00120BEC:x}, ${u32@0x00120BF0:x}},
+    {lbl_00120B44, ${u32@0x00120BF8:x}, ${u32@0x00120BFC:x}, ${u32@0x00120C00:x}, ${f32@0x00120C04:g+f}, ${u32@0x00120C08:x}, ${u32@0x00120C0C:x}, ${u32@0x00120C10:x}, ${u32@0x00120C14:x}},
+    {lbl_00120B4C, ${u32@0x00120C1C:x}, ${u32@0x00120C20:x}, ${u32@0x00120C24:x}, ${f32@0x00120C28:g+f}, ${u32@0x00120C2C:x}, ${u32@0x00120C30:x}, ${u32@0x00120C34:x}, ${u32@0x00120C38:x}},
+    {lbl_00120B54, ${u32@0x00120C40:x}, ${u32@0x00120C44:x}, ${u32@0x00120C48:x}, ${f32@0x00120C4C:g+f}, ${u32@0x00120C50:x}, ${u32@0x00120C54:x}, ${u32@0x00120C58:x}, ${u32@0x00120C5C:x}},
+    {${u32@0x00120C60:d}, ${u32@0x00120C64:x}, ${u32@0x00120C68:x}, ${u32@0x00120C6C:x}, ${f32@0x00120C70:g+f}, ${u32@0x00120C74:x}, ${u32@0x00120C78:x}, ${u32@0x00120C7C:x}, ${u32@0x00120C80:x}},
+    {lbl_00120B60, ${u32@0x00120C88:x}, ${u32@0x00120C8C:x}, ${u32@0x00120C90:x}, ${f32@0x00120C94:g+f}, ${u32@0x00120C98:x}, ${u32@0x00120C9C:x}, ${u32@0x00120CA0:x}, ${u32@0x00120CA4:x}},
+    {${u32@0x00120CA8:d}, ${u32@0x00120CAC:x}, ${u32@0x00120CB0:x}, ${u32@0x00120CB4:x}, ${f32@0x00120CB8:g+f}, ${u32@0x00120CBC:x}, ${u32@0x00120CC0:x}, ${u32@0x00120CC4:x}, ${u32@0x00120CC8:x}},
+    {lbl_00120B68, ${u32@0x00120CD0:x}, ${u32@0x00120CD4:x}, ${u32@0x00120CD8:x}, ${f32@0x00120CDC:g+f}, ${u32@0x00120CE0:x}, ${u32@0x00120CE4:x}, ${u32@0x00120CE8:x}, ${u32@0x00120CEC:x}},
+    {lbl_00120B74, ${u32@0x00120CF4:x}, ${u32@0x00120CF8:x}, ${u32@0x00120CFC:x}, ${f32@0x00120D00:g+f}, ${u32@0x00120D04:x}, ${u32@0x00120D08:x}, ${u32@0x00120D0C:x}, ${u32@0x00120D10:x}},
+    {lbl_00120B7C, ${u32@0x00120D18:x}, ${u32@0x00120D1C:x}, ${u32@0x00120D20:x}, ${f32@0x00120D24:g+f}, ${u32@0x00120D28:x}, ${u32@0x00120D2C:x}, ${u32@0x00120D30:x}, ${u32@0x00120D34:x}},
+}; /* struct _inv_pieces[0xC] */
+int IFONT_FONT = ${u32@0x00120D38:d}; /* type not in the PDB; int in message.h */
+unsigned int SWIRL_RATE[0x1] = {${u32@0x00120D3C:x}}; /* type not in the PDB */

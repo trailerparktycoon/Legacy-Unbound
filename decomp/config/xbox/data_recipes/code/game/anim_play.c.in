@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/anim_play.c .data 0x001170C8 0x001170EC
+#@ var TypeFlags 0x001170C8 0x24
+/* Initialised data of code/game/anim_play.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int TypeFlags[0x9] = {${u32@0x001170C8:d}, ${u32@0x001170CC:d}, ${u32@0x001170D0:d}, ${u32@0x001170D4:d}, ${u32@0x001170D8:d}, ${u32@0x001170DC:d}, ${u32@0x001170E0:d}, ${u32@0x001170E4:d}, ${u32@0x001170E8:d}};

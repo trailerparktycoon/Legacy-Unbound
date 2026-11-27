@@ -1,0 +1,28 @@
+#@ datagen 1
+#@ unit src/data/code/game/sfx.2.c .data 0x001274E0 0x001275B8
+#@ var WallHitEffects 0x001274E0 0x14
+#@ var DamageHitEffects 0x001274F4 0x14
+#@ var KillHitEffects 0x00127508 0x14
+#@ var DamageBloodEffects 0x0012751C 0x14
+#@ var KillBloodEffects 0x00127530 0x14
+#@ var DamageAltEffects 0x00127544 0x14
+#@ var KillAltEffects 0x00127558 0x14
+#@ var MagicEffects 0x0012756C 0x14
+#@ var ThrowMagicEffects 0x00127580 0x14
+#@ var ShieldEffects 0x00127594 0x14
+#@ var LevelUpEffects 0x001275A8 0x10
+/* Initialised data of code/game/sfx.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int WallHitEffects[0x5] = {${u32@0x001274E0:x}, ${u32@0x001274E4:x}, ${u32@0x001274E8:x}, ${u32@0x001274EC:x}, ${u32@0x001274F0:x}}; /* type not in the PDB */
+unsigned int DamageHitEffects[0x5] = {${u32@0x001274F4:x}, ${u32@0x001274F8:x}, ${u32@0x001274FC:x}, ${u32@0x00127500:x}, ${u32@0x00127504:x}}; /* type not in the PDB */
+unsigned int KillHitEffects[0x5] = {${u32@0x00127508:x}, ${u32@0x0012750C:x}, ${u32@0x00127510:x}, ${u32@0x00127514:x}, ${u32@0x00127518:x}}; /* type not in the PDB */
+unsigned int DamageBloodEffects[0x5] = {${u32@0x0012751C:x}, ${u32@0x00127520:x}, ${u32@0x00127524:x}, ${u32@0x00127528:x}, ${u32@0x0012752C:x}}; /* type not in the PDB */
+unsigned int KillBloodEffects[0x5] = {${u32@0x00127530:x}, ${u32@0x00127534:x}, ${u32@0x00127538:x}, ${u32@0x0012753C:x}, ${u32@0x00127540:x}}; /* type not in the PDB */
+unsigned int DamageAltEffects[0x5] = {${u32@0x00127544:x}, ${u32@0x00127548:x}, ${u32@0x0012754C:x}, ${u32@0x00127550:x}, ${u32@0x00127554:x}}; /* type not in the PDB */
+unsigned int KillAltEffects[0x5] = {${u32@0x00127558:x}, ${u32@0x0012755C:x}, ${u32@0x00127560:x}, ${u32@0x00127564:x}, ${u32@0x00127568:x}}; /* type not in the PDB */
+unsigned int MagicEffects[0x5] = {${u32@0x0012756C:x}, ${u32@0x00127570:x}, ${u32@0x00127574:x}, ${u32@0x00127578:x}, ${u32@0x0012757C:x}}; /* type not in the PDB */
+unsigned int ThrowMagicEffects[0x5] = {${u32@0x00127580:x}, ${u32@0x00127584:x}, ${u32@0x00127588:x}, ${u32@0x0012758C:x}, ${u32@0x00127590:x}}; /* type not in the PDB */
+unsigned int ShieldEffects[0x5] = {${u32@0x00127594:x}, ${u32@0x00127598:x}, ${u32@0x0012759C:x}, ${u32@0x001275A0:x}, ${u32@0x001275A4:x}}; /* type not in the PDB */
+unsigned int LevelUpEffects[0x4] = {${u32@0x001275A8:x}, ${u32@0x001275AC:x}, ${u32@0x001275B0:x}, ${u32@0x001275B4:x}}; /* type not in the PDB */

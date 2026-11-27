@@ -1,0 +1,29 @@
+#@ datagen 1
+#@ unit src/data/code/game/player.8.c .data 0x00123FBC 0x00123FD8
+#@ var gOverlayPUPParams 0x00123FBC 0x1C
+/* Initialised data of code/game/player.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+/* player.4.c's plyr_pupparam (type not in the PDB). */
+struct plyr_pupparam {
+    char *desc;
+    unsigned int props;
+};
+
+extern char lbl_00123F90[];
+extern char lbl_00123FA0[];
+extern char lbl_00123FB0[];
+
+/* Three entries and a last word of 0, half an entry, in the 0x1C bytes
+ * the symbol has. The word is in the same definition because cl would put
+ * a separate zero variable in .bss. player.4.c sees the entries as
+ * struct plyr_pupparam gOverlayPUPParams[]. */
+struct {
+    struct plyr_pupparam entries[0x3];
+    unsigned int end;
+} gOverlayPUPParams = {{
+    {lbl_00123F90, ${u32@0x00123FC0:x}},
+    {lbl_00123FA0, ${u32@0x00123FC8:x}},
+    {lbl_00123FB0, ${u32@0x00123FD0:x}},
+}, ${u32@0x00123FD4:x}}; /* type not in the PDB */

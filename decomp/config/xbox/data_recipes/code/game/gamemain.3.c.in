@@ -1,0 +1,14 @@
+#@ datagen 1
+#@ unit src/data/code/game/gamemain.3.c .data 0x0011DA50 0x0011DA60
+#@ var CompassPos 0x0011DA50 0x4
+#@ var CompassScale 0x0011DA54 0x4
+#@ var CompassZ 0x0011DA58 0x4
+#@ var CompassAlpha 0x0011DA5C 0x4
+/* Initialised data of code/game/gamemain.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+short CompassPos[0x2] = {${u16@0x0011DA50:d}, ${u16@0x0011DA52:d}};
+float CompassScale = ${f32@0x0011DA54:g+f};
+float CompassZ = ${f32@0x0011DA58:g+f};
+int CompassAlpha = ${u32@0x0011DA5C:d};

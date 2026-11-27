@@ -1,0 +1,25 @@
+#@ datagen 1
+#@ unit src/data/code/game/player.6.c .data 0x00123D10 0x00123D50
+#@ var player_lhand 0x00123D10 0x40
+/* Initialised data of code/game/player.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00123C70[];
+extern char lbl_00123C78[];
+extern char lbl_00123C80[];
+extern char lbl_00123C88[];
+extern char lbl_00123C90[];
+extern char lbl_00123C9C[];
+extern char lbl_00123CA8[];
+extern char lbl_00123CB4[];
+extern char lbl_00123CC0[];
+extern char lbl_00123CC8[];
+extern char lbl_00123CD0[];
+extern char lbl_00123CD8[];
+extern char lbl_00123CE0[];
+extern char lbl_00123CEC[];
+extern char lbl_00123CF8[];
+extern char lbl_00123D04[];
+
+char *player_lhand[0x10] = {lbl_00123C70, lbl_00123C78, lbl_00123C80, lbl_00123C88, lbl_00123C90, lbl_00123C9C, lbl_00123CA8, lbl_00123CB4, lbl_00123CC0, lbl_00123CC8, lbl_00123CD0, lbl_00123CD8, lbl_00123CE0, lbl_00123CEC, lbl_00123CF8, lbl_00123D04}; /* not in the PDB; every word is an address or 0, so a pointer table */

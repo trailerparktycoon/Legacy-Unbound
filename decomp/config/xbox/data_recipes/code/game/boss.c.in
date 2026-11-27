@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/boss.c .data 0x00118C48 0x00118CF0
+#@ var spew_tab 0x00118C48 0xA8
+/* Initialised data of code/game/boss.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int spew_tab[0x2a] = {${u32@0x00118C48:x}, ${u32@0x00118C4C:x}, ${u32@0x00118C50:x}, ${u32@0x00118C54:x}, ${u32@0x00118C58:x}, ${u32@0x00118C5C:x}, ${u32@0x00118C60:x}, ${u32@0x00118C64:x}, ${u32@0x00118C68:x}, ${u32@0x00118C6C:x}, ${u32@0x00118C70:x}, ${u32@0x00118C74:x}, ${u32@0x00118C78:x}, ${u32@0x00118C7C:x}, ${u32@0x00118C80:x}, ${u32@0x00118C84:x}, ${u32@0x00118C88:x}, ${u32@0x00118C8C:x}, ${u32@0x00118C90:x}, ${u32@0x00118C94:x}, ${u32@0x00118C98:x}, ${u32@0x00118C9C:x}, ${u32@0x00118CA0:x}, ${u32@0x00118CA4:x}, ${u32@0x00118CA8:x}, ${u32@0x00118CAC:x}, ${u32@0x00118CB0:x}, ${u32@0x00118CB4:x}, ${u32@0x00118CB8:x}, ${u32@0x00118CBC:x}, ${u32@0x00118CC0:x}, ${u32@0x00118CC4:x}, ${u32@0x00118CC8:x}, ${u32@0x00118CCC:x}, ${u32@0x00118CD0:x}, ${u32@0x00118CD4:x}, ${u32@0x00118CD8:x}, ${u32@0x00118CDC:x}, ${u32@0x00118CE0:x}, ${u32@0x00118CE4:x}, ${u32@0x00118CE8:x}, ${u32@0x00118CEC:x}}; /* int[0x3][0xE] */

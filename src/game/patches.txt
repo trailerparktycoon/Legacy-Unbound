@@ -1,0 +1,993 @@
+# atree.c (since gdl-decomp #116) declares strncpy and strncat with an
+# unsigned int size, which conflicts with newlib's size_t ones on aarch64:
+# the same pattern as atree_2.c, dcs_ps2.c and memcard.2.c in
+# switch_skip.txt (docs/handoff.md, 2026-11-16). <string.h> already
+# declares both, so the copy drops these two lines.
+@@ src/code/game/atree.c
+<<<
+char *strncpy(char *dst, const char *src, unsigned int n);
+char *strncat(char *dst, const char *src, unsigned int n);
+===
+/* strncpy, strncat: <string.h> (src/game/patches.txt) */
+>>>
+
+# fakeps2/fakelib.c's file calls (sceOpen, sceRead, sceLseek, sceClose,
+# sceFileSize, sceFileExists) open the game's Xbox paths with the C
+# library's fopen, which on the Switch is newlib's and knows no D:\, and keep
+# the FILE * in an int. Hardware run 4 (2026-11-19) stopped in sceOpen's
+# EmergencyMessageBox loop. With 64-bit pointers the copy opens through
+# gdl_fopen (include/xdk/xapi.h, the Xbox path mapping) and the int is an
+# index into a table of FILE pointers (src/game/fakelib_files.c). On the
+# 32-bit builds the macros give back the original casts, so their code is
+# unchanged.
+@@ src/code/fakeps2/fakelib.c
+<<<
+#include "shared/rdata.h"
+===
+#include "shared/rdata.h"
+#include <stdint.h>
+#if UINTPTR_MAX > 0xFFFFFFFFu
+FILE *gdl_fopen(const char *xbox_path, const char *mode);
+int gdl_fd_put(FILE *fp);
+FILE *gdl_fd_get(int fd);
+FILE *gdl_fd_take(int fd);
+#define fopen gdl_fopen
+#define FAKELIB_FP(fd) gdl_fd_get(fd)
+#define FAKELIB_TAKE(fd) gdl_fd_take(fd)
+#define FAKELIB_FD(fp) gdl_fd_put(fp)
+#else
+#define FAKELIB_FP(fd) ((FILE *)(fd))
+#define FAKELIB_TAKE(fd) ((FILE *)(fd))
+#define FAKELIB_FD(fp) ((int)(fp))
+#endif
+>>>
+
+@@ src/code/fakeps2/fakelib.c
+<<<
+    if (fseek((FILE *)fd, offset, origin) != 0) {
+===
+    if (fseek(FAKELIB_FP(fd), offset, origin) != 0) {
+>>>
+
+@@ src/code/fakeps2/fakelib.c
+<<<
+    return ftell((FILE *)fd);
+===
+    return ftell(FAKELIB_FP(fd));
+>>>
+
+@@ src/code/fakeps2/fakelib.c
+<<<
+    return (int)fp;
+===
+    return FAKELIB_FD(fp);
+>>>
+
+@@ src/code/fakeps2/fakelib.c
+<<<
+    if (fclose((FILE *)fd) == 0)
+        return 0;
+===
+    if (fclose(FAKELIB_TAKE(fd)) == 0)
+        return 0;
+>>>
+
+@@ src/code/fakeps2/fakelib.c
+<<<
+    int n = fread(buf, 1, nbyte, (FILE *)fd);
+
+    if (nbyte != n && !feof((FILE *)fd)) {
+===
+    int n = fread(buf, 1, nbyte, FAKELIB_FP(fd));
+
+    if (nbyte != n && !feof(FAKELIB_FP(fd))) {
+>>>
+
+@@ src/code/fakeps2/fakelib.c
+<<<
+    if (fseek((FILE *)fd, 0, SEEK_END) != 0) {
+        for (;;)
+            EmergencyMessageBox(lbl_0012C2A0);
+    }
+    size = ftell((FILE *)fd);
+    if (fclose((FILE *)fd) == 0)
+        return size;
+===
+    if (fseek(FAKELIB_FP(fd), 0, SEEK_END) != 0) {
+        for (;;)
+            EmergencyMessageBox(lbl_0012C2A0);
+    }
+    size = ftell(FAKELIB_FP(fd));
+    if (fclose(FAKELIB_TAKE(fd)) == 0)
+        return size;
+>>>
+
+# g3dmain.4.cpp is the Xbox's main: it starts the display (g_3dhal's
+# InitializeDisplay, which creates the vertex buffers), lights, render
+# states and transforms, then calls GauntletMain. On the Switch the
+# platform's main (src/platform/sdl/main.c) wins the link over it, so
+# entry.c calls it by this name. Without it the first blit wrote through
+# a NULL vertex pointer (hardware run 17).
+@@ src/code/g3dmain.4.cpp
+<<<
+int main()
+{
+    g3derror err = g_3dhal.InitializeDisplay(640, 480, 32, 24, 8);
+===
+extern "C" int gdl_xbox_main(void) // the Xbox's main (src/game/patches.txt, entry.c)
+{
+    g3derror err = g_3dhal.InitializeDisplay(640, 480, 32, 24, 8);
+>>>
+
+# A debug start wave for 64-bit builds (the Switch and pc64), off unless
+# GDL_START_WAVE is set: in the environment on pc64, in env.txt on the
+# Switch (docs/switch.md). On the first init_next_level, while the Tower is
+# still the next level (tower_model != -1), it skips the Tower and sets the
+# game's own Options.startwave, as the play lanes' cdb skip does: 0x100 is
+# A1, 0x200 is B1 (the wave's world in the high byte, its level below).
+# Options.no_damage is left alone unless GDL_NO_DAMAGE=1 is set too (the
+# cdb skip always set it; damage stays on otherwise). Hardware run 48b
+# went from character select straight into A1 this way.
+# Skipping the Tower also skips its refresh of each player's save_backup,
+# which a game over restores (PlayerRestoreState: save = save_backup), and
+# PlayerSaveState leaves it alone on E2 and F2 as the original does. A
+# start at E2 then restored the backup left by name entry, with alttype 0,
+# so after a game over every player came back as the first class (hardware
+# runs 55a and 60c). So after the PlayerSaveState loop of that first
+# init_next_level, the copy stores each active player in its save and
+# copies it to save_backup, as the Tower does.
+@@ src/code/game/gamemain.11.c
+<<<
+void init_next_level(void)
+{
+    int reload;
+    int comeback;
+    int i;
+    struct player *pp;
+    struct enemy *ep;
+
+===
+#include "shared/gamedefs.h"
+char *getenv(const char *name);
+long strtol(const char *s, char **end, int base);
+int printf(const char *fmt, ...);
+
+/* GDL_START_WAVE (src/game/patches.txt): a debug start wave, off by default. */
+static int gdl_start_wave_skipped;
+
+static void gdl_start_wave(void)
+{
+    static int first = 1;
+    const char *e;
+    int wave;
+
+    if (!first)
+        return;
+    first = 0;
+    e = getenv("GDL_START_WAVE");
+    wave = e && *e ? (int)strtol(e, 0, 0) : 0;
+    if (!wave || tower_model == -1)
+        return;
+    printf("gdl: GDL_START_WAVE=0x%x: the Tower skipped (tower_model %d, game_wave 0x%x, "
+           "startwave 0x%x before)\n", wave, tower_model, game_wave, Options.startwave);
+    tower_model = -1;
+    e = getenv("GDL_NO_DAMAGE");
+    if (e && e[0] == '1')
+        Options.no_damage = 1;
+    game_wave = -1;
+    Options.startwave = wave;
+    gdl_start_wave_skipped = 1;
+}
+
+void player_store_in_save(struct player *pp);
+
+/* After the first level's PlayerSaveState loop: the Tower's save_backup
+ * refresh, which the start wave skipped. */
+static void gdl_start_wave_backup(void)
+{
+    int i;
+
+    if (!gdl_start_wave_skipped)
+        return;
+    gdl_start_wave_skipped = 0;
+    for (i = 0; i < 4; i++) {
+        if (players[i].state) {
+            player_store_in_save(&players[i]);
+            players[i].save_backup = players[i].save;
+        }
+    }
+}
+
+void init_next_level(void)
+{
+    int reload;
+    int comeback;
+    int i;
+    struct player *pp;
+    struct enemy *ep;
+
+    gdl_start_wave();
+>>>
+
+# A model loaded again into the same slot (the player's models after a game
+# over, MBOX_LoadModelFixed with a fixed slot, or the background loader)
+# read its geometry file into info->header, which on 64-bit builds is
+# SetupModel's host copy of the header (src/game/model_expand.c), 0xD8
+# bytes on aarch64: the read overran it (pc64's game-over reload,
+# model_expand.c's SetupModel freeing a corrupted block).
+# gdl_model_reload puts the loaded block back first, as on the Xbox.
+@@ src/code/mb/mb_model.3.c
+<<<
+    info = &MODELS(pbg_p)->info[model];
+    mh = info->header;
+    info->unready = 2;
+===
+    info = &MODELS(pbg_p)->info[model];
+#if UINTPTR_MAX > 0xFFFFFFFFu
+    gdl_model_reload(model); /* src/game/patches.txt */
+#endif
+    mh = info->header;
+    info->unready = 2;
+>>>
+
+@@ src/code/mb/mb_model.3.c
+<<<
+#include "mb/mb_model.h"
+===
+#include "mb/mb_model.h"
+#include <stdint.h>
+#if UINTPTR_MAX > 0xFFFFFFFFu
+void gdl_model_reload(int model); /* src/game/model_expand.c */
+#endif
+>>>
+
+@@ src/code/mb/mb_model.4b.c
+<<<
+#include "mb/mb_model.h"
+===
+#include "mb/mb_model.h"
+#include <stdint.h>
+#if UINTPTR_MAX > 0xFFFFFFFFu
+void gdl_model_reload(int model); /* src/game/model_expand.c */
+#endif
+>>>
+
+@@ src/code/mb/mb_model.4b.c
+<<<
+    case 0:
+        info->unready = 2;
+===
+    case 0:
+#if UINTPTR_MAX > 0xFFFFFFFFu
+        gdl_model_reload(model); /* src/game/patches.txt */
+#endif
+        info->unready = 2;
+>>>
+
+# bank.c's SetChannelVolume sets a voice's two mix-bin volumes with
+# IDirectSoundBuffer_SetMixBinVolumes, which the Xbox linker folded with
+# SetPitch, so the decomp calls it SetPitch(buffer, &MixBins). In the C
+# game builds that reached the port's real SetPitch, which took the
+# DSMIXBINS pointer for a pitch and set the voice's frequency to garbage
+# (the boot path's symbols_fix.txt fixed the same call for the XBE). Sound
+# effects survived, as samplePlayOnVoice sets the frequency again after
+# the volume; the music stream voices, set once by adstream, then played
+# at about 1.1 GHz: hardware run 57 measured a step of 23,942 source
+# frames per output frame on both Tower music voices. The copy calls
+# SetMixBinVolumes.
+@@ src/code/iop/bank_all.h
+<<<
+/* SetMixBinVolumes, folded with SetPitch by the linker */
+gdl_long32 __stdcall IDirectSoundBuffer_SetPitch(void *buffer, void *mixbins);
+===
+/* SetMixBinVolumes, folded with SetPitch by the Xbox linker; the C game
+ * builds call it by its own name (src/game/patches.txt). */
+gdl_long32 __stdcall IDirectSoundBuffer_SetMixBinVolumes(void *buffer, void *mixbins);
+>>>
+
+@@ src/code/iop/bank_all.h
+<<<
+    IDirectSoundBuffer_SetPitch(DirectSoundBuffers[voice], &MixBins);
+===
+    IDirectSoundBuffer_SetMixBinVolumes(DirectSoundBuffers[voice], &MixBins);
+>>>
+
+# The start wave's save_backup refresh (the GDL_START_WAVE block above),
+# after the first level's PlayerSaveState loop.
+@@ src/code/game/gamemain.11.c
+<<<
+                if (!players[i].exp) {
+                    players[i].exp = 1;
+                    players[i].save.saved = 0;
+                }
+            }
+        }
+        init_game_cam(0);
+===
+                if (!players[i].exp) {
+                    players[i].exp = 1;
+                    players[i].save.saved = 0;
+                }
+            }
+        }
+        gdl_start_wave_backup(); /* src/game/patches.txt */
+        init_game_cam(0);
+>>>
+
+# Options > Graphics (src/game/gfx_menu.c): the port's [video] settings as
+# a page of the game's own option menus. DoOptions adds a Graphics entry
+# (arg 60) to the three Options menus before the first one starts, opens
+# the page (mode 40) from them and hands it each frame's answer. The numbers are ones the game uses for no entry or mode.
+@@ src/code/game/options_all.h
+<<<
+int OptionsStart(int pidx)
+{
+    int i;
+    OPTMENU_ENTRY *e;
+
+    if (!optmenu_active) {
+===
+#define GDL_GFX_ARG 60  /* src/game/gfx_menu.c */
+#define GDL_GFX_MODE 40
+extern OPTMENU gdl_gfx_options;
+void gdl_gfx_menu_install(void);
+void gdl_gfx_menu_open(OPTMENU *menu);
+void gdl_gfx_menu_do(OPTMENU *menu, int res);
+
+int OptionsStart(int pidx)
+{
+    int i;
+    OPTMENU_ENTRY *e;
+
+    if (!optmenu_active) {
+>>>
+
+@@ src/code/game/options_all.h
+<<<
+    update_options_time();
+    fscroll = ServeFireScroll();
+===
+    gdl_gfx_menu_install(); /* src/game/patches.txt */
+    update_options_time();
+    fscroll = ServeFireScroll();
+>>>
+
+@@ src/code/game/options_all.h
+<<<
+        case 21:
+            start_optmenu(&controls_options, pidx);
+            break;
+        }
+        break;
+===
+        case 21:
+            start_optmenu(&controls_options, pidx);
+            break;
+        case GDL_GFX_ARG: /* src/game/patches.txt */
+            start_optmenu(&gdl_gfx_options, pidx);
+            gdl_gfx_menu_open(&gdl_gfx_options);
+            break;
+        }
+        break;
+    case GDL_GFX_MODE:
+        gdl_gfx_menu_do(menu, res);
+        break;
+>>>
+
+# Options > Controls > Buttons (src/game/buttons_menu.c): each player's
+# button remapping (include/gdl_buttons.h). DoOptions adds a Buttons entry
+# (arg 80) to the Controls menu, opens the page (mode 41) from it for the
+# menu's player and hands it each frame's answer; both numbers are ones the
+# game uses for no entry or mode. The button prompts show the buttons of
+# the player whose menu is up, else player 1's.
+@@ src/code/game/options_all.h
+<<<
+void gdl_gfx_menu_do(OPTMENU *menu, int res);
+===
+void gdl_gfx_menu_do(OPTMENU *menu, int res);
+#define GDL_BTN_ARG 80 /* src/game/buttons_menu.c */
+#define GDL_BTN_MODE 41
+extern OPTMENU gdl_btn_options;
+void gdl_btn_menu_install(void);
+void gdl_btn_menu_prepare(int pidx);
+void gdl_btn_menu_open(OPTMENU *menu);
+void gdl_btn_menu_do(OPTMENU *menu, int res);
+void gdl_buttons_set_prompt_player(int player);
+>>>
+
+@@ src/code/game/options_all.h
+<<<
+    gdl_gfx_menu_install(); /* src/game/patches.txt */
+===
+    gdl_gfx_menu_install(); /* src/game/patches.txt */
+    gdl_btn_menu_install();
+    gdl_buttons_set_prompt_player(0);
+>>>
+
+@@ src/code/game/options_all.h
+<<<
+    menu = options_stack[options_level];
+    pidx = menu->pidx;
+    if (full_screen_inventory_up) {
+===
+    menu = options_stack[options_level];
+    pidx = menu->pidx;
+    gdl_buttons_set_prompt_player(pidx); /* src/game/patches.txt */
+    if (full_screen_inventory_up) {
+>>>
+
+@@ src/code/game/options_all.h
+<<<
+        case 36:
+            start_optmenu(&control_autoattack_options, pidx);
+            break;
+===
+        case 36:
+            start_optmenu(&control_autoattack_options, pidx);
+            break;
+        case GDL_BTN_ARG: /* src/game/patches.txt */
+            gdl_btn_menu_prepare(pidx);
+            start_optmenu(&gdl_btn_options, pidx);
+            gdl_btn_menu_open(&gdl_btn_options);
+            break;
+>>>
+
+@@ src/code/game/options_all.h
+<<<
+    case GDL_GFX_MODE:
+        gdl_gfx_menu_do(menu, res);
+        break;
+===
+    case GDL_GFX_MODE:
+        gdl_gfx_menu_do(menu, res);
+        break;
+    case GDL_BTN_MODE:
+        gdl_btn_menu_do(menu, res);
+        break;
+>>>
+
+# NewItem builds its item's matrix in a stack local: CopyMat3 fills the 3x3
+# part and the code sets the position, but nothing sets tmat[3][3], so
+# SetItem copies whatever the stack held into the item's world matrix. On
+# pc64 that was 0, on the Switch 0x00000055, so 236 of A1's 487 items
+# hashed differently (docs/statehash.md, 2026-11-21). The original leaves it
+# unset as well; the copy sets the 0.0f the PC builds already had, so
+# every build places the same items.
+@@ src/code/game/items.16.c
+<<<
+    tmat[3][2] = pos[2];
+===
+    tmat[3][2] = pos[2];
+    tmat[3][3] = 0.0f; /* unset in the original (src/game/patches.txt) */
+>>>
+
+# ItemVisible reads the item's attn_pos and visrad through a stand-in
+# struct with the Xbox offsets (0x44 and 0xD4). On the 64-bit builds
+# struct item is laid out differently (the info, node and atree pointers
+# are 8 bytes), so it read other fields: items were found on screen or off
+# it at random. ProcessItems runs an item only when it is on screen, so in
+# the Tower the new party's crystals never faded in, Sumner's hint trigger
+# and the world-A portals never ran, and generators started no enemies
+# (2026-11-21). The copy reads the real struct item, which on the 32-bit
+# builds has the same offsets.
+@@ src/code/game/items.8.c
+<<<
+/* Only the fields these use; shared/item.h's OBJGRP clashes with
+ * shared/player.h's copy. */
+struct item_vis {
+    char pad00[0x44];
+    float attn_pos[4];                       /* 0x44: objgrp.attn_pos */
+    char pad54[0x80];
+    float visrad;                            /* 0xD4 */
+};
+===
+#include "shared/item.h" /* the real layout on every build (src/game/patches.txt) */
+>>>
+
+@@ src/code/game/items.8.c
+<<<
+    struct item_vis *ip = (struct item_vis *)item;
+    float dx, dy, dz;
+    int vis;
+
+    vis = MBWorldSphereVisible(ip->attn_pos, ip->visrad);
+    if (vis && StdCam && (newcam_mode == 2 || newcam_mode == 1)) {
+        dx = StdCam->attn[0] - ip->attn_pos[0];
+        dy = StdCam->attn[1] - ip->attn_pos[1];
+        dz = StdCam->attn[2] - ip->attn_pos[2];
+===
+    float *attn_pos = item->objgrp.attn_pos;
+    float dx, dy, dz;
+    int vis;
+
+    vis = MBWorldSphereVisible(attn_pos, item->visrad);
+    if (vis && StdCam && (newcam_mode == 2 || newcam_mode == 1)) {
+        dx = StdCam->attn[0] - attn_pos[0];
+        dy = StdCam->attn[1] - attn_pos[1];
+        dz = StdCam->attn[2] - attn_pos[2];
+>>>
+
+# The generator bookkeeping in uncouple_enemy and the dropped item's
+# nograb in enemy.28.c reach struct item by its Xbox byte offsets (0xDE,
+# 0xE1, 0xE3, 0xEC). On the 64-bit builds the data union is further in, so
+# a dead enemy never took one off its generator's count: generators reached
+# their cap and spawned far less often than the original (2026-11-22). The
+# copy counts from the data union, which starts at 0xDC on the Xbox.
+@@ src/code/game/enemy.28.c
+<<<
+#define IB(ip, off) (*((signed char *)(ip) + (off)))
+===
+#define IB(ip, off) (*((signed char *)&((struct item *)(ip))->data + ((off) - 0xDC))) /* src/game/patches.txt */
+>>>
+
+@@ src/code/game/enemy.28.c
+<<<
+                *(short *)((char *)ip + 0xEC) = 0x3C;
+===
+                ip->data.powerup.nograb = 0x3C; /* 0xEC (src/game/patches.txt) */
+>>>
+
+# BossActivate targets the boss camera at critter + 0xC, the Xbox offset of
+# crit_inst.objgrp; on the 64-bit builds it is at 0x18.
+@@ src/code/game/boss_2.c
+<<<
+        add_target((char *)critter + 0xC); /* &critter->objgrp */
+===
+        add_target(&critter->objgrp); /* src/game/patches.txt */
+>>>
+
+# The same for the critter fields ProcessEnemyItem and SetItem use: by their
+# Xbox offsets they miss on the 64-bit builds. The copy names them.
+@@ src/code/game/items_all.h
+<<<
+#define CRITTER_ITEM(c) (*(struct item **)((char *)(c) + 0xACC))
+#define CRITTER_SIGHT(c) (*(float *)((char *)(c) + 0xAD0))
+===
+#include "game/critter.h" /* src/game/patches.txt */
+#define CRITTER_ITEM(c) (((struct crit_inst *)(c))->gotitem)
+#define CRITTER_SIGHT(c) (((struct crit_inst *)(c))->visrad)
+>>>
+
+@@ src/code/game/items_all.h
+<<<
+#define CRITTER_ATREES(c) (*(struct atreelist **)(*(char **)((char *)(c) + 0x120) + 0x28))
+===
+#define CRITTER_ATREES(c) (((struct crit_type *)(c))->desc->atreelist) /* src/game/patches.txt */
+>>>
+
+# PlayerMotion's struct plyr_data has real pointers for sfx and damage, but
+# PlayerData points into the class's pdata file (32-bit layout; psfx.h uses
+# GDL_FILEPTR). On the 64-bit builds every field after them read 8 bytes
+# late, so the turbo attacks (A+B) and combos started the wrong effects,
+# with the wrong damage (2026-11-22). The copy keeps the file's 4-byte slots.
+@@ src/code/game/pmotion.6.c
+<<<
+    struct plyr_sfx *sfx;                    /* 0x04 */
+    struct plyr_damage *damage;              /* 0x08 */
+    short turboAclose;                       /* 0x0C */
+===
+    GDL_FILEPTR(struct plyr_sfx) sfx;        /* 0x04 (src/game/patches.txt) */
+    GDL_FILEPTR(struct plyr_damage) damage;  /* 0x08 */
+    short turboAclose;                       /* 0x0C */
+>>>
+
+# lbl_00BAC144 is floor_col.wobj (floor_col is 0x48 bytes at 0xBAC100; the
+# symbol table cuts it at 0x34), the world object FloorPos found. On the
+# 64-bit builds it is a variable of its own that nothing writes, so
+# get_player_pos never found a free spot for a joining player (they all
+# stood on player 1), PlaceItem never parented items to moving floors and
+# never marked floor triggers (0x100) (2026-11-22). The copies read the
+# field.
+@@ src/code/game/items.6.c
+<<<
+extern struct worldobj *lbl_00BAC144;    /* the world object items sit on */
+===
+#include "game/worldcol.h" /* src/game/patches.txt */
+#define lbl_00BAC144 (floor_col.wobj)    /* the world object items sit on */
+>>>
+
+@@ src/code/game/pmotion.16.c
+<<<
+extern struct worldobj *lbl_00BAC144;    /* the world object players stand on */
+===
+#define lbl_00BAC144 (floor_col.wobj)    /* src/game/patches.txt */
+>>>
+
+# StartBagFX takes the dropped item as an int owner and keeps it in the
+# effect's additem slot; on the 64-bit builds the cast cut the pointer to 32
+# bits, and ProcessEffects crashed reading the item when an enemy's dropped
+# bag landed (the owner's crash report, 2026-11-22). The copies pass it as
+# an intptr_t.
+@@ src/code/game/sfx.23.c
+<<<
+int StartBagFX(float *pos, float speed, int owner)
+===
+int StartBagFX(float *pos, float speed, intptr_t owner) /* src/game/patches.txt */
+>>>
+
+@@ src/code/game/enemy.28.c
+<<<
+int StartBagFX(float *pos, float speed, int owner);
+===
+int StartBagFX(float *pos, float speed, intptr_t owner); /* src/game/patches.txt */
+>>>
+
+@@ src/code/game/enemy.28.c
+<<<
+            StartBagFX(ep->objgrp.attn_pos, 0.0f, (int)(intptr_t)ip);
+===
+            StartBagFX(ep->objgrp.attn_pos, 0.0f, (intptr_t)ip);
+>>>
+
+@@ src/code/game/critter_ai_whole.c
+<<<
+extern int StartBagFX(float *pos, float speed, int owner);
+===
+extern int StartBagFX(float *pos, float speed, intptr_t owner); /* src/game/patches.txt */
+>>>
+
+@@ src/code/game/critter_ai_whole.c
+<<<
+        StartBagFX(critter->floorpos, 0.0f, (int)(intptr_t)item);
+===
+        StartBagFX(critter->floorpos, 0.0f, (intptr_t)item);
+>>>
+
+# Widescreen for the game's own view tests in the C builds, as the boot path
+# (wide.c) and gdlrc do: pbProjCalc widens the side planes the game culls
+# and idles against, and the camera's ten _MBWindowProject calls (screen
+# limits, framing, DiffRate, get_screen_pos) pull x towards the centre
+# (src/game/game_wide.c, docs/pc-settings.md). Without them objects in the
+# side strips of a wide picture weren't drawn or moved until they reached
+# the 4:3 part, so they popped in at the edges (2026-11-23).
+@@ src/code/mb/pb_window.2.c
+<<<
+    g->cwin_p->hva_cos_x = p.hva_cos_x;
+===
+    g->cwin_p->hva_cos_x = p.hva_cos_x;
+    {
+        void gdl_game_wide_planes(float *s, float *c); /* src/game/patches.txt */
+        gdl_game_wide_planes(&g->cwin_p->hva_sin_x, &g->cwin_p->hva_cos_x);
+    }
+>>>
+
+@@ src/code/mb/mb_window.c
+<<<
+void MBWindowTo3D(short *screen, float (*mat)[4], float zdist, float *point)
+===
+/* The camera's calls, widened (src/game/patches.txt, src/game/game_wide.c). */
+short gdl_game_wide_x(short x, float cx);
+void gdl_wide_window_project(float *point, float (*mat)[4], float *body, short *screen)
+{
+    MBWindowProject(point, mat, body, screen);
+    screen[0] = gdl_game_wide_x(screen[0], lbl_00B891C4->hcenter);
+}
+
+void MBWindowTo3D(short *screen, float (*mat)[4], float zdist, float *point)
+>>>
+
+@@ src/code/game/camera.10.c
+<<<
+void MBWindowProject(float *point, float (*mat)[4], float *body, short *screen);
+===
+void MBWindowProject(float *point, float (*mat)[4], float *body, short *screen);
+void gdl_wide_window_project(float *point, float (*mat)[4], float *body, short *screen);
+#define MBWindowProject gdl_wide_window_project /* src/game/patches.txt */
+>>>
+
+@@ src/code/game/camera.11.c
+<<<
+void MBWindowProject(float *point, float (*mat)[4], float *body, short *screen);
+===
+void MBWindowProject(float *point, float (*mat)[4], float *body, short *screen);
+void gdl_wide_window_project(float *point, float (*mat)[4], float *body, short *screen);
+#define MBWindowProject gdl_wide_window_project /* src/game/patches.txt */
+>>>
+
+@@ src/code/game/camera.12.c
+<<<
+void MBWindowProject(float *point, float (*mat)[4], float *body, short *screen);
+===
+void MBWindowProject(float *point, float (*mat)[4], float *body, short *screen);
+void gdl_wide_window_project(float *point, float (*mat)[4], float *body, short *screen);
+#define MBWindowProject gdl_wide_window_project /* src/game/patches.txt */
+>>>
+
+@@ src/code/game/camera.17.c
+<<<
+void MBWindowProject(float *point, float (*mat)[4], float *body, short *screen);
+===
+void MBWindowProject(float *point, float (*mat)[4], float *body, short *screen);
+void gdl_wide_window_project(float *point, float (*mat)[4], float *body, short *screen);
+#define MBWindowProject gdl_wide_window_project /* src/game/patches.txt */
+>>>
+
+@@ src/code/game/camera.18.c
+<<<
+void MBWindowProject(float *point, float (*mat)[4], float *body, short *screen);
+===
+void MBWindowProject(float *point, float (*mat)[4], float *body, short *screen);
+void gdl_wide_window_project(float *point, float (*mat)[4], float *body, short *screen);
+#define MBWindowProject gdl_wide_window_project /* src/game/patches.txt */
+>>>
+
+# Widescreen drawing beside the game's own view tests (src/game/wide_hold.c,
+# docs/pc-settings.md). pbTreeTraverse culls models against the wide
+# picture's side planes and holds back enemies that wait or idle outside the
+# 4:3 view; the game's tests, and the particle test (it decides whether a
+# particle system emits, which draws on the game's rand), keep the game's
+# planes, so the game plays the same at every aspect.
+@@ src/code/mb/mb_camera.c
+<<<
+int MBWorldSphereVisible(float *center_w, float radius)
+===
+/* MBWorldSphereClip against given side planes (src/game/patches.txt). */
+int gdl_sphere_clip_planes(const float *center_w, float radius, float sin_x, float cos_x)
+{
+    float center_v[4];
+    PBGLOBAL *pbg_p = pbg;
+    MBV_WINDOW *w;
+    float d, v;
+
+    pbApplyMatrix(center_v, (float *)center_w, ((MBV_WINDOW *)pbg_p->cwin_p)->camera);
+    w = (MBV_WINDOW *)pbg_p->cwin_p;
+    if (w->near_z - radius > center_v[2])
+        return 6;
+    if (radius + w->far_z < center_v[2])
+        return 5;
+    d = center_v[2] * sin_x + radius;
+    v = center_v[0] * cos_x;
+    if (v > d)
+        return 2;
+    if (v < -d)
+        return 1;
+    d = center_v[2] * w->hva_sin_y + radius;
+    v = center_v[1] * w->hva_cos_y;
+    if (v > d)
+        return 3;
+    if (v < -d)
+        return 4;
+    return 0;
+}
+
+void gdl_view_side_planes(float *sin_x, float *cos_x)
+{
+    MBV_WINDOW *w = (MBV_WINDOW *)pbg->cwin_p;
+
+    *sin_x = w->hva_sin_x;
+    *cos_x = w->hva_cos_x;
+}
+
+int MBWorldSphereVisible(float *center_w, float radius)
+>>>
+
+@@ src/code/mb/mb_objects.c
+<<<
+    int invis = !MBWorldSphereVisible(mat[3], ro->BndRad);
+===
+    int gdl_wide_draw_visible(struct mbnode *node, float *center_w, float radius); /* patches.txt */
+    int invis = !gdl_wide_draw_visible(node, mat[3], ro->BndRad);
+>>>
+
+@@ src/code/mb/pb_tree.c
+<<<
+    pbNextTexPage();
+    pbLoadPalettes();
+    pbLoadLightMaps();
+    pbPageEnd(0);
+    pbTraverseDrawObjects(MBNodeHead, 0, 1);
+    nBlit = 0;
+    pbPageEnd(1);
+===
+    {
+        void gdl_wide_draw_begin(void); /* src/game/patches.txt */
+        gdl_wide_draw_begin();
+    }
+    pbNextTexPage();
+    pbLoadPalettes();
+    pbLoadLightMaps();
+    pbPageEnd(0);
+    pbTraverseDrawObjects(MBNodeHead, 0, 1);
+    nBlit = 0;
+    pbPageEnd(1);
+    {
+        void gdl_wide_draw_end(void); /* src/game/patches.txt */
+        gdl_wide_draw_end();
+    }
+>>>
+
+# A texture animation copies one model's ROMTEX into another's slot
+# (MBSetRomTexture, MBCopyTexture: the Jester's bomb flickers through a
+# second model's frames). On the 64-bit builds TexBase stays an offset from
+# its own model's tex_start (pb_texture_rest.cpp), so a copy has to be read
+# against the model it came from, or the bomb draws another model's bytes as
+# a grey square (2026-11-23). Rebasing the offset onto the destination at
+# copy time broke when the source model was later loaded again elsewhere:
+# waves 0x203 and 0x204 crashed in sXlatPalette (2026-11-26). So the copies
+# keep the source's offset and note the source model per destination slot,
+# and pbLoadTex adds that model's tex_start as it is when the texture loads;
+# pbSetupTexture forgets a model's notes when the model is set up again.
+# On the 32-bit builds TexBase is a pointer and nothing changes.
+@@ src/code/mb/mb_struct.c
+<<<
+void MBSetRomTexture(unsigned int texidx, ROMTEX *texptr)
+{
+===
+#if !GDL_PTR32
+/* src/game/patches.txt: which model each copied ROMTEX's TexBase counts
+ * from, by destination texidx (open addressing; model + 1, 0 = its own). */
+#define GDL_RTSRC_N 8192
+static unsigned int gdl_rtsrc_key[GDL_RTSRC_N];   /* texidx + 1, 0 = empty */
+static unsigned char gdl_rtsrc_model[GDL_RTSRC_N];
+
+static unsigned int *gdl_rtsrc_slot(unsigned int texidx, int add)
+{
+    unsigned int h = (texidx * 2654435761u) % GDL_RTSRC_N;
+    unsigned int n;
+
+    for (n = 0; n < GDL_RTSRC_N; n++, h = (h + 1) % GDL_RTSRC_N) {
+        if (gdl_rtsrc_key[h] == texidx + 1)
+            return &gdl_rtsrc_key[h];
+        if (!gdl_rtsrc_key[h]) {
+            if (!add)
+                return 0;
+            gdl_rtsrc_key[h] = texidx + 1;
+            gdl_rtsrc_model[h] = 0;
+            return &gdl_rtsrc_key[h];
+        }
+    }
+    return 0;
+}
+
+/* The model TexBase of slot texidx counts from. */
+static int gdl_rtsrc_model_of(unsigned int texidx)
+{
+    unsigned int *k = gdl_rtsrc_slot(texidx, 0);
+
+    if (k && gdl_rtsrc_model[k - gdl_rtsrc_key])
+        return gdl_rtsrc_model[k - gdl_rtsrc_key] - 1;
+    return (int)(texidx >> 16);
+}
+
+/* Slot texidx now holds a copy of rt (somewhere in a model's romtexs). */
+static void gdl_rtsrc_note(unsigned int texidx, const ROMTEX *rt)
+{
+    MBV_MODEL *m = (MBV_MODEL *)pbg->model_p;
+    unsigned int *k;
+    int i, from = -1;
+
+    for (i = 0; i < (int)(sizeof(m->info) / sizeof(m->info[0])); i++) {
+        MODELHEADER *h = m->info[i].header;
+        if (h && h->romtexs && rt >= h->romtexs && rt < h->romtexs + h->romtex_cnt) {
+            from = gdl_rtsrc_model_of(((unsigned int)i << 16) | (unsigned int)(rt - h->romtexs));
+            break;
+        }
+    }
+    if (from < 0)
+        return;     /* not a model's texture: the bytes came as they are */
+    k = gdl_rtsrc_slot(texidx, from != (int)(texidx >> 16));
+    if (k)
+        gdl_rtsrc_model[k - gdl_rtsrc_key] = from != (int)(texidx >> 16) ? (unsigned char)(from + 1) : 0;
+}
+
+/* pbLoadTex: the tex_start slot texidx's TexBase counts from. */
+unsigned int *gdl_romtex_tex_start(unsigned int texidx)
+{
+    return ((MBV_MODEL *)pbg->model_p)->info[gdl_rtsrc_model_of(texidx)].header->tex_start;
+}
+
+/* pbSetupTexture: model's slots hold its own textures again. */
+void gdl_romtex_forget_model(int model)
+{
+    unsigned int n;
+
+    for (n = 0; n < GDL_RTSRC_N; n++)
+        if (gdl_rtsrc_key[n] && ((gdl_rtsrc_key[n] - 1) >> 16) == (unsigned int)model)
+            gdl_rtsrc_model[n] = 0;
+}
+#endif
+
+void MBSetRomTexture(unsigned int texidx, ROMTEX *texptr)
+{
+>>>
+
+@@ src/code/mb/mb_struct.c
+<<<
+    *rt = *texptr;
+    rt->Flags = flags;
+    rt->TexShiftIdx = shift;
+===
+    *rt = *texptr;
+#if !GDL_PTR32
+    gdl_rtsrc_note(texidx, texptr); /* src/game/patches.txt */
+#endif
+    rt->Flags = flags;
+    rt->TexShiftIdx = shift;
+>>>
+
+@@ src/code/mb/mb_struct.c
+<<<
+    *dst = *src;
+===
+    *dst = *src;
+#if !GDL_PTR32
+    gdl_rtsrc_note(dstidx, src); /* src/game/patches.txt */
+#endif
+>>>
+
+@@ src/code/mb/pb_texture_rest.cpp
+<<<
+    image_base = (uintptr_t)g->model_p->info[model].header->tex_start + rt->TexBase;
+===
+    image_base = (uintptr_t)gdl_romtex_tex_start(texidx) + rt->TexBase; /* src/game/patches.txt */
+>>>
+
+@@ src/code/mb/pb_texture_rest.cpp
+<<<
+    if (info->unready > 7)
+        return;
+#if GDL_PTR32
+    base = (uintptr_t)header->tex_start;
+#endif
+===
+    if (info->unready > 7)
+        return;
+#if GDL_PTR32
+    base = (uintptr_t)header->tex_start;
+#else
+    gdl_romtex_forget_model(model); /* src/game/patches.txt */
+#endif
+>>>
+
+@@ src/code/mb/pb_texture_rest.cpp
+<<<
+extern "C" void pbSetupTexture(int model)
+{
+===
+#if !GDL_PTR32
+extern "C" unsigned int *gdl_romtex_tex_start(unsigned int texidx); /* src/game/patches.txt (mb_struct.c) */
+extern "C" void gdl_romtex_forget_model(int model);
+#endif
+extern "C" void pbSetupTexture(int model)
+{
+>>>
+
+# critter_3_whole.c now includes mb/mb_model.h, which brings in
+# shared/fakelib.h's `void AudioEndGame(void)` (the empty function many
+# stubs fold into); its own varargs extern then conflicts, which GCC (the
+# Switch build) rejects. Call it through a cast, as mb/ml_lane.h does
+# (decomp d42bfc74, 2026-11-26).
+@@ src/code/game/critter_3_whole.c
+<<<
+extern void AudioEndGame(char *fmt, ...);
+===
+#define AudioEndGame ((void (*)(char *, ...))AudioEndGame) /* src/game/patches.txt */
+>>>
+
+# g3dmain.5.cpp writes the file's pad-array initialisers as plain functions
+# that call gcontrolpad's constructor by name, which MSVC allows and GCC
+# (the Switch build) rejects. Placement new runs the same constructor
+# (decomp 84498163, 2026-11-26).
+@@ src/code/g3dmain.5.cpp
+<<<
+#include "shell3d/gcontrolpads.h"
+===
+#include "shell3d/gcontrolpads.h"
+#include <new> /* placement new (src/game/patches.txt) */
+>>>
+@@ src/code/g3dmain.5.cpp
+<<<
+        ((gcontrolpad *)p)->gcontrolpad::gcontrolpad();
+        p += 12;
+===
+        new (p) gcontrolpad; /* src/game/patches.txt */
+        p += 12;
+>>>
+@@ src/code/g3dmain.5.cpp
+<<<
+        ((gcontrolpad *)p)->gcontrolpad::gcontrolpad();
+        p += 8;
+===
+        new (p) gcontrolpad; /* src/game/patches.txt */
+        p += 8;
+>>>

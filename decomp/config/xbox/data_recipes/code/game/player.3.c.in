@@ -1,0 +1,194 @@
+#@ datagen 1
+#@ unit src/data/code/game/player.3.c .data 0x00123788 0x00123BE4
+#@ var mini_inv_items 0x00123788 0x384
+#@ var mini_inv_item_count 0x00123B0C 0xC
+#@ var player_desc 0x00123B18 0x48
+#@ var lbl_00123B60 0x00123B60 0x44
+#@ var lbl_00123BA4 0x00123BA4 0x4
+#@ var lbl_00123BA8 0x00123BA8 0x4
+#@ var lbl_00123BAC 0x00123BAC 0x4
+#@ var lbl_00123BB0 0x00123BB0 0x4
+#@ var player_color 0x00123BB4 0x10
+#@ var lbl_00123BC4 0x00123BC4 0x4
+#@ var lbl_00123BC8 0x00123BC8 0x4
+#@ var lbl_00123BCC 0x00123BCC 0x4
+#@ var lbl_00123BD0 0x00123BD0 0x4
+#@ var lbl_00123BD4 0x00123BD4 0x10
+/* Initialised data of code/game/player.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+/* player.h's mini_inv_item; the header's mini_inv_item_count is an int,
+ * where this unit has the PDB's three words. */
+struct mini_inv_item {
+    int type;                                    /* 0x0 */
+    int specialflags;                            /* 0x4 */
+    char *name;                                  /* 0x8 */
+};
+
+extern char lbl_00123424[];
+extern char lbl_00123430[];
+extern char lbl_00123438[];
+extern char lbl_00123444[];
+extern char lbl_00123450[];
+extern char lbl_0012345C[];
+extern char lbl_00123468[];
+extern char lbl_00123478[];
+extern char lbl_00123480[];
+extern char lbl_00123488[];
+extern char lbl_00123494[];
+extern char lbl_0012349C[];
+extern char lbl_001234A8[];
+extern char lbl_001234B4[];
+extern char lbl_001234C0[];
+extern char lbl_001234CC[];
+extern char lbl_001234D4[];
+extern char lbl_001234DC[];
+extern char lbl_001234E4[];
+extern char lbl_001234EC[];
+extern char lbl_001234F4[];
+extern char lbl_00123500[];
+extern char lbl_0012350C[];
+extern char lbl_00123518[];
+extern char lbl_00123524[];
+extern char lbl_00123534[];
+extern char lbl_00123540[];
+extern char lbl_00123550[];
+extern char lbl_0012355C[];
+extern char lbl_00123568[];
+extern char lbl_00123578[];
+extern char lbl_00123584[];
+extern char lbl_00123594[];
+extern char lbl_001235A0[];
+extern char lbl_001235B0[];
+extern char lbl_001235C4[];
+extern char lbl_001235D4[];
+extern char lbl_001235E0[];
+extern char lbl_001235EC[];
+extern char lbl_001235F8[];
+extern char lbl_00123604[];
+extern char lbl_00123614[];
+extern char lbl_00123624[];
+extern char lbl_00123630[];
+extern char lbl_0012363C[];
+extern char lbl_00123648[];
+extern char lbl_00123650[];
+extern char lbl_0012365C[];
+extern char lbl_00123664[];
+extern char lbl_0012366C[];
+extern char lbl_00123678[];
+extern char lbl_00123684[];
+extern char lbl_0012368C[];
+extern char lbl_00123694[];
+extern char lbl_0012369C[];
+extern char lbl_001236A8[];
+extern char lbl_001236B0[];
+extern char lbl_001236BC[];
+extern char lbl_001236C8[];
+extern char lbl_001236D4[];
+extern char lbl_001236E4[];
+extern char lbl_001236F0[];
+extern char lbl_001236FC[];
+extern char lbl_00123704[];
+extern char lbl_00123714[];
+extern char lbl_00123724[];
+extern char lbl_00123734[];
+extern char lbl_0012373C[];
+extern char lbl_00123748[];
+extern char lbl_00123754[];
+extern char lbl_0012375C[];
+extern char lbl_00123764[];
+extern char lbl_0012376C[];
+extern char lbl_00123774[];
+extern char lbl_0012377C[];
+
+struct mini_inv_item mini_inv_items[0x4b] = {
+    {${u32@0x00123788:x}, ${u32@0x0012378C:x}, lbl_00123424},
+    {${u32@0x00123794:x}, ${u32@0x00123798:x}, lbl_00123430},
+    {${u32@0x001237A0:x}, ${u32@0x001237A4:x}, lbl_00123438},
+    {${u32@0x001237AC:x}, ${u32@0x001237B0:x}, lbl_00123444},
+    {${u32@0x001237B8:x}, ${u32@0x001237BC:x}, lbl_00123450},
+    {${u32@0x001237C4:x}, ${u32@0x001237C8:x}, lbl_0012345C},
+    {${u32@0x001237D0:x}, ${u32@0x001237D4:x}, lbl_00123468},
+    {${u32@0x001237DC:x}, ${u32@0x001237E0:x}, lbl_00123478},
+    {${u32@0x001237E8:x}, ${u32@0x001237EC:x}, lbl_00123480},
+    {${u32@0x001237F4:x}, ${u32@0x001237F8:x}, lbl_00123488},
+    {${u32@0x00123800:x}, ${u32@0x00123804:x}, lbl_00123494},
+    {${u32@0x0012380C:x}, ${u32@0x00123810:x}, lbl_0012349C},
+    {${u32@0x00123818:x}, ${u32@0x0012381C:x}, lbl_001234A8},
+    {${u32@0x00123824:x}, ${u32@0x00123828:x}, lbl_001234B4},
+    {${u32@0x00123830:x}, ${u32@0x00123834:x}, lbl_001234C0},
+    {${u32@0x0012383C:x}, ${u32@0x00123840:x}, lbl_001234CC},
+    {${u32@0x00123848:x}, ${u32@0x0012384C:x}, lbl_001234D4},
+    {${u32@0x00123854:x}, ${u32@0x00123858:x}, lbl_001234DC},
+    {${u32@0x00123860:x}, ${u32@0x00123864:x}, lbl_001234E4},
+    {${u32@0x0012386C:x}, ${u32@0x00123870:x}, lbl_001234EC},
+    {${u32@0x00123878:x}, ${u32@0x0012387C:x}, lbl_001234F4},
+    {${u32@0x00123884:x}, ${u32@0x00123888:x}, lbl_00123500},
+    {${u32@0x00123890:x}, ${u32@0x00123894:x}, lbl_0012350C},
+    {${u32@0x0012389C:x}, ${u32@0x001238A0:x}, lbl_00123518},
+    {${u32@0x001238A8:x}, ${u32@0x001238AC:x}, lbl_00123524},
+    {${u32@0x001238B4:x}, ${u32@0x001238B8:x}, lbl_00123534},
+    {${u32@0x001238C0:x}, ${u32@0x001238C4:x}, lbl_00123540},
+    {${u32@0x001238CC:x}, ${u32@0x001238D0:x}, lbl_00123550},
+    {${u32@0x001238D8:x}, ${u32@0x001238DC:x}, lbl_0012355C},
+    {${u32@0x001238E4:x}, ${u32@0x001238E8:x}, lbl_00123568},
+    {${u32@0x001238F0:x}, ${u32@0x001238F4:x}, lbl_00123578},
+    {${u32@0x001238FC:x}, ${u32@0x00123900:x}, lbl_00123584},
+    {${u32@0x00123908:x}, ${u32@0x0012390C:x}, lbl_00123594},
+    {${u32@0x00123914:x}, ${u32@0x00123918:x}, lbl_001235A0},
+    {${u32@0x00123920:x}, ${u32@0x00123924:x}, lbl_001235B0},
+    {${u32@0x0012392C:x}, ${u32@0x00123930:x}, lbl_001235C4},
+    {${u32@0x00123938:x}, ${u32@0x0012393C:x}, lbl_001235D4},
+    {${u32@0x00123944:x}, ${u32@0x00123948:x}, lbl_001235E0},
+    {${u32@0x00123950:x}, ${u32@0x00123954:x}, lbl_001235EC},
+    {${u32@0x0012395C:x}, ${u32@0x00123960:x}, lbl_001235F8},
+    {${u32@0x00123968:x}, ${u32@0x0012396C:x}, lbl_00123604},
+    {${u32@0x00123974:x}, ${u32@0x00123978:x}, lbl_00123614},
+    {${u32@0x00123980:x}, ${u32@0x00123984:x}, lbl_00123624},
+    {${u32@0x0012398C:x}, ${u32@0x00123990:x}, lbl_00123630},
+    {${u32@0x00123998:x}, ${u32@0x0012399C:x}, lbl_0012363C},
+    {${u32@0x001239A4:x}, ${u32@0x001239A8:x}, lbl_00123648},
+    {${u32@0x001239B0:x}, ${u32@0x001239B4:x}, lbl_00123650},
+    {${u32@0x001239BC:x}, ${u32@0x001239C0:x}, lbl_0012365C},
+    {${u32@0x001239C8:x}, ${u32@0x001239CC:x}, lbl_00123664},
+    {${u32@0x001239D4:x}, ${u32@0x001239D8:x}, lbl_0012366C},
+    {${u32@0x001239E0:x}, ${u32@0x001239E4:x}, lbl_00123678},
+    {${u32@0x001239EC:x}, ${u32@0x001239F0:x}, lbl_00123684},
+    {${u32@0x001239F8:x}, ${u32@0x001239FC:x}, lbl_0012368C},
+    {${u32@0x00123A04:x}, ${u32@0x00123A08:x}, lbl_00123694},
+    {${u32@0x00123A10:x}, ${u32@0x00123A14:x}, lbl_0012369C},
+    {${u32@0x00123A1C:x}, ${u32@0x00123A20:x}, lbl_001236A8},
+    {${u32@0x00123A28:x}, ${u32@0x00123A2C:x}, lbl_001236B0},
+    {${u32@0x00123A34:x}, ${u32@0x00123A38:x}, lbl_001236BC},
+    {${u32@0x00123A40:x}, ${u32@0x00123A44:x}, lbl_001236C8},
+    {${u32@0x00123A4C:x}, ${u32@0x00123A50:x}, lbl_001236D4},
+    {${u32@0x00123A58:x}, ${u32@0x00123A5C:x}, lbl_001236E4},
+    {${u32@0x00123A64:x}, ${u32@0x00123A68:x}, lbl_001236F0},
+    {${u32@0x00123A70:x}, ${u32@0x00123A74:x}, lbl_001236FC},
+    {${u32@0x00123A7C:x}, ${u32@0x00123A80:x}, lbl_00123704},
+    {${u32@0x00123A88:x}, ${u32@0x00123A8C:x}, lbl_00123714},
+    {${u32@0x00123A94:x}, ${u32@0x00123A98:x}, lbl_00123724},
+    {${u32@0x00123AA0:x}, ${u32@0x00123AA4:x}, lbl_00123734},
+    {${u32@0x00123AAC:x}, ${u32@0x00123AB0:x}, lbl_0012373C},
+    {${u32@0x00123AB8:x}, ${u32@0x00123ABC:x}, lbl_00123748},
+    {${u32@0x00123AC4:x}, ${u32@0x00123AC8:x}, lbl_00123754},
+    {${u32@0x00123AD0:x}, ${u32@0x00123AD4:x}, lbl_0012375C},
+    {${u32@0x00123ADC:x}, ${u32@0x00123AE0:x}, lbl_00123764},
+    {${u32@0x00123AE8:x}, ${u32@0x00123AEC:x}, lbl_0012376C},
+    {${u32@0x00123AF4:x}, ${u32@0x00123AF8:x}, lbl_00123774},
+    {${u32@0x00123B00:x}, ${u32@0x00123B04:x}, lbl_0012377C},
+}; /* type not in the PDB */
+unsigned int mini_inv_item_count[0x3] = {${u32@0x00123B0C:x}, ${u32@0x00123B10:x}, ${u32@0x00123B14:x}}; /* type not in the PDB */
+char player_desc[0x12][4] = {${str3@0x00123B18}, ${str3@0x00123B1C}, ${str3@0x00123B20}, ${str3@0x00123B24}, ${str3@0x00123B28}, ${str3@0x00123B2C}, ${str3@0x00123B30}, ${str3@0x00123B34}, ${str3@0x00123B38}, ${str3@0x00123B3C}, ${str3@0x00123B40}, ${str3@0x00123B44}, ${str3@0x00123B48}, ${str3@0x00123B4C}, ${str3@0x00123B50}, ${str3@0x00123B54}, ${str3@0x00123B58}, ""}; /* 4-byte text, not addresses */
+char lbl_00123B60[0x11][4] = {${str3@0x00123B60}, ${str3@0x00123B64}, ${str3@0x00123B68}, ${str3@0x00123B6C}, ${str3@0x00123B70}, ${str3@0x00123B74}, ${str3@0x00123B78}, ${str3@0x00123B7C}, ${str3@0x00123B80}, ${str3@0x00123B84}, ${str3@0x00123B88}, ${str3@0x00123B8C}, ${str3@0x00123B90}, ${str3@0x00123B94}, ${str3@0x00123B98}, ${str3@0x00123B9C}, ${str3@0x00123BA0}}; /* 4-byte text, not addresses */
+char lbl_00123BA4[4] = ${str3@0x00123BA4}; /* 4-byte text, not addresses */
+char lbl_00123BA8[4] = ${str3@0x00123BA8}; /* 4-byte text, not addresses */
+char lbl_00123BAC[4] = ${str3@0x00123BAC}; /* 4-byte text, not addresses */
+char lbl_00123BB0[4] = ${str3@0x00123BB0}; /* 4-byte text, not addresses */
+char *player_color[0x4] = {lbl_00123BA4, lbl_00123BA8, lbl_00123BAC, lbl_00123BB0}; /* not in the PDB; every word is an address or 0, so a pointer table */
+char lbl_00123BC4[4] = ${str3@0x00123BC4}; /* 4-byte text, not addresses */
+char lbl_00123BC8[4] = ${str3@0x00123BC8}; /* 4-byte text, not addresses */
+char lbl_00123BCC[4] = ${str3@0x00123BCC}; /* 4-byte text, not addresses */
+char lbl_00123BD0[4] = ${str3@0x00123BD0}; /* 4-byte text, not addresses */
+char *lbl_00123BD4[0x4] = {lbl_00123BC4, lbl_00123BC8, lbl_00123BCC, lbl_00123BD0}; /* not in the PDB; every word is an address or 0, so a pointer table */

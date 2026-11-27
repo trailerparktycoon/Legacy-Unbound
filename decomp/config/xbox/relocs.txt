@@ -1,0 +1,286 @@
+# Relocation overrides for tools/scripts/relocs.py (docs/build.md):
+# 0xSITE = none drops a false pointer, 0xSITE = 0xTARGET adds a missed DIR32.
+
+# Data words that happen to land on an instruction start inside a compiled
+# unit; nothing refers to those places as code.
+0x000DB930 = none  # DSOUND table value 0xA7093, the ret of pbResetScreen
+0x000DB970 = none  # DSOUND table value 0xA7093
+0x0011D784 = none  # .data value 0xA706F, padding after pbResetRender
+0x00BF2B94 = none  # DOLBY DSP code word 0x14D85, mid InitAnimInfo
+# Lane game-pz: sound ids pushed as immediates in sounds.c (AudioTentacle
+# 0x250001, AudioRockFall 0x32000D), not pointers.
+0x0008470D = none
+0x00084751 = none
+0x000DB98C = none  # DSOUND table value 0x8F496, mid sceVu0DivVectorXYZ
+0x000DB9A0 = none  # DSOUND table value 0x8F496
+0x000DB9B4 = none  # DSOUND table value 0x8F496
+0x000DB9C8 = none  # DSOUND table value 0x8F496
+0x000DB9D8 = none  # DSOUND table value 0x8F496
+0x000DB9EC = none  # DSOUND table value 0x8F496
+0x000DBA00 = none  # DSOUND table value 0x8F496
+0x000DBA10 = none  # DSOUND table value 0x8F496
+0x00BF3018 = none  # DOLBY DSP code word 0x8F496
+0x00BF3090 = none  # DOLBY DSP code word 0x8F48A, mid sceVu0DivVectorXYZ
+
+0x0003D188 = none  # switch byte table before init_enemy_vars, value 0xA0E0B (mid xyprintf)
+0x00116210 = none  # .rdata string bytes "t\r\n\0", value 0xA0D74 (mid xyprintf)
+0x0009D558 = none  # lane mb-ml: "lea esp, [esp]" padding in MBTreeSetColor, bytes read as 0x24A48D
+0x000FC568 = none  # WMVDEC data value 0x3B1E2, mid PlaceItemInGrid
+0x000FCF60 = none  # WMVDEC data value 0x3BBBB, mid NextDynGrid
+0x00102D94 = none  # WMVDEC data value 0x15A63, mid AtreeNodeInit
+0x000FD9F8 = none  # WMVDEC data value 0x3B152, mid InitDynGrid
+0x000FDC4C = none  # WMVDEC data value 0x3B1DD, mid PlaceItemInGrid
+0x00102DB0 = none  # WMVDEC data value 0x3B48D, padding before NextGridEnemy
+0x000FA92E = none  # WMVDEC data value 0x2C7FD, mid ClockOncePerFrame
+0x000FB238 = none  # WMVDEC data value 0x2C882, mid ClockOncePerFrame
+0x000FB35A = none  # WMVDEC data value 0x2C7FD
+0x000FB592 = none  # WMVDEC data value 0x2C7FD
+0x000FB7F0 = none  # WMVDEC data value 0x2C7FD
+0x000FB8D0 = none  # WMVDEC data value 0x2C7FD
+0x000FCCF8 = none  # WMVDEC data value 0x2C7FD
+0x0002C876 = none  # ClockOncePerFrame immediate 10000000 (ticks_elapsed), not a .bss pointer
+
+# Lane iop-cpp: WMVDEC and .data words whose values (0xAFFE0..0xB0014) fall
+# inside dcs.c's static fnameFormalize; nothing calls it from outside dcs.c.
+0x000FABE0 = none  # value 0xB0004
+0x000FB370 = none  # value 0xB0004
+0x000FC540 = none  # value 0xB0004
+0x000FC614 = none  # value 0xB0004
+0x000FD374 = none  # value 0xB0004
+0x000FD38C = none  # value 0xB0004
+0x000FD7B4 = none  # value 0xB0004
+0x000FD7F4 = none  # value 0xB0004
+0x000FD878 = none  # value 0xB0004
+0x000FE228 = none  # value 0xB0004
+0x000FE260 = none  # value 0xB0004
+0x000FE288 = none  # value 0xB0004
+0x000FE490 = none  # value 0xB0004
+0x00102E24 = none  # value 0xB000A
+0x00102FF0 = none  # value 0xB000A
+0x00103044 = none  # value 0xB000A
+0x00103094 = none  # value 0xB000A
+0x001030D4 = none  # value 0xB000A
+0x001034E8 = none  # value 0xB000A
+0x00103594 = none  # value 0xB000A
+0x00103740 = none  # value 0xB000A
+0x001037D0 = none  # value 0xB000A
+0x00103824 = none  # value 0xB000A
+0x00103874 = none  # value 0xB000A
+0x00103C64 = none  # value 0xB000A
+0x00103FC4 = none  # value 0xB000A
+0x001041AC = none  # value 0xB000A
+0x00104240 = none  # value 0xB000A
+0x001042B8 = none  # value 0xB000A
+0x00104300 = none  # value 0xB000A
+0x00105144 = none  # value 0xB000A
+0x00105608 = none  # value 0xB000A
+0x00106204 = none  # value 0xB000A
+0x00106650 = none  # value 0xB000A
+0x00106BC4 = none  # value 0xB000A
+0x00106C64 = none  # value 0xB000A
+0x00106F88 = none  # value 0xB000A
+0x00128390 = none  # value 0xB0000
+0x0012839C = none  # value 0xB0003
+0x001283BC = none  # value 0xB0004
+0x00128430 = none  # value 0xB0008
+0x00128434 = none  # value 0xB0008
+0x00128438 = none  # value 0xB0008
+0x0012843C = none  # value 0xB0008
+0x0012845C = none  # value 0xB0006
+0x001284BC = none  # value 0xB000A
+0x00128574 = none  # value 0xB0011
+0x0012857C = none  # value 0xB000D
+0x001285BC = none  # value 0xB0014
+
+# Lane game-go: WMVDEC data words that land inside items.c's 0x4C5F0 unit.
+0x000FBABC = none  # WMVDEC data value 0x4C6D1, mid LinkTriggerToCam
+0x000FCA84 = none  # WMVDEC data value 0x4C78A, mid LinkTriggerToCam
+0x000FCB4C = none  # WMVDEC data value 0x4C95C, padding after AddTransmitter
+0x000FCE50 = none  # WMVDEC data value 0x4C68C, mid LinkTriggerToCam
+0x000FD128 = none  # WMVDEC data value 0x4C727, mid LinkTriggerToCam
+0x000FD15C = none  # WMVDEC data value 0x4C60E, mid LinkTriggerToCam
+
+# Lane game-af: HealthMeterStart's `mov eax, 0x118C30` (boss.c's empty-desc
+# FG suffix string) was not recovered.
+0x0001CB08 = 0x00118C30
+
+# Lane game-af: WMVDEC table words 0x204FA-0x2052F land inside btext.c's
+# FindStringMessageSub (a C static now); nothing refers to them as code.
+0x000FA9D4 = none
+0x000FAA30 = none
+0x000FAC90 = none
+0x000FAF68 = none
+0x000FB3F4 = none
+0x000FB6EC = none
+0x000FBD2C = none
+
+# Lane game-af: btext.c's static StringInitSub (0x20010) and StringTextHeightSub
+# (0x207E0) are compiled now; these words only look like pointers into them
+# (immediates and table values 0x2xxxx).
+0x0002AABC = none  # 0x20102
+0x0003D8F4 = none  # 0x20100
+0x0003D900 = none  # 0x20100
+0x00049ADC = none  # 0x20100
+0x00049AE8 = none  # 0x20100
+0x00067E8C = none  # 0x20100
+0x00069BF4 = none  # 0x20200
+0x00082BFE = none  # 0x20010
+0x00085057 = none  # 0x20010
+0x000850C2 = none  # 0x20010
+0x000B08E4 = none  # 0x20100
+0x000DB614 = none  # 0x200C4
+0x000DBA98 = none  # 0x2088E
+0x000DBADC = none  # 0x2088E
+0x000FAEDC = none  # 0x20010
+0x000FB1A4 = none  # 0x20010
+0x000FB84C = none  # 0x20017
+0x000FC8F0 = none  # 0x20013
+0x000FCDDC = none  # 0x20017
+0x000FD0BC = none  # 0x20013
+0x00115E98 = none  # 0x20010
+0x0012A280 = none  # 0x20013
+0x0012A2F0 = none  # 0x20015
+0x0012A37C = none  # 0x20021
+0x0012A45C = none  # 0x2001F
+0x0012A494 = none  # 0x2001E
+0x0012A4CC = none  # 0x20017
+0x0012A814 = none  # 0x20025
+0x0012A830 = none  # 0x2002B
+0x0012A910 = none  # 0x2002A
+0x0012A9F0 = none  # 0x20030
+0x0012AB78 = none  # 0x20039
+0x0012AB94 = none  # 0x20035
+0x00131544 = none  # 0x20021
+0x00131554 = none  # 0x20025
+0x00131568 = none  # 0x2002A
+0x0013156C = none  # 0x2002B
+0x001315B8 = none  # 0x2003E
+0x001315BC = none  # 0x2003F
+0x00131634 = none  # 0x2005D
+0x001316AC = none  # 0x2007B
+0x0013174C = none  # 0x200A3
+0x00131760 = none  # 0x200A8
+0x00131764 = none  # 0x200A9
+0x00131768 = none  # 0x200AA
+0x0013177C = none  # 0x200AF
+0x00131798 = none  # 0x200B6
+0x001317B4 = none  # 0x200BD
+0x00BF3B98 = none  # 0x20150
+# StringInitSub's movsx from 0x1190C7 (the TEXT tag's last byte), missed.
+0x000200FE = 0x001190C7
+# Lane game-af: WMVDEC words 0x1B9B1, 0x1BA1A and 0x1B9E2 land inside auxscreen.c's
+# static delete_map_blits (compiled now); nothing refers to them as code.
+0x000FA454 = none
+0x000FD4EC = none
+0x000FE644 = none
+# Lane game-go: data words that land inside EnemyPickupItem (items.20.c).
+0x000DB70C = none  # DSOUND table value 0x50F8E
+0x00BF2B38 = none  # DOLBY DSP code word 0x50EC3
+0x00BF4748 = none  # DOLBY DSP code word 0x50F8B
+0x000FDF60 = none  # WMVDEC data word 0x3A83A, the padding after _ProcessCritterList
+# Lane iop-cpp: main's EH handler (.text$x 0xC06F6, reached only through
+# the push in main's prologue) loads its FuncInfo.
+0x000C06F7 = 0x001162AC
+# Lane game-af: MtapOpenPort's `mov ecx, [eax + _aiPadLastState]` (controls.c,
+# aiPadLastState[i * 4] with eax = i << 4); the decoder misses the DIR32.
+0x0002FFFE = 0x001347BC
+# Lane match-switch: pYes in memcard.c's .data is the text "Yes" (0x736559),
+# which falls inside sTempARAMSimulation; not a pointer.
+0x0011F0A8 = none
+# Lane match-switch: the same "Yes" text (0x736559) in options.c and select.c
+# .data (quitlevel, quitgame, sel_yesno); not pointers.
+0x00121C6C = none
+0x00121ECC = none
+0x00125F48 = none
+
+# Lane match-switch: enemy_table's desc and prefix text (enemy.c .data),
+# not pointers.
+0x0011C334 = none
+0x0011C344 = none
+0x0011C358 = none
+0x0011C368 = none
+0x0011C37C = none
+0x0011C38C = none
+0x0011C3A0 = none
+0x0011C3B0 = none
+0x0011C3C4 = none
+0x0011C3D4 = none
+0x0011C3E8 = none
+0x0011C3F8 = none
+0x0011C40C = none
+0x0011C41C = none
+0x0011C430 = none
+0x0011C440 = none
+0x0011C454 = none
+0x0011C464 = none
+0x0011C478 = none
+0x0011C488 = none
+0x0011C49C = none
+0x0011C4AC = none
+0x0011C4C0 = none
+0x0011C4D0 = none
+0x0011C4E4 = none
+0x0011C4F4 = none
+0x0011C508 = none
+0x0011C518 = none
+0x0011C52C = none
+0x0011C53C = none
+0x0011C550 = none
+0x0011C560 = none
+0x0011C574 = none
+0x0011C584 = none
+0x0011C598 = none
+0x0011C5A8 = none
+0x0011C5BC = none
+0x0011C5CC = none
+0x0011C5E0 = none
+0x0011C5F0 = none
+0x0011C604 = none
+0x0011C614 = none
+0x0011C628 = none
+0x0011C638 = none
+0x0011C64C = none
+0x0011C65C = none
+0x0011C670 = none
+0x0011C680 = none
+0x0011C694 = none
+0x0011C6A4 = none
+0x0011C6B8 = none
+0x0011C6C8 = none
+0x0011C700 = none
+0x0011C710 = none
+0x0011C790 = none
+0x0011C7A0 = none
+0x0011C7B8 = none
+0x0011C7C4 = none
+0x0011C800 = none
+0x0011C8FC = none
+0x0011C920 = none
+
+# .rdata units (rdataunit.py): numbers recovery took for pointers
+0x001143C8 = none  # word 0x40260 in g3dmain.obj
+0x001143D0 = none  # word 0x40268 in g3dmain.obj
+0x001143D8 = none  # word 0x40270 in g3dmain.obj
+0x001143E0 = none  # word 0x40278 in g3dmain.obj
+0x001143E4 = none  # word 0x4027c in g3dmain.obj
+0x001143F8 = none  # word 0x40a68 in g3dmain.obj
+0x00114404 = none  # word 0x40a74 in g3dmain.obj
+0x00114424 = none  # word 0x40a94 in g3dmain.obj
+0x00114430 = none  # word 0x40aa0 in g3dmain.obj
+0x0011443C = none  # word 0x40aac in g3dmain.obj
+0x0011444C = none  # word 0x40abc in g3dmain.obj
+0x00114478 = none  # word 0x41e24 in g3dmain.obj
+0x00114480 = none  # word 0x41e44 in g3dmain.obj
+0x00114488 = none  # word 0x41e4c in g3dmain.obj
+0x001144B0 = none  # word 0x4033c in g3dmain.obj
+0x001144D8 = none  # word 0x40374 in g3dmain.obj
+0x001144FC = none  # word 0x40384 in g3dmain.obj
+0x00114500 = none  # word 0x40388 in g3dmain.obj
+0x00114508 = none  # word 0x40334 in g3dmain.obj
+0x00114EA0 = none  # literal __real_3f00002000400080 0x400080 in mb_particle.obj
+0x00114EC0 = none  # literal __real_3f10002000400080 0x400080 in mb_particle.obj
+
+# Lane match-switch: Menu's item names in view.c's .data ("Objects" and
+# "Texture" end in "cts\0" and "ure\0"), not pointers.
+0x0012BB90 = none
+0x0012BB9C = none

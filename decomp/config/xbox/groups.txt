@@ -1,0 +1,8 @@
+# Grouped sections: from the address to the end of its section, the
+# original link's `section$x` contributions (docs/build.md, "Groups").
+#
+# .text$x: /GX exception funclets, after all of .text.
+.text$x     0x000C06E0
+# .rdata$x: /GX exception tables (.xdata$x, merged into .rdata). The first
+# is main's unwind map at 0x1162A4, which its FuncInfo at 0x1162AC points to.
+.rdata$x    0x001162A4

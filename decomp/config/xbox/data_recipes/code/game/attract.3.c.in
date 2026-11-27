@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/attract.3.c .data 0x00117474 0x00117498
+#@ var screenblitxy 0x00117474 0x24
+/* Initialised data of code/game/attract.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int screenblitxy[0x9] = {${u32@0x00117474:x}, ${u32@0x00117478:x}, ${u32@0x0011747C:x}, ${u32@0x00117480:x}, ${u32@0x00117484:x}, ${u32@0x00117488:x}, ${u32@0x0011748C:x}, ${u32@0x00117490:x}, ${u32@0x00117494:x}}; /* type not in the PDB */

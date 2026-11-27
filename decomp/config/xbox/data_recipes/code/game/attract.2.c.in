@@ -1,0 +1,29 @@
+#@ datagen 1
+#@ unit src/data/code/game/attract.2.c .data 0x001173F8 0x00117448
+#@ var attract_movies 0x001173F8 0x50
+/* Initialised data of code/game/attract.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_00117358[];
+extern char lbl_00117360[];
+extern char lbl_00117368[];
+extern char lbl_00117370[];
+extern char lbl_00117378[];
+extern char lbl_00117380[];
+extern char lbl_00117388[];
+extern char lbl_00117390[];
+extern char lbl_00117398[];
+extern char lbl_001173A0[];
+extern char lbl_001173A8[];
+extern char lbl_001173B0[];
+extern char lbl_001173B8[];
+extern char lbl_001173C0[];
+extern char lbl_001173C8[];
+extern char lbl_001173D0[];
+extern char lbl_001173D8[];
+extern char lbl_001173E0[];
+extern char lbl_001173E8[];
+extern char lbl_001173F0[];
+
+char *attract_movies[0x4][0x5] = {lbl_00117358, lbl_00117360, lbl_00117368, lbl_00117370, lbl_00117378, lbl_00117380, lbl_00117388, lbl_00117390, lbl_00117398, lbl_001173A0, lbl_001173A8, lbl_001173B0, lbl_001173B8, lbl_001173C0, lbl_001173C8, lbl_001173D0, lbl_001173D8, lbl_001173E0, lbl_001173E8, lbl_001173F0}; /* PDB type */

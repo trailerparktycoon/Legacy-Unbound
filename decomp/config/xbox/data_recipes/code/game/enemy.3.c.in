@@ -1,0 +1,24 @@
+#@ datagen 1
+#@ unit src/data/code/game/enemy.3.c .data 0x0011CBF0 0x0011CD30
+#@ var state_tab 0x0011CBF0 0x30
+#@ var ene_height 0x0011CC20 0x88
+#@ var ene_width 0x0011CCA8 0x88
+/* Initialised data of code/game/enemy.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0011CB84[];
+extern char lbl_0011CB90[];
+extern char lbl_0011CB98[];
+extern char lbl_0011CBA0[];
+extern char lbl_0011CBA8[];
+extern char lbl_0011CBB8[];
+extern char lbl_0011CBC0[];
+extern char lbl_0011CBCC[];
+extern char lbl_0011CBD4[];
+extern char lbl_0011CBE0[];
+extern char lbl_0011CBE8[];
+
+char *state_tab[0xc] = {lbl_0011CB84, lbl_0011CB90, lbl_0011CB98, lbl_0011CBA0, lbl_0011CBA8, lbl_0011CBB8, lbl_0011CBC0, lbl_0011CBCC, lbl_0011CBD4, lbl_0011CBE0, lbl_0011CBE8, ${u32@0x0011CC1C:d}}; /* not in the PDB; every word is an address or 0, so a pointer table */
+unsigned int ene_height[0x22] = {${u32@0x0011CC20:x}, ${u32@0x0011CC24:x}, ${u32@0x0011CC28:x}, ${u32@0x0011CC2C:x}, ${u32@0x0011CC30:x}, ${u32@0x0011CC34:x}, ${u32@0x0011CC38:x}, ${u32@0x0011CC3C:x}, ${u32@0x0011CC40:x}, ${u32@0x0011CC44:x}, ${u32@0x0011CC48:x}, ${u32@0x0011CC4C:x}, ${u32@0x0011CC50:x}, ${u32@0x0011CC54:x}, ${u32@0x0011CC58:x}, ${u32@0x0011CC5C:x}, ${u32@0x0011CC60:x}, ${u32@0x0011CC64:x}, ${u32@0x0011CC68:x}, ${u32@0x0011CC6C:x}, ${u32@0x0011CC70:x}, ${u32@0x0011CC74:x}, ${u32@0x0011CC78:x}, ${u32@0x0011CC7C:x}, ${u32@0x0011CC80:x}, ${u32@0x0011CC84:x}, ${u32@0x0011CC88:x}, ${u32@0x0011CC8C:x}, ${u32@0x0011CC90:x}, ${u32@0x0011CC94:x}, ${u32@0x0011CC98:x}, ${u32@0x0011CC9C:x}, ${u32@0x0011CCA0:x}, ${u32@0x0011CCA4:x}}; /* type not in the PDB */
+unsigned int ene_width[0x22] = {${u32@0x0011CCA8:x}, ${u32@0x0011CCAC:x}, ${u32@0x0011CCB0:x}, ${u32@0x0011CCB4:x}, ${u32@0x0011CCB8:x}, ${u32@0x0011CCBC:x}, ${u32@0x0011CCC0:x}, ${u32@0x0011CCC4:x}, ${u32@0x0011CCC8:x}, ${u32@0x0011CCCC:x}, ${u32@0x0011CCD0:x}, ${u32@0x0011CCD4:x}, ${u32@0x0011CCD8:x}, ${u32@0x0011CCDC:x}, ${u32@0x0011CCE0:x}, ${u32@0x0011CCE4:x}, ${u32@0x0011CCE8:x}, ${u32@0x0011CCEC:x}, ${u32@0x0011CCF0:x}, ${u32@0x0011CCF4:x}, ${u32@0x0011CCF8:x}, ${u32@0x0011CCFC:x}, ${u32@0x0011CD00:x}, ${u32@0x0011CD04:x}, ${u32@0x0011CD08:x}, ${u32@0x0011CD0C:x}, ${u32@0x0011CD10:x}, ${u32@0x0011CD14:x}, ${u32@0x0011CD18:x}, ${u32@0x0011CD1C:x}, ${u32@0x0011CD20:x}, ${u32@0x0011CD24:x}, ${u32@0x0011CD28:x}, ${u32@0x0011CD2C:x}}; /* type not in the PDB */

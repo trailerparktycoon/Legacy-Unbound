@@ -1,0 +1,16 @@
+#@ datagen 1
+#@ unit src/data/code/game/sfx.c .data 0x001267C8 0x00126860
+#@ var fw_color 0x001267C8 0x18
+#@ var light_color 0x001267E0 0x54
+#@ var pclr_idx 0x00126834 0x10
+#@ var mclr_idx 0x00126844 0x14
+#@ var SfxId 0x00126858 0x8
+/* Initialised data of code/game/sfx.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int fw_color[0x6] = {${u32@0x001267C8:d}, ${u32@0x001267CC:d}, ${u32@0x001267D0:d}, ${u32@0x001267D4:d}, ${u32@0x001267D8:d}, ${u32@0x001267DC:d}};
+unsigned int light_color[0x15] = {${u32@0x001267E0:x}, ${u32@0x001267E4:x}, ${u32@0x001267E8:x}, ${u32@0x001267EC:x}, ${u32@0x001267F0:x}, ${u32@0x001267F4:x}, ${u32@0x001267F8:x}, ${u32@0x001267FC:x}, ${u32@0x00126800:x}, ${u32@0x00126804:x}, ${u32@0x00126808:x}, ${u32@0x0012680C:x}, ${u32@0x00126810:x}, ${u32@0x00126814:x}, ${u32@0x00126818:x}, ${u32@0x0012681C:x}, ${u32@0x00126820:x}, ${u32@0x00126824:x}, ${u32@0x00126828:x}, ${u32@0x0012682C:x}, ${u32@0x00126830:x}}; /* float[0x3][0x7] */
+int pclr_idx[0x4] = {${u32@0x00126834:d}, ${u32@0x00126838:d}, ${u32@0x0012683C:d}, ${u32@0x00126840:d}};
+int mclr_idx[0x5] = {${u32@0x00126844:d}, ${u32@0x00126848:d}, ${u32@0x0012684C:d}, ${u32@0x00126850:d}, ${u32@0x00126854:d}};
+unsigned int SfxId[0x2] = {${u32@0x00126858:x}, ${u32@0x0012685C:x}}; /* type not in the PDB */

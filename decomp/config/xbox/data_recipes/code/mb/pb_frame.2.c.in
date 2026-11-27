@@ -1,0 +1,14 @@
+#@ datagen 1
+#@ unit src/data/code/mb/pb_frame.2.c .data 0x0012EF00 0x0012EF10
+#@ var video_mode_max 0x0012EF00 0x4
+#@ var video_standard 0x0012EF04 0x4
+#@ var video_width 0x0012EF08 0x4
+#@ var video_height 0x0012EF0C 0x4
+/* Initialised data of code/mb/pb_frame.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int video_mode_max[0x1] = {${u32@0x0012EF00:x}}; /* type not in the PDB */
+unsigned int video_standard[0x1] = {${u32@0x0012EF04:x}}; /* type not in the PDB */
+unsigned int video_width[0x1] = {${u32@0x0012EF08:x}}; /* type not in the PDB */
+unsigned int video_height[0x1] = {${u32@0x0012EF0C:x}}; /* type not in the PDB */

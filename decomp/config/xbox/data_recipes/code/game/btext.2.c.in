@@ -1,0 +1,16 @@
+#@ datagen 1
+#@ unit src/data/code/game/btext.2.c .data 0x00119268 0x0011927C
+#@ var hilite_color 0x00119268 0x4
+#@ var hilite_scale 0x0011926C 0x4
+#@ var hilite_fade 0x00119270 0x4
+#@ var hilite_fade_hold 0x00119274 0x4
+#@ var glow_font 0x00119278 0x4
+/* Initialised data of code/game/btext.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int hilite_color = ${u32@0x00119268:x}; /* numbers (colours), not addresses */
+unsigned int hilite_scale[0x1] = {${u32@0x0011926C:x}}; /* type not in the PDB */
+unsigned int hilite_fade[0x1] = {${u32@0x00119270:x}}; /* type not in the PDB */
+unsigned int hilite_fade_hold[0x1] = {${u32@0x00119274:x}}; /* type not in the PDB */
+unsigned int glow_font[0x1] = {${u32@0x00119278:x}}; /* type not in the PDB */

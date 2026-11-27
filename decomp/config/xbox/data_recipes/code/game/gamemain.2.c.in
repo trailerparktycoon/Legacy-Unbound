@@ -1,0 +1,16 @@
+#@ datagen 1
+#@ unit src/data/code/game/gamemain.2.c .data 0x0011D990 0x0011D9EC
+#@ var stat_lx 0x0011D990 0x10
+#@ var stat_cx 0x0011D9A0 0x10
+#@ var stat_rx 0x0011D9B0 0x10
+#@ var stat_ty 0x0011D9C0 0x10
+#@ var stat_yoff 0x0011D9D0 0x1C
+/* Initialised data of code/game/gamemain.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+int stat_lx[0x4] = {${u32@0x0011D990:d}, ${u32@0x0011D994:d}, ${u32@0x0011D998:d}, ${u32@0x0011D99C:d}};
+int stat_cx[0x4] = {${u32@0x0011D9A0:d}, ${u32@0x0011D9A4:d}, ${u32@0x0011D9A8:d}, ${u32@0x0011D9AC:d}};
+int stat_rx[0x4] = {${u32@0x0011D9B0:d}, ${u32@0x0011D9B4:d}, ${u32@0x0011D9B8:d}, ${u32@0x0011D9BC:d}};
+int stat_ty[0x4] = {${u32@0x0011D9C0:d}, ${u32@0x0011D9C4:d}, ${u32@0x0011D9C8:d}, ${u32@0x0011D9CC:d}};
+int stat_yoff[0x7] = {${u32@0x0011D9D0:d}, ${u32@0x0011D9D4:d}, ${u32@0x0011D9D8:d}, ${u32@0x0011D9DC:d}, ${u32@0x0011D9E0:d}, ${u32@0x0011D9E4:d}, ${u32@0x0011D9E8:d}};

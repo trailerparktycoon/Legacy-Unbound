@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/view.2.c .data 0x0012BCD0 0x0012BD40
+#@ var screen 0x0012BCD0 0x70
+/* Initialised data of code/game/view.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned short screen[0x38] = {${u16@0x0012BCD0:x}, ${u16@0x0012BCD2:x}, ${u16@0x0012BCD4:x}, ${u16@0x0012BCD6:x}, ${u16@0x0012BCD8:x}, ${u16@0x0012BCDA:x}, ${u16@0x0012BCDC:x}, ${u16@0x0012BCDE:x}, ${u16@0x0012BCE0:x}, ${u16@0x0012BCE2:x}, ${u16@0x0012BCE4:x}, ${u16@0x0012BCE6:x}, ${u16@0x0012BCE8:x}, ${u16@0x0012BCEA:x}, ${u16@0x0012BCEC:x}, ${u16@0x0012BCEE:x}, ${u16@0x0012BCF0:x}, ${u16@0x0012BCF2:x}, ${u16@0x0012BCF4:x}, ${u16@0x0012BCF6:x}, ${u16@0x0012BCF8:x}, ${u16@0x0012BCFA:x}, ${u16@0x0012BCFC:x}, ${u16@0x0012BCFE:x}, ${u16@0x0012BD00:x}, ${u16@0x0012BD02:x}, ${u16@0x0012BD04:x}, ${u16@0x0012BD06:x}, ${u16@0x0012BD08:x}, ${u16@0x0012BD0A:x}, ${u16@0x0012BD0C:x}, ${u16@0x0012BD0E:x}, ${u16@0x0012BD10:x}, ${u16@0x0012BD12:x}, ${u16@0x0012BD14:x}, ${u16@0x0012BD16:x}, ${u16@0x0012BD18:x}, ${u16@0x0012BD1A:x}, ${u16@0x0012BD1C:x}, ${u16@0x0012BD1E:x}, ${u16@0x0012BD20:x}, ${u16@0x0012BD22:x}, ${u16@0x0012BD24:x}, ${u16@0x0012BD26:x}, ${u16@0x0012BD28:x}, ${u16@0x0012BD2A:x}, ${u16@0x0012BD2C:x}, ${u16@0x0012BD2E:x}, ${u16@0x0012BD30:x}, ${u16@0x0012BD32:x}, ${u16@0x0012BD34:x}, ${u16@0x0012BD36:x}, ${u16@0x0012BD38:x}, ${u16@0x0012BD3A:x}, ${u16@0x0012BD3C:x}, ${u16@0x0012BD3E:x}}; /* short[0x2][0x4][0x7] */

@@ -1,0 +1,12 @@
+#@ datagen 1
+#@ unit src/data/code/mb/mb_model.c .data 0x0012CCB0 0x0012CCF0
+#@ var bad_model_romobjs 0x0012CCB0 0x40
+/* Initialised data of code/mb/mb_model.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+extern char lbl_0012CC98[];
+extern char bad_model_geom[];
+extern char bad_model_subobjs[];
+
+char *bad_model_romobjs[0x10] = {${u32@0x0012CCB0:d}, ${u32@0x0012CCB4:d}, ${u32@0x0012CCB8:d}, ${u32@0x0012CCBC:d}, ${u32@0x0012CCC0:d}, ${u32@0x0012CCC4:d}, bad_model_subobjs, bad_model_geom, ${u32@0x0012CCD0:d}, ${u32@0x0012CCD4:d}, ${u32@0x0012CCD8:d}, lbl_0012CC98, ${u32@0x0012CCE0:d}, ${u32@0x0012CCE4:d}, ${u32@0x0012CCE8:d}, ${u32@0x0012CCEC:d}}; /* not in the PDB; every word is an address or 0, so a pointer table */

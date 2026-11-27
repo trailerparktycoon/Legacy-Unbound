@@ -1,0 +1,18 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.19.c .data 0x001220E8 0x001221D0
+#@ var difficulty_options 0x001220E8 0xE8
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char optmenu_rgb_off[];
+extern char optmenu_rgb_on[];
+extern char optmenu_rgb_hi[];
+extern char lbl_001210B8[];
+extern char lbl_001210C4[];
+extern char difficulty_options_entries[];
+extern char lbl_001220D8[];
+
+OPTMENU difficulty_options = {${u32@0x001220E8:d}, ${f32@0x001220EC:g+f}, (void *)&lbl_001220D8, ${u32@0x001220F4:d}, ${i32@0x001220F8:d}, ${i32@0x001220FC:d}, ${i32@0x00122100:d}, (void *)&difficulty_options_entries, ${u32@0x00122108:d}, ${u32@0x0012210C:d}, (void *)&optmenu_rgb_off, (void *)&optmenu_rgb_on, (void *)&optmenu_rgb_hi, ${f32@0x0012211C:g+f}, (void *)&lbl_001210B8, ${f32@0x00122124:g+f}, ${i32@0x00122128:d}, (void *)&lbl_001210C4, ${i32@0x00122130:d}, ${u32@0x00122134:d}, ${u32@0x00122138:d}, ${u32@0x0012213C:d}, ${u32@0x00122140:d}, ${u32@0x00122144:d}, ${u32@0x00122148:d}, ${u32@0x0012214C:d}, ${u32@0x00122150:d}, ${u32@0x00122154:d}, ${u32@0x00122158:d}, ${u32@0x0012215C:d}, ${u32@0x00122160:d}, ${u32@0x00122164:d}, ${u32@0x00122168:d}, ${u32@0x0012216C:d}, ${u32@0x00122170:d}, ${u32@0x00122174:d}, ${u32@0x00122178:d}, ${u32@0x0012217C:d}, ${u32@0x00122180:d}, ${u16@0x00122184:d}, ${u16@0x00122186:d}, ${u16@0x00122188:d}, ${u8@0x0012218A:d}, ${u8@0x0012218B:x}, ${f32@0x0012218C:g+f}, ${f32@0x00122190:g+f}, ${u16@0x00122194:d}, ${u16@0x00122196:d}, ${f32@0x00122198:g+f}, ${f32@0x0012219C:g+f}, ${f32@0x001221A0:g+f}, ${f32@0x001221A4:g+f}, ${f32@0x001221A8:g+f}, ${u16@0x001221AC:d}, ${u16@0x001221AE:x}, ${u32@0x001221B0:d}, ${u32@0x001221B4:d}, ${u32@0x001221B8:d}, ${u32@0x001221BC:d}, ${u32@0x001221C0:d}, ${u32@0x001221C4:d}, ${u32@0x001221C8:d}, ${u32@0x001221CC:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */

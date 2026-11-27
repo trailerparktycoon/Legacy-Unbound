@@ -1,0 +1,20 @@
+#@ datagen 1
+#@ unit src/data/code/game/message.7.c .data 0x00120D6C 0x00120D88
+#@ var ssave_max_z 0x00120D6C 0x4
+#@ var ssave_min_z 0x00120D70 0x4
+#@ var ssave_dpitch 0x00120D74 0x4
+#@ var ssave_speed 0x00120D78 0x4
+#@ var ssave_rand 0x00120D7C 0x4
+#@ var ssave_delay 0x00120D80 0x4
+#@ var ssave_endtime 0x00120D84 0x4
+/* Initialised data of code/game/message.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+float ssave_max_z = ${f32@0x00120D6C:g+f};
+float ssave_min_z = ${f32@0x00120D70:g+f};
+float ssave_dpitch = ${f32@0x00120D74:g+f};
+float ssave_speed = ${f32@0x00120D78:g+f};
+float ssave_rand = ${f32@0x00120D7C:g+f};
+float ssave_delay = ${f32@0x00120D80:g+f};
+float ssave_endtime = ${f32@0x00120D84:g+f};

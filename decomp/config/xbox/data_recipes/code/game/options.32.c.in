@@ -1,0 +1,25 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.32.c .data 0x00122E18 0x00123020
+#@ var hint_menu 0x00122E18 0xE8
+#@ var hint_general_menu 0x00122F00 0xE8
+#@ var rune_idx_table 0x00122FE8 0x34
+#@ var options_level 0x0012301C 0x4
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char hint_general_entries[];
+extern char optmenu_rgb_off[];
+extern char optmenu_rgb_on[];
+extern char optmenu_rgb_hi[];
+extern char lbl_001210B8[];
+extern char lbl_001210C4[];
+extern char hint_menu_entries[];
+extern char lbl_00122E04[];
+
+OPTMENU hint_menu = {${u32@0x00122E18:d}, ${f32@0x00122E1C:g+f}, (void *)&lbl_00122E04, ${u32@0x00122E24:d}, ${i32@0x00122E28:d}, ${i32@0x00122E2C:d}, ${i32@0x00122E30:d}, (void *)&hint_menu_entries, ${u32@0x00122E38:d}, ${u32@0x00122E3C:d}, (void *)&optmenu_rgb_off, (void *)&optmenu_rgb_on, (void *)&optmenu_rgb_hi, ${f32@0x00122E4C:g+f}, (void *)&lbl_001210B8, ${f32@0x00122E54:g+f}, ${i32@0x00122E58:d}, (void *)&lbl_001210C4, ${i32@0x00122E60:d}, ${u32@0x00122E64:d}, ${u32@0x00122E68:d}, ${u32@0x00122E6C:d}, ${u32@0x00122E70:d}, ${u32@0x00122E74:d}, ${u32@0x00122E78:d}, ${u32@0x00122E7C:d}, ${u32@0x00122E80:d}, ${u32@0x00122E84:d}, ${u32@0x00122E88:d}, ${u32@0x00122E8C:d}, ${u32@0x00122E90:d}, ${u32@0x00122E94:d}, ${u32@0x00122E98:d}, ${u32@0x00122E9C:d}, ${u32@0x00122EA0:d}, ${u32@0x00122EA4:d}, ${u32@0x00122EA8:d}, ${u32@0x00122EAC:d}, ${u32@0x00122EB0:d}, ${u16@0x00122EB4:d}, ${u16@0x00122EB6:d}, ${u16@0x00122EB8:d}, ${u8@0x00122EBA:d}, ${u8@0x00122EBB:x}, ${f32@0x00122EBC:g+f}, ${f32@0x00122EC0:g+f}, ${u16@0x00122EC4:d}, ${u16@0x00122EC6:d}, ${f32@0x00122EC8:g+f}, ${f32@0x00122ECC:g+f}, ${f32@0x00122ED0:g+f}, ${f32@0x00122ED4:g+f}, ${f32@0x00122ED8:g+f}, ${u16@0x00122EDC:d}, ${u16@0x00122EDE:x}, ${u32@0x00122EE0:d}, ${u32@0x00122EE4:d}, ${u32@0x00122EE8:d}, ${u32@0x00122EEC:d}, ${u32@0x00122EF0:d}, ${u32@0x00122EF4:d}, ${u32@0x00122EF8:d}, ${u32@0x00122EFC:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */
+OPTMENU hint_general_menu = {${u32@0x00122F00:d}, ${f32@0x00122F04:g+f}, (void *)((char *)&hint_general_entries + 0x24), ${u32@0x00122F0C:d}, ${i32@0x00122F10:d}, ${i32@0x00122F14:d}, ${i32@0x00122F18:d}, (void *)&hint_general_entries, ${u32@0x00122F20:d}, ${u32@0x00122F24:d}, (void *)&optmenu_rgb_off, (void *)&optmenu_rgb_on, (void *)&optmenu_rgb_hi, ${f32@0x00122F34:g+f}, ${u32@0x00122F38:d}, ${f32@0x00122F3C:g+f}, ${i32@0x00122F40:d}, (void *)&lbl_001210C4, ${i32@0x00122F48:d}, ${u32@0x00122F4C:d}, ${u32@0x00122F50:d}, ${u32@0x00122F54:d}, ${u32@0x00122F58:d}, ${u32@0x00122F5C:d}, ${u32@0x00122F60:d}, ${u32@0x00122F64:d}, ${u32@0x00122F68:d}, ${u32@0x00122F6C:d}, ${u32@0x00122F70:d}, ${u32@0x00122F74:d}, ${u32@0x00122F78:d}, ${u32@0x00122F7C:d}, ${u32@0x00122F80:d}, ${u32@0x00122F84:d}, ${u32@0x00122F88:d}, ${u32@0x00122F8C:d}, ${u32@0x00122F90:d}, ${u32@0x00122F94:d}, ${u32@0x00122F98:d}, ${u16@0x00122F9C:d}, ${u16@0x00122F9E:d}, ${u16@0x00122FA0:d}, ${u8@0x00122FA2:d}, ${u8@0x00122FA3:x}, ${f32@0x00122FA4:g+f}, ${f32@0x00122FA8:g+f}, ${u16@0x00122FAC:d}, ${u16@0x00122FAE:d}, ${f32@0x00122FB0:g+f}, ${f32@0x00122FB4:g+f}, ${f32@0x00122FB8:g+f}, ${f32@0x00122FBC:g+f}, ${f32@0x00122FC0:g+f}, ${u16@0x00122FC4:d}, ${u16@0x00122FC6:x}, ${u32@0x00122FC8:d}, ${u32@0x00122FCC:d}, ${u32@0x00122FD0:d}, ${u32@0x00122FD4:d}, ${u32@0x00122FD8:d}, ${u32@0x00122FDC:d}, ${u32@0x00122FE0:d}, ${u32@0x00122FE4:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */
+int rune_idx_table[0xd] = {${u32@0x00122FE8:d}, ${u32@0x00122FEC:d}, ${u32@0x00122FF0:d}, ${u32@0x00122FF4:d}, ${u32@0x00122FF8:d}, ${u32@0x00122FFC:d}, ${u32@0x00123000:d}, ${u32@0x00123004:d}, ${u32@0x00123008:d}, ${u32@0x0012300C:d}, ${u32@0x00123010:d}, ${u32@0x00123014:d}, ${u32@0x00123018:d}};
+int options_level = ${i32@0x0012301C:d};

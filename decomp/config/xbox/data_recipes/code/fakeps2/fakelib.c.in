@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/fakeps2/fakelib.c .data 0x0012C1F8 0x0012C238
+#@ var lbl_0012C1F8 0x0012C1F8 0x40
+/* Initialised data of code/fakeps2/fakelib.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+unsigned int lbl_0012C1F8[0x10] = {${u32@0x0012C1F8:x}, ${u32@0x0012C1FC:x}, ${u32@0x0012C200:x}, ${u32@0x0012C204:x}, ${u32@0x0012C208:x}, ${u32@0x0012C20C:x}, ${u32@0x0012C210:x}, ${u32@0x0012C214:x}, ${u32@0x0012C218:x}, ${u32@0x0012C21C:x}, ${u32@0x0012C220:x}, ${u32@0x0012C224:x}, ${u32@0x0012C228:x}, ${u32@0x0012C22C:x}, ${u32@0x0012C230:x}, ${u32@0x0012C234:x}}; /* type not in the PDB */

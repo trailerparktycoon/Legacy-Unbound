@@ -1,0 +1,19 @@
+#@ datagen 1
+#@ unit src/data/code/game/options.23.c .data 0x00122428 0x00122510
+#@ var compass_options 0x00122428 0xE8
+/* Initialised data of code/game/options.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+#include "game/options.h"
+
+extern char optmenu_rgb_off[];
+extern char optmenu_rgb_on[];
+extern char optmenu_rgb_hi[];
+extern char lbl_001210B8[];
+extern char lbl_001210C4[];
+extern char lbl_001210D0[];
+extern char compass_options_entries[];
+extern char lbl_0012241C[];
+
+OPTMENU compass_options = {${u32@0x00122428:d}, ${f32@0x0012242C:g+f}, (void *)&lbl_0012241C, ${u32@0x00122434:d}, ${i32@0x00122438:d}, ${i32@0x0012243C:d}, ${i32@0x00122440:d}, (void *)&compass_options_entries, ${u32@0x00122448:d}, ${u32@0x0012244C:d}, (void *)&optmenu_rgb_off, (void *)&optmenu_rgb_on, (void *)&optmenu_rgb_hi, ${f32@0x0012245C:g+f}, (void *)&lbl_001210B8, ${f32@0x00122464:g+f}, ${i32@0x00122468:d}, (void *)&lbl_001210C4, ${i32@0x00122470:d}, ${u32@0x00122474:d}, ${u32@0x00122478:d}, ${u32@0x0012247C:d}, (void *)&lbl_001210D0, ${u32@0x00122484:d}, ${u32@0x00122488:d}, ${u32@0x0012248C:d}, ${u32@0x00122490:d}, ${u32@0x00122494:d}, ${u32@0x00122498:d}, ${u32@0x0012249C:d}, ${u32@0x001224A0:d}, ${u32@0x001224A4:d}, ${u32@0x001224A8:d}, ${u32@0x001224AC:d}, ${u32@0x001224B0:d}, ${u32@0x001224B4:d}, ${u32@0x001224B8:d}, ${u32@0x001224BC:d}, ${u32@0x001224C0:d}, ${u16@0x001224C4:d}, ${u16@0x001224C6:d}, ${u16@0x001224C8:d}, ${u8@0x001224CA:d}, ${u8@0x001224CB:x}, ${f32@0x001224CC:g+f}, ${f32@0x001224D0:g+f}, ${u16@0x001224D4:d}, ${u16@0x001224D6:d}, ${f32@0x001224D8:g+f}, ${f32@0x001224DC:g+f}, ${f32@0x001224E0:g+f}, ${f32@0x001224E4:g+f}, ${f32@0x001224E8:g+f}, ${u16@0x001224EC:d}, ${u16@0x001224EE:x}, ${u32@0x001224F0:d}, ${u32@0x001224F4:d}, ${u32@0x001224F8:d}, ${u32@0x001224FC:d}, ${u32@0x00122500:d}, ${u32@0x00122504:d}, ${u32@0x00122508:d}, ${u32@0x0012250C:d}}; /* type not in the PDB; OPTMENU (game/options.h), as C uses it */

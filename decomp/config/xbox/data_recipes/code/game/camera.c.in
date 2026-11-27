@@ -1,0 +1,8 @@
+#@ datagen 1
+#@ unit src/data/code/game/camera.c .data 0x00119280 0x00119290
+#@ var yaw_off 0x00119280 0x10
+/* Initialised data of code/game/camera.c, from the retail XBE at the layout
+ * shell3D.pdb gives: numbers in their PDB types, pointers through the
+ * names asm uses (docs/data.md). Text stays in asm. */
+
+float yaw_off[0x4] = {${f32@0x00119280:g+f}, ${f32@0x00119284:g+f}, ${f32@0x00119288:g+f}, ${f32@0x0011928C:g+f}};
