@@ -293,10 +293,43 @@ static int switch_apply(const char *nro, const char *feed)
     return 0;
 }
 
+#if defined(__linux__) && !defined(__SWITCH__)
+/* test_update linux-apply <install folder> <feed>: the Linux folder
+ * build's update as the launcher and the start screen run it, for
+ * tools/scripts/update_e2e_linux.py. */
+static int linux_apply(const char *dir, const char *feed)
+{
+    GdlRelease r;
+    char err[512], applied[512];
+    int newer = 0;
+    const char *token = gdl_update_token(NULL);
+
+    if (gdl_update_fetch(feed, token, &r, &newer, err, (int)sizeof err) != 0) {
+        printf("linux-apply: fail: %s\n", err);
+        return 1;
+    }
+    if (!newer) {
+        printf("linux-apply: nothing to do (v%s)\n", r.version);
+        return 0;
+    }
+    if (gdl_update_linux_apply(&r, dir, token, NULL, NULL, applied, (int)sizeof applied, err, (int)sizeof err) !=
+        0) {
+        printf("linux-apply: fail: %s\n", err);
+        return 1;
+    }
+    printf("linux-apply: updated to v%s: %s\n", r.version, applied);
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc > 3 && !strcmp(argv[1], "switch-apply"))
         return switch_apply(argv[2], argv[3]);
+#if defined(__linux__) && !defined(__SWITCH__)
+    if (argc > 3 && !strcmp(argv[1], "linux-apply"))
+        return linux_apply(argv[2], argv[3]);
+#endif
     test_versions();
     test_sha256();
     test_sums();

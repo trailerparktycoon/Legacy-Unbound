@@ -40,7 +40,14 @@ else()
   if(CURL_FOUND)
     target_compile_definitions(gdl_update PRIVATE GDL_HAVE_CURL=1)
     target_link_libraries(gdl_update PUBLIC CURL::libcurl)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # tools/scripts/linux_sysroot.py has libcurl's headers without sudo.
+    message(STATUS "gdl: no libcurl headers; this Linux build never updates")
   endif()
+endif()
+# The Linux folder build's tarball apply (update_linux.c, docs/updater.md).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_sources(gdl_update PRIVATE update_linux.c)
 endif()
 
 # Versions, the JSON scan, SHA-256, SHA256SUMS, URLs and the file swap;
@@ -51,9 +58,25 @@ if(NOT NINTENDO_SWITCH)
   if(MSVC)
     target_compile_definitions(test_update PRIVATE _CRT_SECURE_NO_WARNINGS)
   endif()
-  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test_update")
-  add_test(NAME update_core COMMAND test_update "${CMAKE_CURRENT_BINARY_DIR}/test_update")
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test_update_data")
+  add_test(NAME update_core COMMAND test_update "${CMAKE_CURRENT_BINARY_DIR}/test_update_data")
   # tools/release.py's allow-list and version checks, on fake builds.
   add_test(NAME release_selftest COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/release.py" --self-test)
   set_tests_properties(release_selftest PROPERTIES PASS_REGULAR_EXPRESSION "self-test: PASS")
+  # Crash reports against stored symbols (tools/symbolize.py), and the
+  # hotfix routine on a throwaway repository (tools/hotfix.py).
+  add_test(NAME symbolize_selftest COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/symbolize.py" --self-test)
+  set_tests_properties(symbolize_selftest PROPERTIES PASS_REGULAR_EXPRESSION "self-test: PASS")
+  add_test(NAME hotfix_selftest COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/hotfix.py" --self-test)
+  set_tests_properties(hotfix_selftest PROPERTIES PASS_REGULAR_EXPRESSION "self-test: PASS")
+  # The Linux folder build's update against the mock feed: a bad hash and a
+  # lib/ link out refused, the release applied, the player's files untouched
+  # (tools/scripts/update_e2e_linux.py).
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CURL_FOUND)
+    add_test(NAME update_e2e_linux
+      COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/update_e2e_linux.py"
+              --test-update "$<TARGET_FILE:test_update>" --work "${CMAKE_CURRENT_BINARY_DIR}/update_e2e_linux")
+    set_tests_properties(update_e2e_linux PROPERTIES PASS_REGULAR_EXPRESSION "update_e2e_linux: PASS"
+      FAIL_REGULAR_EXPRESSION "update_e2e_linux: FAIL")
+  endif()
 endif()

@@ -11,6 +11,10 @@ set(GDL_FFMPEG_DIR "" CACHE PATH "An install of the port's FFmpeg build (empty: 
 
 if(NINTENDO_SWITCH)
   set(GDL_FFMPEG_TARGET switch)
+elseif(GDL_LINUX)
+  set(GDL_FFMPEG_TARGET linux)
+elseif(GDL_MACOS)
+  set(GDL_FFMPEG_TARGET macos)
 else()
   set(GDL_FFMPEG_TARGET pc64)
 endif()
@@ -67,6 +71,18 @@ if(GDL_FFMPEG_LIBS)
     target_link_libraries(gdl_movie PUBLIC m)
   endif()
   message(STATUS "gdl: movies decoded with FFmpeg from ${GDL_FFMPEG_PREFIX}")
+  if(GDL_LINUX)
+    # The Linux folder build's lib/: the shared libraries with their SONAME
+    # links (CMakeLists.txt, package_linux.py).
+    install(DIRECTORY "${GDL_FFMPEG_PREFIX}/lib/" DESTINATION lib
+            FILES_MATCHING PATTERN "*.so*" PATTERN "pkgconfig" EXCLUDE)
+  endif()
+  if(GDL_MACOS)
+    # The Mac's lib/ next to gdl: the dylibs (@rpath/lib*.dylib) with
+    # their version links (docs/macos.md).
+    install(DIRECTORY "${GDL_FFMPEG_PREFIX}/lib/" DESTINATION lib
+            FILES_MATCHING PATTERN "*.dylib" PATTERN "pkgconfig" EXCLUDE)
+  endif()
 else()
   add_library(gdl_movie STATIC movie_none.c movie_yuv.c)
 endif()
@@ -106,6 +122,21 @@ if(NOT NINTENDO_SWITCH)
   add_test(NAME movie_clip
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/make_clip.py" "${_clip_dir}")
   set_tests_properties(movie_clip PROPERTIES FIXTURES_SETUP movie_clip)
+  if(GDL_MACOS AND GDL_FFMPEG_LIBS AND NOT GDL_FFMPEG_DIR)
+    # A Mac has no ffmpeg program to make the clip with: build_ffmpeg.py's
+    # test-only one (--target tool), unless the host has one.
+    find_program(GDL_HOST_FFMPEG ffmpeg)
+    if(NOT GDL_HOST_FFMPEG)
+      execute_process(
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/scripts/build_ffmpeg.py"
+                --target tool --out "${PROJECT_SOURCE_DIR}/build/ffmpeg"
+        RESULT_VARIABLE _fft_rc OUTPUT_QUIET ERROR_QUIET)
+      if(_fft_rc EQUAL 0)
+        set_tests_properties(movie_clip PROPERTIES
+          ENVIRONMENT "GDL_TEST_FFMPEG=${PROJECT_SOURCE_DIR}/build/ffmpeg/tool/bin/ffmpeg")
+      endif()
+    endif()
+  endif()
   add_test(NAME movie_decode COMMAND movie_test "${_clip_dir}")
   set_tests_properties(movie_decode PROPERTIES FIXTURES_REQUIRED movie_clip SKIP_RETURN_CODE 77)
 endif()

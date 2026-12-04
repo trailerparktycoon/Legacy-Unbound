@@ -1,0 +1,63 @@
+name: A LAN or online game went wrong
+description: Players couldn't join, the games came apart, a lag spike, a dropped player.
+labels: ["type: bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A game played together is easiest to fix with a report from **every** console in it:
+        each player picks **Report a problem** on their start screen afterwards and writes
+        their code below.
+  - type: dropdown
+    id: mode
+    attributes:
+      label: LAN or online
+      options:
+        - LAN
+        - Online
+    validations:
+      required: true
+  - type: dropdown
+    id: platforms
+    attributes:
+      label: Every player's platform
+      multiple: true
+      options:
+        - Windows
+        - Switch
+        - Linux
+        - Steam Deck
+        - Mac
+    validations:
+      required: true
+  - type: textarea
+    id: players
+    attributes:
+      label: Every player's version and report code
+      description: One line each. Who hosted?
+      placeholder: |
+        Player 1 (host): 1.0.0, LU-XXXXX-XXXXX
+        Player 2: 1.0.0, LU-XXXXX-XXXXX
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What each player saw, and when in the game.
+    validations:
+      required: true
+  - type: textarea
+    id: network
+    attributes:
+      label: The network
+      description: Same house, or far apart? Wi-Fi or cable? Did the lobby say Direct or Relayed?
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I didn't attach game files or disc data
+          required: true
+        - label: Every player is using their own copy of the US Xbox game
+          required: true

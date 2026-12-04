@@ -181,9 +181,19 @@ def nm_symbols(nm, archive, toolchain="gnu"):
         kind, name = m.group(3), m.group(4)
         if kind == "U":
             u.add(name)
-        elif kind.isupper() or kind in "vw":
+        elif kind.isupper() or kind in "vw" or (kind == "i" and toolchain == "linux"):
+            # i: glibc's IFUNCs (memcpy, strlen), on 64-bit Linux
             d.add(name)
+    if toolchain == "darwin":
+        # Mach-O names have a leading underscore the C names don't
+        # (docs/macos.md); everything below works on the C names.
+        out = {m: ({darwin_name(n) for n in d}, {darwin_name(n) for n in u})
+               for m, (d, u) in out.items()}
     return out
+
+
+def darwin_name(n):
+    return n[1:] if n.startswith("_") else n
 
 
 def msvc_system_libs(dumpbin, asan=False):
@@ -213,12 +223,107 @@ def msvc_system_libs(dumpbin, asan=False):
     return [p for p in out if os.path.exists(p)]
 
 
-def system_libs(nm, toolchain="gnu", asan=False):
+def archives_of(path):
+    """An archive, or the archives a GNU ld script in its place names
+    (glibc's libm.a is GROUP ( libm-2.x.a libmvec.a ))."""
+    with open(path, "rb") as f:
+        head = f.read(8)
+    if head == b"!<arch>\n":
+        return [path]
+    with open(path, errors="replace") as f:
+        text = f.read(65536)
+    out = []
+    for w in re.findall(r"[^\s()]+\.a\b", text):
+        q = w if os.path.isabs(w) else os.path.join(os.path.dirname(path), w)
+        if os.path.exists(q):
+            out += archives_of(q)
+    return out
+
+
+def linux_system_libs(cc):
+    """64-bit Linux (docs/linux.md): glibc, libm, libgcc and the C++
+    runtime as the host compiler finds them. What they define isn't
+    stubbed, as newlib's isn't on the Switch. SDL2 and GL are the
+    platform's, which the game never calls by their own names."""
+    out = []
+    for n in ("libc.a", "libm.a", "libpthread.a", "libstdc++.a", "libsupc++.a", "libgcc.a",
+              "libgcc_eh.a"):
+        try:
+            p = subprocess.run([cc or "cc", "-print-file-name=" + n], capture_output=True,
+                               text=True).stdout.strip()
+        except OSError:
+            p = ""
+        if p and os.path.isabs(p) and os.path.exists(p):
+            out += archives_of(p)
+    # A distribution without the static archives: the shared libraries'
+    # dynamic symbols say the same.
+    if not any(os.path.basename(p) == "libc.a" for p in out):
+        fail("linux: no libc.a from the C compiler (install the C library's static "
+             "archives, libc6-dev or glibc-static)")
+    return out
+
+
+def tbd_symbols(path):
+    """The names a text-based dylib stub (.tbd) exports, every document
+    in it (libSystem's lists libsystem_c, _m, _pthread and the rest)."""
+    with open(path, errors="replace") as f:
+        text = f.read()
+    out = set()
+    for m in re.finditer(r"\b(?:weak-symbols|symbols|thread-local-symbols):\s*\[([^\]]*)\]", text):
+        for w in m.group(1).split(","):
+            w = w.strip().strip("'")
+            if w:
+                out.add(darwin_name(w))
+    return out
+
+
+def darwin_system_defs(cc):
+    """arm64 macOS (docs/macos.md): what libSystem (the C library, libm,
+    pthreads), libc++ and the compiler's runtime define, from the SDK's
+    .tbd stubs and clang's libclang_rt.osx.a. None of it is stubbed."""
+    try:
+        sdk = subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True,
+                             text=True).stdout.strip()
+    except OSError:
+        sdk = ""
+    if not sdk or not os.path.isdir(sdk):
+        fail("darwin: no macOS SDK (xcrun --show-sdk-path; install the Command Line Tools)")
+    out = set()
+    for n in ("libSystem.B.tbd", "libc++.1.tbd", "libc++abi.tbd"):
+        p = os.path.join(sdk, "usr", "lib", n)
+        if os.path.exists(p):
+            out |= tbd_symbols(p)
+    if "sprintf" not in out:
+        fail(f"darwin: no C library names in {sdk}/usr/lib/libSystem.B.tbd")
+    return out
+
+
+def darwin_system_libs(cc):
+    """clang's own runtime archive (libclang_rt.osx.a: __udivti3 and the
+    like), read as an archive."""
+    try:
+        p = subprocess.run([cc or "cc", "-print-file-name=libclang_rt.osx.a"], capture_output=True,
+                           text=True).stdout.strip()
+    except OSError:
+        p = ""
+    if p and os.path.isabs(p) and os.path.exists(p):
+        return [p]
+    rt = subprocess.run([cc or "cc", "-print-resource-dir"], capture_output=True,
+                        text=True).stdout.strip()
+    q = os.path.join(rt, "lib", "darwin", "libclang_rt.osx.a")
+    return [q] if os.path.exists(q) else []
+
+
+def system_libs(nm, toolchain="gnu", asan=False, cc=None):
     """The Switch toolchain's own archives, found from nm's folder
     (devkitA64/bin): newlib, libgcc, libnx and the switch-sdl2/Mesa
     portlibs. What they define isn't stubbed."""
     if toolchain == "msvc":
         return msvc_system_libs(nm, asan)
+    if toolchain == "linux":
+        return linux_system_libs(cc)
+    if toolchain == "darwin":
+        return darwin_system_libs(cc)
     bin_dir = os.path.dirname(os.path.abspath(msys_to_host(nm)))
     a64 = os.path.dirname(bin_dir)
     dkp = os.path.dirname(a64)
@@ -444,7 +549,7 @@ def int_pointer_globals(gen):
 def classify_data(gen, data):
     """{name: (kind, count)} for each data stub, from its extern
     declarations in the generated decomp (gen/src, gen/include):
-    ptr (T *x, or a function pointer), ptrarray (T *x[N]: count N), raw
+    ptr (T *x, or a function pointer), ptrarray (T *x[N][M]: count N * M), raw
     (scalars and arrays of non-pointers), or flagged (a struct, conflicting
     declarations, or none found: copied raw and listed at start-up)."""
     decls = {n: set() for n in data}
@@ -494,9 +599,17 @@ def classify_data(gen, data):
             elif re.search(r"\*\s*" + re.escape(n) + r"\b", d):
                 if arr:
                     kinds.add("ptrarray")
+                    # Every dimension: T *x[4][5] is 20 pointers. The first
+                    # alone gave WeapHoldFxTree 4 slots (0x50 bytes, its
+                    # Xbox size); players 3 and 4's rows ran on into
+                    # PlayerMissileTreeInfo, and their missiles' node flags
+                    # came out as host pointer bits (docs/handoff.md).
                     if arr[0].strip():
                         try:
-                            count = max(count, int(arr[0], 0))
+                            n_slots = 1
+                            for dim in arr:
+                                n_slots *= int(dim, 0)
+                            count = max(count, n_slots)
                         except ValueError:
                             pass
                 else:
@@ -573,7 +686,7 @@ def struct_type(headers, d, n):
     return words[-1]
 
 
-def datafill_table(data, defined, by_c, room, aliased=frozenset()):
+def datafill_table(data, defined, by_c, room, aliased=frozenset(), darwin=False):
     """datafill_table.c: every game symbol the link has (functions, C data,
     data stubs) by Xbox address, for turning the XBE's 32-bit pointers into
     host ones, and which entries are stubs to fill."""
@@ -611,8 +724,13 @@ def datafill_table(data, defined, by_c, room, aliased=frozenset()):
     # with /Oi-, so on MSVC each C runtime name (`aliased`) gets a name of its
     # own that the linker maps onto it: the table only needs the address.
     # The game's own names stay as they are, so debuggers show them.
+    # Apple clang won't either (exit, malloc, sin: "redefinition as a
+    # different kind of symbol", -fno-builtin or not), so there they get
+    # the same name of their own with an asm label for the real one.
     for n, _ in order:
-        if n in aliased:
+        if n in aliased and darwin:
+            out.append(f'extern char gdl_ds_{n}[] __asm__("_{n}");')
+        elif n in aliased:
             out += [f'#pragma comment(linker, "/alternatename:gdl_ds_{n}={n}")',
                     f"extern char gdl_ds_{n}[];"]
         else:
@@ -758,6 +876,8 @@ def cmd_link(a):
     # The MSVC linker makes __ImageBase itself (jump tables are relative to
     # it); a stub in its place broke every switch statement.
     defined, used = ({"__ImageBase"} if msvc else set()), {}
+    if a.toolchain == "linux":
+        defined.add("_GLOBAL_OFFSET_TABLE_")   # the linker makes it
     for member, (d, u) in game.items():
         defined |= d
         for n in u:
@@ -779,8 +899,9 @@ def cmd_link(a):
              "those units off 64-bit builds (an Xbox-only guard) or drop the line")
     platform = {os.path.abspath(p) for p in (a.platform or [])}
     platform_defs, side_defs, side_used = set(), set(), set()
-    syslibs = system_libs(a.nm, a.toolchain, a.asan)
-    sys_defs = set()
+    syslibs = system_libs(a.nm, a.toolchain, a.asan, a.cc)
+    sys_defs = darwin_system_defs(a.cc) if a.toolchain == "darwin" else set()
+    defined |= sys_defs
     for lib in (a.libs or []) + syslibs:
         if os.path.exists(lib) and os.path.abspath(lib) != os.path.abspath(a.game):
             if msvc and lib in syslibs:
@@ -840,11 +961,30 @@ def cmd_link(a):
                  if u["type"] == "function" and "gdl_" + n in defined}
     for n in forwarded:
         del unresolved[n]
+    # --override (arm64 macOS): the libraries gdl links ahead of the stubs
+    # (gdl_movie_play's PlayVQMovie, the statehash library's gdl_wt_mark).
+    # GNU ld takes theirs first; Apple's would take the weak stub, since one
+    # stub needed loads stubs.c's object with all of them and then no name
+    # is left for those libraries to supply. Their names get no stub in
+    # gdl; gdl_game_link, which doesn't link them, gets a placeholder in
+    # forward_check.c instead.
+    overridden = {}
+    over_defs = set()
+    for lib in a.override or []:
+        if os.path.exists(lib):
+            for d, _ in nm_symbols(a.nm, lib, a.toolchain).values():
+                over_defs |= d
+    for n in [n for n in unresolved if n in over_defs]:
+        overridden[n] = unresolved.pop(n)
     head = ["#include <stdint.h>", "#if defined(_MSC_VER)", "#include <intrin.h>",
             "#define GDL_STUB_CALLER _ReturnAddress()",
             "#define GDL_STUB_ALIGN __declspec(align(16))", "#else",
             "#define GDL_STUB_CALLER __builtin_return_address(0)",
-            "#define GDL_STUB_ALIGN __attribute__((aligned(16)))", "#endif", "",
+            "#define GDL_STUB_ALIGN __attribute__((aligned(16)))", "#endif",
+            # Apple's linker has no --allow-multiple-definition: the stubs
+            # are weak there, so any real definition wins (docs/macos.md).
+            "#if defined(__APPLE__)", "#define GDL_STUB_WEAK __attribute__((weak))", "#else",
+            "#define GDL_STUB_WEAK", "#endif", "",
             "long gdl_stub_hit(const char *name, uint32_t va, const void *caller, int *seen);", ""]
     # MSVC's C++ names (?f@@YAXXZ) aren't C identifiers. Their stub gets a C
     # name and the linker maps the real one onto it with /ALTERNATENAME, which
@@ -864,7 +1004,7 @@ def cmd_link(a):
 
     def stub(n, u):
         return "\n".join(alt_pragma(n) + [
-            f'long {c_ident(n)}(void) {{ static int seen; return gdl_stub_hit("{u["symbol"]}", '
+            f'GDL_STUB_WEAK long {c_ident(n)}(void) {{ static int seen; return gdl_stub_hit("{u["symbol"]}", '
             f'0x{u["va"]:08X}u, GDL_STUB_CALLER, &seen); }}'])
     # Each data stub's layout, from how the decomp declares it (datafill.c
     # fills them from the player's XBE at start-up): pointers and pointer
@@ -918,10 +1058,12 @@ def cmd_link(a):
         else:
             lines.append(f"/* {u['symbol']} at 0x{u['va']:08X}: {u['kind']} */")
             lines += alt_pragma(n)
-            lines.append(f"GDL_STUB_ALIGN unsigned char {c_ident(n)}[0x{u['host_size']:X}];")
+            lines.append(f"GDL_STUB_WEAK GDL_STUB_ALIGN unsigned char {c_ident(n)}[0x{u['host_size']:X}];")
     write_if_changed(os.path.join(a.out, "stubs.c"), "\n".join(lines) + "\n")
     write_if_changed(os.path.join(a.out, "datafill_table.c"),
-                     datafill_table(data, defined, by_c, room, sys_defs if msvc else set()))
+                     datafill_table(data, defined, by_c, room,
+                                    sys_defs if msvc or a.toolchain == "darwin" else set(),
+                                    a.toolchain == "darwin"))
     write_if_changed(os.path.join(a.out, "datafill_layouts.c"), datafill_layouts(a.gen, data))
     write_if_changed(os.path.join(a.out, "datafill_checks.cpp"), datafill_checks(data))
     # The trampolines go in the gdl NRO, whose link proves each gdl_ target
@@ -930,9 +1072,17 @@ def cmd_link(a):
     # so it gets ordinary stubs for the same names instead.
     fwd = ["/* Generated by tools/scripts/switch_stubs.py: the game's plain names for",
            " * functions the platform defines as gdl_<name>, each a tail branch. */", ""]
+    # x86-64 Linux: a tail jump through the PLT, which a PIE executable
+    # resolves to its own gdl_ function at link time.
+    branch = "jmp gdl_{}@PLT" if a.toolchain == "linux" else "b gdl_{}"
     for n in sorted(forwarded):
+        if a.toolchain == "darwin":
+            # Mach-O: underscored names, no .type or .size.
+            fwd.append(f'__asm__(".text\\n.globl _{n}\\n.p2align 2\\n'
+                       f'_{n}:\\n\\tb _gdl_{n}");')
+            continue
         fwd.append(f'__asm__(".text\\n.globl {n}\\n.type {n}, %function\\n.p2align 2\\n'
-                   f'{n}:\\n\\tb gdl_{n}\\n.size {n}, . - {n}");')
+                   f'{n}:\\n\\t{branch.format(n)}\\n.size {n}, . - {n}");')
     write_if_changed(os.path.join(a.out, "forward.c"), "\n".join(fwd) + "\n")
     if msvc:
         # The same tail jumps for x64 MASM. A jump keeps the caller's stack
@@ -957,8 +1107,11 @@ def cmd_link(a):
            " * forward.c's names as stubs, and a placeholder for each platform name",
            " * the game side uses (the check doesn't link the platform). */"] + head
     chk += [stub(n, u) for n, u in sorted(forwarded.items())]
+    for n, u in sorted(overridden.items()):
+        chk += [stub(n, u)] if u["type"] == "function" else \
+            alt_pragma(n) + [f"GDL_STUB_WEAK GDL_STUB_ALIGN unsigned char {c_ident(n)}[0x{u['host_size'] if 'host_size' in u else max(0x800, 2 * u['size']):X}];"]
     for n in sorted(needed):
-        chk += alt_pragma(n) + [f"GDL_STUB_ALIGN char {c_ident(n)}[16];"]
+        chk += alt_pragma(n) + [f"GDL_STUB_WEAK GDL_STUB_ALIGN char {c_ident(n)}[16];"]
     write_if_changed(os.path.join(a.out, "forward_check.c"), "\n".join(chk) + "\n")
     link = {"defined": sorted(defined & set(by_c)), "used": {n: len(m) for n, m in used.items()},
             "unresolved": unresolved, "forwarded": forwarded}
@@ -1278,8 +1431,13 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     lk = sub.add_parser("link")
     lk.add_argument("--nm", required=True, help="nm, or dumpbin with --toolchain msvc")
-    lk.add_argument("--toolchain", choices=("gnu", "msvc"), default="gnu",
-                    help="msvc: the 64-bit Windows game build (docs/pc64.md)")
+    lk.add_argument("--toolchain", choices=("gnu", "msvc", "linux", "darwin"), default="gnu",
+                    help="msvc: the 64-bit Windows game build (docs/pc64.md); "
+                         "linux: x86-64 Linux with the host GCC or clang (docs/linux.md); "
+                         "darwin: arm64 macOS with Apple clang (docs/macos.md)")
+    lk.add_argument("--cc", help="linux, darwin: the C compiler, to find the C library's archives")
+    lk.add_argument("--override", nargs="*",
+                    help="darwin: libraries gdl links ahead of the stubs; their names aren't stubbed")
     lk.add_argument("--asan", action="store_true",
                     help="msvc with /fsanitize=address: the ASan runtime's names aren't stubbed")
     lk.add_argument("--game", required=True, help="the gdl_game archive")

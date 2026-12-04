@@ -8,8 +8,21 @@ is kept in this repository except where a folder below says so.
 | --- | --- | --- | --- |
 | [SDL2](https://www.libsdl.org/) | window, input, audio device | zlib | `SDL2-LICENSE.txt` in a release, from the build's SDL2 source |
 | [FFmpeg](https://ffmpeg.org/) 7.1.5 (libavformat, libavcodec, libavutil, libswresample) | decoding the game's movies (docs/movies.md) | LGPL-2.1-or-later | `src/platform/movie/LICENSE-LGPL-2.1.txt`, `FFmpeg-LGPL-2.1.txt` in a release |
-| bc7enc's BC7 decoder | HD texture packs | MIT or public domain | `src/texpack/third_party/LICENSE-bc7enc.txt` |
+| bc7enc: its BC7 encoder (the launcher) and decoder (the game) | HD texture packs | MIT or public domain | `src/texpack/third_party/LICENSE-bc7enc.txt` |
 | Lato, New Rocker fonts | the launcher and the start screen | SIL Open Font License 1.1 | `launcher/fonts/*-OFL.txt` |
+| [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library) (C, v1.8.0), Project Nayuki | the problem report's QR code (docs/report.md), in every game and launcher | MIT | "QR Code generator", below; the top of `src/report/third_party/qrcodegen.h` and `.c` |
+| [stb_image](https://github.com/nothings/stb) v2.34 | the game: PNG images for HD textures | public domain (the file's Alternative B, the Unlicense), which this project uses; MIT is its Alternative A | the end of `src/texpack/third_party/stb_image.h` |
+| stb_truetype v1.28, stb_image_write v1.18 | the launcher: its fonts, and PNG writing | public domain (Alternative B, the Unlicense), as above | the end of each file in `launcher/third_party/` |
+| libnx (devkitPro) | the Switch: system services (`gdl.nro`, static) | ISC | `THIRD_PARTY-switch.txt` in a release, from `src/platform/switch/THIRD_PARTY-switch.txt` |
+| libcurl (devkitPro switch-curl 7.69.1) | the Switch: updates and problem reports (`gdl.nro`, static) | curl licence (MIT-style) | `THIRD_PARTY-switch.txt` |
+| Mesa EGL and glapi (devkitPro switch-mesa 20.1.0), libdrm_nouveau (switch-libdrm_nouveau 1.0.1) | the Switch: OpenGL (`gdl.nro`, static) | MIT and related | `THIRD_PARTY-switch.txt` |
+| zlib (devkitPro switch-zlib 1.3.1) | the Switch: compression for libcurl (`gdl.nro`, static) | zlib | `THIRD_PARTY-switch.txt` |
+| newlib (devkitA64's C library and libm) | the Switch: the C library (`gdl.nro`, static) | BSD-style and related | `THIRD_PARTY-switch.txt` |
+| GCC's runtime (libstdc++, libgcc) | the Switch: C++ and compiler runtime (`gdl.nro`, static) | GPLv3 with the GCC Runtime Library Exception, which asks nothing of binaries built with it | none needed |
+
+On Windows, Linux and the Mac the game uses the system's own HTTP library
+(WinHTTP, or the system's libcurl), which no release carries. The problem
+report's gzip is the port's own code (`src/report/report_gz.c`).
 
 ## FFmpeg
 
@@ -76,3 +89,52 @@ and for the Switch (`gdl.nro`, static libraries, devkitA64 and libnx):
   game, as running it does).
 - `-DGDL_FFMPEG=OFF` builds either without FFmpeg at all; every movie is
   then skipped, as the port did before it had a decoder.
+
+## The Switch's static libraries
+
+`gdl.nro` links devkitPro's libnx, libcurl, Mesa (EGL, glapi),
+libdrm_nouveau, zlib and newlib statically, as well as SDL2 and FFmpeg
+above. Their notices, which their licences ask to go with every copy, are
+in `THIRD_PARTY-switch.txt`, shipped beside `gdl.nro` in every release
+(from `src/platform/switch/THIRD_PARTY-switch.txt`). Each is copied
+verbatim; the file says where each text came from:
+
+- libnx: https://raw.githubusercontent.com/switchbrew/libnx/master/LICENSE.md,
+  fetched 2026-12-04;
+- libcurl: curl's `COPYING` (the same licence for the 7.69.1 the Switch
+  build links);
+- Mesa and libdrm: Debian's copyright files, which carry their upstream
+  notices;
+- zlib: devkitPro's `switch-zlib` licence file;
+- newlib: its `COPYING.NEWLIB`, from
+  https://sourceware.org/git/?p=newlib-cygwin.git;a=blob_plain;f=COPYING.NEWLIB;hb=HEAD,
+  fetched 2026-12-04.
+
+## QR Code generator
+
+The problem report's QR code is drawn with Project Nayuki's QR Code
+generator library, under this licence (from the top of
+`src/report/third_party/qrcodegen.c`):
+
+```
+QR Code generator library (C)
+
+Copyright (c) Project Nayuki. (MIT License)
+https://www.nayuki.io/page/qr-code-generator-library
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+- The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+- The Software is provided "as is", without warranty of any kind, express or
+  implied, including but not limited to the warranties of merchantability,
+  fitness for a particular purpose and noninfringement. In no event shall the
+  authors or copyright holders be liable for any claim, damages or other
+  liability, whether in an action of contract, tort or otherwise, arising from,
+  out of or in connection with the Software or the use or other dealings in the
+  Software.
+```

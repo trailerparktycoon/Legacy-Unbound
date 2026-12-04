@@ -16,9 +16,10 @@ add_custom_command(OUTPUT "${GDL_LAUNCHER_FONTS_C}"
   VERBATIM)
 
 add_executable(gdl_launcher WIN32
-  launcher.c launcher_core.c launcher_gui.c lc_update.c ui_draw.c ui_font.c ui_icon.c ui_scene.c
+  launcher.c launcher_core.c launcher_gui.c lc_update.c ui_draw.c ui_font.c ui_icon.c ui_report.c ui_scene.c
   texpack_build.c texpack_review.c
   "${PROJECT_SOURCE_DIR}/src/platform/sdl/config.c"
+  "${PROJECT_SOURCE_DIR}/src/platform/sdl/disc_find.c"
   "${PROJECT_SOURCE_DIR}/src/texpack/texpack.c"
   "${PROJECT_SOURCE_DIR}/src/texpack/texpack_disc.c"
   "${PROJECT_SOURCE_DIR}/src/texpack/third_party/bc7enc.c"
@@ -32,7 +33,7 @@ set_target_properties(gdl_launcher PROPERTIES OUTPUT_NAME gdl-launcher
 target_include_directories(gdl_launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/include"
   "${PROJECT_SOURCE_DIR}/src/texpack")
 target_compile_definitions(gdl_launcher PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(gdl_launcher PRIVATE SDL2::SDL2 gdl_update)
+target_link_libraries(gdl_launcher PRIVATE SDL2::SDL2 gdl_report gdl_update)
 if(WIN32)
   # The icon (made by `gdl-launcher --cli icon launcher/app.ico`).
   target_sources(gdl_launcher PRIVATE app.rc)
@@ -49,6 +50,13 @@ endif()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shots")
 add_test(NAME launcher_screenshots
   COMMAND gdl_launcher --cli screenshot all "${CMAKE_CURRENT_BINARY_DIR}/shots" 1 10)
+
+# The launcher finds disc/Default.xbe off Windows too (gdl_disc_find.h),
+# in the folder the top-level CMakeLists.txt makes for platform_disc_find.
+add_test(NAME launcher_disc_find COMMAND gdl_launcher --cli paths)
+set_tests_properties(launcher_disc_find PROPERTIES
+  ENVIRONMENT "GDL_DISC_DIR=${PROJECT_BINARY_DIR}/test_disc_find/disc"
+  PASS_REGULAR_EXPRESSION "test_disc_find/disc \\(found\\)")
 
 # The update end to end against a localhost mock feed: a bad hash refused,
 # the release's files swapped in, saves and settings untouched

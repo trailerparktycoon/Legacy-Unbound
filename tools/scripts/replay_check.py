@@ -30,6 +30,17 @@ import subprocess
 import sys
 from decomp_dir import decomp_dir  # GDL_DECOMP_DIR, else decomp/
 
+# No console window for any child on Windows (the runs are headless; a
+# console app started from a windowless parent would open one).
+if os.name == "nt":
+    _popen_init = subprocess.Popen.__init__
+
+    def _no_window(self, *args, **kwargs):
+        kwargs.setdefault("creationflags", 0x08000000)  # CREATE_NO_WINDOW
+        _popen_init(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = _no_window
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Host addresses in the boot log's stack traces change from run to run.
 HOST_ADDR = re.compile(r"0x[0-9A-Fa-f]{8,}|\b[0-9A-Fa-f]{8}(?= \(host\))")

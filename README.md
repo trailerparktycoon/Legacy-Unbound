@@ -1,25 +1,30 @@
 # Legacy Unbound
 
 **Legacy Unbound** is an unofficial, fan-made port of **Gauntlet Dark Legacy**
-(Midway, 2001) for the original Xbox. It runs the game natively on **Windows
-PC** and on a **Nintendo Switch** running homebrew, with widescreen, smoother
-frame rates, HD textures, button remapping and LAN multiplayer.
+for the original Xbox (Midway, 2002). It runs the game natively on **Windows
+PC**, on **Linux and the Steam Deck**, on a **Mac** with Apple Silicon, and on
+a **Nintendo Switch** running homebrew, with widescreen, 60 fps, HD textures,
+the game's movies, button remapping, and multiplayer over a LAN or the
+internet.
 
 It is code only. No game files come with it: you play with your own copy of
 the game.
 
-> **Beta.** Legacy Unbound is in beta: the game is playable, but expect rough
-> edges, and please report what you find (see
+> **Beta (version 0.9.0).** The game is playable, but expect rough edges,
+> and please report what you find (see
 > [Reporting a problem](#reporting-a-problem)).
 
 - [What you need](#what-you-need)
 - [Getting Legacy Unbound](#getting-legacy-unbound)
 - [Play on Windows](#play-on-windows)
+- [Play on Linux or a Steam Deck](#play-on-linux-or-a-steam-deck)
+- [Play on a Mac](#play-on-a-mac)
 - [Play on a Switch](#play-on-a-switch)
 - [Features](#features)
 - [Controls](#controls)
 - [Settings and saves](#settings-and-saves)
 - [Playing together on a LAN](#playing-together-on-a-lan)
+- [Playing together online](#playing-together-online)
 - [HD textures](#hd-textures)
 - [Updates](#updates)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
@@ -27,32 +32,47 @@ the game.
 
 ## What you need
 
-- **Your own copy of Gauntlet Dark Legacy for the Xbox, US release**, as a
-  disc image (`.iso`) you made from your own disc. Other releases (European,
-  PlayStation 2, GameCube, arcade) won't work: the game checks that its main
-  file, `default.xbe`, is the US Xbox one.
-- **For the PC:** Windows 10 or 11, and a graphics card with OpenGL 3.3 or
-  later. A game controller is optional; the keyboard works too.
+- **Your own copy of the original game for the Xbox, US release**, as a
+  disc image (`.iso`) you made from your own disc, or the files extracted
+  from it. Other releases (European, PlayStation 2, GameCube, arcade) won't
+  work: the game checks that its main file, `default.xbe`, is the US Xbox
+  one.
+- **For the PC:** Windows 10 or 11 (64-bit), and a graphics card with
+  OpenGL 3.3 or later. A game controller is optional; the keyboard works
+  too. Nothing else needs installing.
+- **For Linux and the Steam Deck:** a 64-bit (x86-64) Linux with OpenGL 3.3
+  or later; SteamOS on a Steam Deck works as it comes. Nothing else needs
+  installing.
+- **For a Mac:** a Mac with Apple Silicon (M1 or later) and macOS 13 or
+  later. Intel Macs aren't supported. A controller is optional.
 - **For the Switch:** a Switch running the **Atmosphère** custom firmware
   with a homebrew launcher (hbmenu or Sphaira), and an SD card with about
-  1 GB free for your game files, more for HD textures.
+  1 GB free for the files extracted from your disc, more for HD textures.
+  A whole disc image is about 7.8 GB, too big for a FAT32 card (the usual
+  format), so use the extracted files, or an exFAT card for `gdl.iso`.
+
+Windows, Linux (including the Steam Deck), the Mac and the Switch all have
+releases.
 
 Legacy Unbound never downloads, shares or uploads your game files. They stay
-on your PC and your SD card.
+on your PC, your Mac, your Steam Deck and your SD card.
 
 ## Getting Legacy Unbound
 
-Download the latest release from the project's **Releases** page. For
-Windows, download `gdl-launcher.exe`, `gdl.exe` and the four FFmpeg files
-the movies play with (`avcodec-61.dll`, `avformat-61.dll`, `avutil-59.dll`,
-`swresample-5.dll`); for the Switch, `gdl.nro`. The program files are still
-named `gdl` for now. They hold no game data: that comes from your own disc.
-`SHA256SUMS` lets you check the downloads.
+Download the latest release from the
+[Releases page](https://github.com/trailerparktycoon/Legacy-Unbound/releases).
+For Windows, download `gdl-launcher.exe`, `gdl.exe` and every `.dll` file in
+the release (the FFmpeg files the movies play with); for Linux and the
+Steam Deck, `legacy-unbound-linux-x86_64.tar.gz`; for a Mac,
+`legacy-unbound-macos-arm64.zip`; for the Switch, `gdl.nro`. The program
+files keep the short name `gdl`, so saves and
+settings from earlier builds carry over. They hold no game data: that comes
+from your own disc. `SHA256SUMS` lets you check the downloads.
 
 **Game data from your disc.** You put your own disc image (`.iso`), or the
 files extracted from it, next to the game. Each time it starts, Legacy
-Unbound reads the game's data from your `default.xbe` there; that takes
-under a second, and nothing is kept or shared.
+Unbound reads the parts of the game it needs from your `default.xbe` there;
+that takes under a second, and nothing is kept or shared.
 
 You can also build Legacy Unbound yourself from the source code:
 [docs/build.md](docs/build.md) has every step.
@@ -64,9 +84,13 @@ You can also build Legacy Unbound yourself from the source code:
 2. Put your disc image in the same folder and name it `gdl.iso`. Or, if
    you extracted the files from your disc, put them in a folder named
    `disc` there (so that `disc\default.xbe` is next to `gdl.exe`).
-3. Double-click `gdl-launcher.exe`. The **Game files** card on its home
-   page shows where it found your disc; click it if it says "Not found".
-4. Press **Play**. The game checks that it's the US Xbox release.
+3. Double-click `gdl-launcher.exe`. The first time, Windows may say
+   "Windows protected your PC", because the program isn't signed: choose
+   **More info**, then **Run anyway**. The **Game files** card on its home
+   page shows where it found your disc; click it if it says "Not found yet".
+4. Press **Play**. The game checks that it's the US Xbox release, then
+   opens on its start screen: **Play**, the LAN choices and the online
+   choices.
 
 Press **Alt+Enter** or **F11** to switch between a window and fullscreen.
 Close the window to quit.
@@ -76,6 +100,64 @@ vsync, filtering, volume, keys and controller buttons) and builds HD
 textures. Most of the same settings are in the game itself, under
 **Options > Graphics** and **Options > Controls**.
 
+## Play on Linux or a Steam Deck
+
+On a Steam Deck, do steps 1 to 4 in **Desktop Mode** (Steam button > Power >
+Switch to Desktop), then play in Game Mode.
+
+1. Download `legacy-unbound-linux-x86_64.tar.gz` and unpack it in your home
+   folder (in Dolphin, the file manager, right-click it and choose
+   **Extract > Extract archive here**). You get a folder named
+   `legacy-unbound-linux-x86_64`; move or rename it as you like.
+2. Put the files extracted from your disc in a folder named `disc` inside
+   it, so that `disc/default.xbe` is next to `gdl` (`Default.xbe` is fine
+   too). Or put your disc image there and name it `gdl.iso`.
+3. In Steam, choose **Games > Add a Non-Steam Game to My Library**, click
+   **Browse**, set the file type to **All Files**, pick `gdl` in that folder
+   and click **Add Selected Programs**. It shows up as `gdl`; you can rename
+   it to Legacy Unbound in its **Properties**.
+4. On a Steam Deck, go back to **Game Mode** (the Return to Gaming Mode icon
+   on the desktop).
+5. Start it from your library (under **Non-Steam** on a Steam Deck). It
+   fills the screen, and the Steam Deck's controls work as an Xbox pad. It
+   opens on the start screen: **Play**, the LAN choices and the online
+   choices.
+
+On a Linux desktop you can also run `./gdl` from that folder, or
+`./gdl-launcher` for the launcher with all the settings. Press **Alt+Enter**
+or **F11** for fullscreen there.
+
+## Play on a Mac
+
+1. Download `legacy-unbound-macos-arm64.zip` and double-click it to unzip
+   it.
+2. Before you open it the first time, make a folder for the game outside
+   Downloads (in Applications or Documents, say) and drag **Legacy
+   Unbound.app** into it in the Finder. Use the Finder for this: macOS runs
+   an app it hasn't seen moved from a temporary copy, where it can't find
+   your disc or update itself.
+3. Put your disc image in that folder, beside the app, named `gdl.iso`, or
+   the files extracted from your disc in a folder named `disc` there (so
+   that `disc/default.xbe` is beside `Legacy Unbound.app`). Never put them
+   inside the app.
+4. The app isn't notarized by Apple, so macOS stops it the first time.
+   Double-click it, and when macOS says it was "Not Opened", click
+   **Done**. Then open **System Settings > Privacy & Security**, scroll
+   down to **Security**, click **Open Anyway** next to "Legacy Unbound"
+   was blocked, then **Open Anyway** again, and enter your password (or
+   use Touch ID). From then on it opens normally, and updates itself.
+   (On macOS 13 and 14, right-click the app and choose **Open** instead.)
+5. Press **Play**, as on Windows. macOS asks once whether the game may use
+   the local network: allow it for LAN games.
+
+Press **Cmd+Ctrl+F**, the green button at the window's top left, **F11**
+or **Option+Return** to switch between a window and fullscreen. Cmd+Q
+quits.
+
+Settings, saves, HD texture packs and logs are in
+`~/Library/Application Support/gdl-port/gdl` (in the Finder: **Go > Go to
+Folder**). Saves copy between a PC and a Mac as they are.
+
 ## Play on a Switch
 
 1. Download the Switch release (`gdl.nro`).
@@ -84,9 +166,12 @@ textures. Most of the same settings are in the game itself, under
    | Copy | To |
    | --- | --- |
    | `gdl.nro` | `/switch/gdl/gdl.nro` |
-   | Your disc image | `/switch/gdl/gdl.iso` |
-   | *or*, instead of the image, the files extracted from it | `/switch/gdl/disc/` |
+   | The files extracted from your disc (recommended) | `/switch/gdl/disc/` |
+   | *or*, on an exFAT card, your disc image instead | `/switch/gdl/gdl.iso` |
    | Optional: the Switch HD texture pack | `/switch/gdl/hd-textures.gtp` |
+
+   Copy with the SD card in your PC (or over USB) if you can. Copying the
+   disc files over FTP works but is slow: about half an hour for 1 GB.
 
 3. Open the homebrew launcher **by holding R while you start any game** on
    the Home menu (this is called *title takeover*). Then choose **Legacy Unbound**.
@@ -100,35 +185,45 @@ a Switch) does what the Xbox's A does, and the game's on-screen prompts show
 the Switch buttons. To pair more controllers, or split a Joy-Con pair into
 two players, hold **minus and plus** together on any controller.
 
+The Switch plays at 60 fps by default, as the PC does. If an earlier build
+had you at 30 fps, this one moves you to 60 once; after that, **Options >
+Graphics > Frame Rate** keeps whatever you choose.
+
 ## Features
 
-- **Native PC and Switch versions** of the whole game.
+- **Native versions** of the whole game for Windows, Linux and the Steam
+  Deck, the Mac, and the Switch.
 - **Widescreen** with more of the world at the sides and nothing stretched.
   The players' panels stay where they were in the original. Turn it off for
   the original 4:3.
-- **60 fps on the PC**: frames drawn between the game's own make it look
-  smoother, while the game itself plays exactly as the original. On by
-  default on the PC; the Switch plays at a steady 30 fps.
+- **60 fps**: frames drawn between the game's own make it look smoother,
+  while the game itself plays exactly as the original. On by default on
+  every platform, in LAN and online games too; Options > Graphics > Frame Rate sets 30 fps instead.
+- **The game's movies**: the opening, the level and boss movies and the
+  ending play as on the Xbox, in single-player and in multiplayer games.
 - **Higher resolutions**, anti-aliasing, anisotropic filtering, and a smooth
   or sharp screen filter.
 - **HD textures**: the launcher makes an upscaled texture pack from your own
-  disc, for the PC and for the Switch (see [HD textures](#hd-textures)).
+  disc, for your computer and for the Switch (see [HD textures](#hd-textures)).
 - **Button remapping** for each of the four players, in the game's own
   menus, with the on-screen prompts following your choices.
 - **Up to four players** on one screen, with controllers or (for player 1 on
   the PC) the keyboard.
-- **LAN multiplayer**: two to four PCs or Switches on the same network play
-  one game together (see [Playing together on a LAN](#playing-together-on-a-lan)).
+- **Multiplayer across consoles**: two to four PCs, Macs, Steam Decks or
+  Switches, in any mix, play one game together on the same network
+  (see [Playing together on a LAN](#playing-together-on-a-lan)) or over the
+  internet (see [Playing together online](#playing-together-online)).
+- **Each player's own characters**: in a multiplayer game everyone plays
+  and keeps their own saved characters.
 - **Rumble** on Switch controllers.
-- **Saves** on your PC or SD card, separate from the game so updates never
+- **Saves** on your computer or SD card, separate from the game so updates never
   touch them.
-
-Not in this beta yet: playing over the internet, and the game's movies.
+- **Updates** download and install themselves (see [Updates](#updates)).
 
 ## Controls
 
-The game was made for the Xbox pad. Any controller Windows recognizes works
-on the PC, with buttons matched by position (the bottom face button is the
+The game was made for the Xbox pad. Any controller your computer recognizes
+works on a PC, a Mac or a Steam Deck, with buttons matched by position (the bottom face button is the
 Xbox's A, and so on).
 
 | Xbox pad | PC keyboard (player 1) | Switch |
@@ -148,7 +243,8 @@ Xbox's A, and so on).
 
 To change them, open **Options > Controls > Buttons** in the game (each
 player sets their own), or the launcher's **Controls** page on the PC.
-**Reset** on the Buttons page puts a player back on the defaults.
+**Reset** on the Buttons page puts a player back on the defaults. Holding a
+button to skip a movie follows your choices too.
 
 On the PC, **Alt+Enter** or **F11** toggles fullscreen.
 
@@ -159,6 +255,8 @@ Your settings (`gdl.ini`) and saves are kept here:
 | | Folder |
 | --- | --- |
 | Windows | `%APPDATA%\gdl-port\gdl\` (paste it into File Explorer's address bar) |
+| Linux and Steam Deck | `~/.local/share/gdl-port/gdl/` (a hidden folder in your home folder) |
+| Mac | `~/Library/Application Support/gdl-port/gdl/` (in the Finder: **Go > Go to Folder**) |
 | Switch | `/switch/gdl/user/` on the SD card |
 
 Back that folder up to keep your characters safe. Updating the game never
@@ -173,12 +271,11 @@ one with the defaults, and your saves are kept.
 ## Playing together on a LAN
 
 Two to four consoles on the same home network (Wi-Fi or wired, the same
-router) play one game, one player each: Switch and Switch, PC and Switch, or
-PC and PC. Every console needs the same version of Legacy Unbound and its own
-copy of your game files.
+router) play one game, one player each, in any mix of Windows PCs, Linux
+PCs, Steam Decks, Macs and Switches. Every console needs the same version of
+Legacy Unbound and its own copy of your game files.
 
-1. Start the game on every console. It opens on a screen with **Play**,
-   **Host a LAN game** and **Join a LAN game**.
+1. Start the game on every console. It opens on its start screen.
 2. On one console choose **Host a LAN game**. Its screen shows its address
    and who has joined.
 3. On each of the others choose **Join a LAN game**. They find the host by
@@ -187,28 +284,111 @@ copy of your game files.
    **Enter** on the PC keyboard). The game starts everywhere at once. In the
    game each player joins with Start on their own controller.
 
-Everyone plays from the **host's** saves. Joiners can pick a character from
-the host's save or make a new one, and what they earn is kept on the host
-console, ready for the next time they join it. A joiner's own saves are never
-read or changed.
+The lobby shows each player's signal, and the game picks how much delay to
+allow from it, so presses feel the same on every console. Each joiner
+presses its A button (B on the Switch) when it's ready.
 
-If someone leaves, or their connection stops for 10 seconds, they drop out
-and the others play on. If the host leaves, the game ends for everyone.
-More detail is in [docs/netplay.md](docs/netplay.md).
+**Room settings.** In its lobby the host presses **X** (**Y** on the
+Switch) for the room's settings: who can join, how many players it takes,
+whether new players may still join, the difficulty, whether shots pass
+through, stun or hurt other players, the **Room name** (online, for a room
+anyone can join: the name the game made up for it in **Find a game**),
+**Best connection hosts** (below), and **Card details**, which shows each
+player's card as link and signal or as round trip and loss. Every console
+plays with the room's settings.
+
+**Your own characters.** Each player brings their own saved characters
+from their own console, or makes a new one, and keeps what they earn
+there. No save files cross the network, and nothing another console sends
+is ever written to yours.
+
+If a connection hiccups, the game shows "Waiting for player 2" (or "Waiting
+for the host") and carries on when it comes back. If someone leaves, or
+their console stays silent for 20 seconds, they drop out and the others play
+on. To leave, hold **Back and Start** together for two seconds (**minus and
+plus** on the Switch). If the host leaves, the game goes on: another player
+becomes the host and everyone sees who. With **Best connection hosts** on,
+the host's place also moves during the game, at a level load, to the
+player with the best connection to everyone. More detail is in
+[docs/netplay.md](docs/netplay.md).
+
+## Playing together online
+
+Friends on different networks play the same way as on a LAN, through the
+project's public online server, `legacy-unbound.duckdns.org:47475`, which
+introduces the consoles to each other. If that name doesn't answer, the game
+tries the same server's backup name, `legacy-unbound.webredirect.org`, by
+itself. Where it can, each console then talks
+straight to the others; where a router or a VPN won't allow that, the game
+goes through the server instead. The server is built in, so there's nothing
+to set up.
+
+1. If **Host online** and **Join online** are greyed out on the start
+   screen, your build doesn't have the server built in yet, or `gdl.ini`
+   turns it off (`server = off`). Open `gdl.ini` (see
+   [Settings and saves](#settings-and-saves)) and, under `[net]`, set:
+
+   ```ini
+   server = legacy-unbound.duckdns.org:47475
+   ```
+
+2. On one console choose **Host online**. Its lobby shows a six-character
+   **room code** (letters and numbers). Send it to your friends.
+3. On each of the others choose **Join online** and enter the code, on the
+   keyboard or with the pad (up and down change a letter, left and right
+   move).
+4. The lobby shows each player's link: "Direct", "Relayed" through the
+   server, "LAN", "via host", or "connecting". When everyone is in, the
+   host presses **Start**, as on a LAN.
+
+**Find a game.** A host can list its room for anyone to join: in the room
+settings, set **Who can join** to **Anyone**. **Find a game** on the start
+screen lists those rooms; pick one to join it, or press **Y** (**X** on the
+Switch) to join the first open one. Rooms are private by default, and a
+listed room's name is made up by the game, never typed by a player.
+
+Everything else (each player's own characters, room settings, dropping out,
+a new host when the host leaves, the same version on every console) works
+as in a LAN game. Online, the room and its code stay with the new host.
+
+**Privacy.** The server never sees your game files or saves; it passes on
+only the controller presses and the lobby's messages. It sees each player's
+IP address, only to connect you and to limit how often one address can make
+or join rooms. It keeps nothing on disk and its logs hold only counts, never
+addresses or room codes. On a direct link the consoles also see each other's
+addresses; on a relayed link they don't.
+
+**Problem reports.** Nothing is ever sent automatically. A report goes only
+when you choose **Report a problem** and confirm it, and the screen before
+sending lists every file in it. It holds your description, the game's log,
+the newest crash and desync reports, the online play statistics, your
+`gdl.ini` and the run's exit notes, plus the version, platform, system
+version and graphics card. Your home folder and user name are replaced with
+`<home>` in all of it. It never includes saves, game files, disc data or HD
+texture packs. Reports are kept for at most 30 days, server backups
+included, can be read only by the project's maintainers and are never made
+public. The report service uses your IP address only, in memory, to limit
+how many reports one address can send.
+
+**Your own server.** To play through a server of your own instead, put its
+address in `server = ` under `[net]` in `gdl.ini` on every console. [docs/online.md](docs/online.md)
+shows how to run one, on any small cloud machine or a home PC.
 
 ## HD textures
 
-The PC launcher can redraw every texture in the game with an AI upscaler and
-pack them into one file. It's made from your own disc and never leaves your
-PC unless you copy it to your SD card. It needs the files extracted from
-your disc in the `disc` folder next to the launcher; a `gdl.iso` alone
-isn't enough for this.
+The launcher (on Windows, Linux and the Steam Deck, and the Mac) can redraw
+every texture in the game with an AI upscaler and pack them into one file.
+It's made from your own disc and never leaves your computer unless you copy
+it to your SD card. It needs the files extracted from your disc in the
+`disc` folder next to the game; a `gdl.iso` alone isn't enough for this.
 
-1. Open `gdl-launcher.exe` and go to **HD textures**.
+1. Open the launcher (`gdl-launcher.exe`, `gdl-launcher` on Linux, or
+   Legacy Unbound.app) and go to **HD textures**.
 2. **Get the upscaler** (once, about 80 MB; it needs a graphics card with
-   Vulkan).
-3. **Build for this PC**: about 15 minutes on a fast graphics card. The game
-   uses the pack from its next start.
+   Vulkan, or a Mac).
+3. **Build for this PC** (**this Mac** on a Mac): about 15 minutes on a
+   fast graphics card, hours on a Steam Deck. The game uses the pack from
+   its next start.
 4. **Build for the Switch**: a smaller pack that fits the Switch's memory.
    **Open the folder** shows it; copy `hd-textures.gtp` to `/switch/gdl/` on
    the SD card (or use **Copy to** with the card in your PC).
@@ -218,22 +398,49 @@ More in [docs/hd-textures.md](docs/hd-textures.md).
 
 ## Updates
 
-Legacy Unbound updates itself. On the PC, the launcher's home page shows
-**Update available** beside **Play** when there's a new release; choose
-**Update**, and it downloads the new files, checks them and restarts. On the
-Switch, the start screen shows a banner when there's a new release: press
-**X** to download and install it (this is new and not yet tried on a
-console).
+Legacy Unbound updates itself from the Releases page. On the PC and the
+Mac, the launcher's home page shows **Update available** beside **Play**
+when there's a new release; choose **Update**, and it downloads the new
+files, checks them and restarts. On a Mac it puts the new **Legacy
+Unbound.app** in place of the old one, in the same folder, and opens it;
+if it doesn't open by itself, start the app again. On Linux and the Steam Deck, the start screen shows a
+banner when there's a new release: press **Y** to download and install it,
+then start the game again from Steam when it says **Updated**. Your disc
+folder stays where it is. On the Switch, the start screen shows a banner when
+there's a new release: press **X**, then **B** (Update) on the next page,
+to download and install it. The game then closes. When it says
+**Updated**, close the homebrew launcher (HOME, then X to close it) and
+start the game again from the Homebrew Menu.
 
 Updates replace the program files only. They never touch your saves,
-settings, game files or HD texture packs. More in [docs/updater.md](docs/updater.md).
+settings, game files or HD texture packs. Every file is checked against the
+release's `SHA256SUMS` before anything changes. More in
+[docs/updater.md](docs/updater.md).
+
+## Known issues
+
+- **Windows** may say "Windows protected your PC" the first time, because
+  the program isn't signed: choose **More info**, then **Run anyway**.
+- **The Mac app isn't notarized by Apple**, so macOS stops it the first
+  time: see [Play on a Mac](#play-on-a-mac), step 4.
+- **On the Switch, after an update**, close the homebrew launcher (HOME,
+  then X) before starting the game again.
+- **A Switch that sleeps for more than 20 seconds** during a multiplayer
+  game drops out of it. Keep it awake while you play together.
+- **A whole `gdl.iso` doesn't fit a FAT32 SD card** (the usual format): use
+  the files extracted from your disc in `/switch/gdl/disc/`, or an exFAT
+  card.
+- **HD texture packs need the extracted files** in a `disc` folder; a
+  `gdl.iso` alone isn't enough to build one.
+- **Updates on Linux and the Steam Deck** use the system's own `libcurl`.
+  SteamOS and the common desktop Linux systems have it.
 
 ## Troubleshooting and FAQ
 
 **Why do I need my own copy of the game?**
 Legacy Unbound is only code. Everything the game is made of (levels,
-characters, sound, and the game's own tables of numbers) comes from your
-disc. That's what keeps this project legal to share.
+characters, sound, movies, and the game's own tables of numbers) comes from
+your disc. That's what keeps this project legal to share.
 
 **Why does it need my `default.xbe`?**
 Part of the game is made of tables of numbers inside the game's main file,
@@ -248,23 +455,32 @@ contain `default.xbe`.
 **On the Switch the game doesn't start, or closes at once.**
 Start the homebrew launcher by holding **R** while starting a game, not from
 the Album. Check that `/switch/gdl/disc/default.xbe` (or `/switch/gdl/gdl.iso`)
-is on the SD card.
+is on the SD card. After an update, close the homebrew launcher fully before
+starting the game again.
+
+**The movies don't play.**
+They come from the `MOVIES` folder of your disc, so check that it's in your
+disc image or in the `disc` folder you extracted. On the PC, the FFmpeg
+`.dll` files from the release must be next to `gdl.exe`.
 
 **A LAN game doesn't find the host.**
-Make sure everyone is on the same network and the same version. A **PC that
-hosts** has to be let through Windows Firewall: Windows asks the first time;
-allow it on private networks. If it still can't find it, put the host's
+Make sure everyone is on the same network and the same version. Windows
+Firewall may ask once when you host or join a LAN or online game; allow it
+on private networks. A **Mac** asks once whether the game may use
+the local network: allow it. If it still can't find it, put the host's
 address in the joiner's `gdl.ini`, under `[net]`, as `address = ` followed by
 the address on the host's screen.
 
-**My Switch went to sleep during a LAN game and dropped out.**
-Sleep turns off the Switch's Wi-Fi. Keep it awake during a LAN game.
+**The online choices are greyed out, or joining online fails.**
+An older build may need the server set in `gdl.ini`, and `server = off`
+there turns online play off (see
+[Playing together online](#playing-together-online)); everyone needs the
+same server. Check the room code, and that everyone has the same version. If
+Windows Firewall asks, allow it on private networks.
 
-**The movies don't play.**
-Movie playback isn't finished yet.
-
-**Can I play online?**
-Not yet. LAN play works today.
+**My Switch went to sleep during a multiplayer game and dropped out.**
+Sleep turns off the Switch's Wi-Fi. A short sleep can recover, but after 20
+seconds the console drops out. Keep it awake during a multiplayer game.
 
 **The game is too slow or stutters on the PC.**
 Try **Options > Graphics** with a lower **Resolution**, **Anti Aliasing**
@@ -272,27 +488,64 @@ off, or **Frame Rate** at 30 fps.
 
 ### Reporting a problem
 
-When the game stops or crashes it writes a log and, after a crash, a
-`crash-` report. On the Switch they're in `/switch/gdl/` on the SD card
-(`gdl.log`, `crash-*.txt`). On the PC, when you start the game from the
-launcher, the log is `last-run.log` in your settings folder
-(`%APPDATA%\gdl-port\gdl\`, see [Settings and saves](#settings-and-saves)),
-and a crash report is in the game's folder, next to `gdl.exe`.
-Please include them, with what you were doing and on which level, when you
-report a problem. Never attach your game files.
+The easiest way is **Report a problem**, on every platform:
+
+- **In the game:** on the start screen press **X** (the Switch's **Y**; **C**
+  on a keyboard). After a crash, the next start asks whether to report it.
+- **In the launcher**, when the game won't start: **Report a problem** on
+  the Play page.
+
+Type what happened (on a Steam Deck, **STEAM + X** brings up the keyboard),
+check the list of what will be sent, then pick:
+
+- **Send and open the issue form:** you get a report code and a QR code
+  (in the launcher, your browser) for the bug form on GitHub with the code,
+  your platform, version and description filled in.
+- **Send without GitHub:** the report goes privately to the maintainers,
+  with no account needed. Keep the code if you want to ask about it.
+
+If the report can't be sent, it's saved in the folder below as
+`legacy-unbound-report-<time>.lur`, and the game says where.
+
+To report by hand instead, open the
+[Issues page](https://github.com/trailerparktycoon/Legacy-Unbound/issues/new/choose),
+say which version and platform you have, what you were doing and on which
+level, and attach the game's files from its settings folder: `gdl.log` or
+`last-run.log`, and any `crash-*.txt`, `desync-*.txt` or `fatal.txt`. Never
+attach your game files.
+
+| | Where the log and crash reports are |
+| --- | --- |
+| Windows | `%APPDATA%\gdl-port\gdl\` (`last-run.log` when started from the launcher) |
+| Linux and Steam Deck | `~/.local/share/gdl-port/gdl/` |
+| Mac | `~/Library/Application Support/gdl-port/gdl/` |
+| Switch | `/switch/gdl/` on the SD card (`gdl.log`, `crash-*.txt`); desync reports in `/switch/gdl/user/` |
+
+Only the newest five crash and desync reports are kept.
 
 ## Building from source and contributing
 
 [docs/build.md](docs/build.md) covers building every version yourself, the
-tests, how the code is laid out, and how to contribute.
+tests and how the code is laid out; [docs/linux.md](docs/linux.md) covers
+Linux and the Steam Deck. For now the project takes issues, not pull
+requests: [CONTRIBUTING.md](CONTRIBUTING.md) says how to report a problem
+and the rules for anything you share. Security problems go privately, as
+[SECURITY.md](SECURITY.md) says.
 [docs/README.md](docs/README.md) lists the technical notes.
+
+Legacy Unbound was built with heavy use of AI, mainly Claude: the
+decompilation, the port's code, the tools and these docs. What you can
+check doesn't depend on that: the source is all here, every matched
+function in the decompilation is compared byte for byte with the original
+by its tooling, and every release is tested on real hardware: PCs, a Steam Deck, a Mac
+and Switches.
 
 ## License
 
 The code in this repository is under the MIT license ([LICENSE](LICENSE)).
 It covers the code only: this project contains no game assets, executables
-or data from the game, and you need your own legally obtained copy of
-Gauntlet Dark Legacy for the Xbox to play. See [NOTICE.md](NOTICE.md).
+or data from the game, and you need your own legally obtained copy of the
+original game for the Xbox to play. See [NOTICE.md](NOTICE.md).
 
 Gauntlet, Gauntlet Dark Legacy and related names and marks belong to their
 respective owners. Legacy Unbound is an unofficial fan project, not

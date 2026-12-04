@@ -53,6 +53,59 @@ const char *gdl_net_refused(const char **line);
  * server makes a room and its code), or the six-letter code to join. */
 void gdl_net_set_online(const char *room);
 
+/* The room's settings (docs/netplay.md, "Room settings"), the host's to
+ * choose in its lobby. listed: online, the room is in the public list
+ * (Find a game); otherwise only its code finds it. locked: no new players
+ * (one whose place is kept, back after it left or dropped, may still come
+ * in). max_players: 2-4, the host included; lowering it takes nobody out.
+ * difficulty (0 Easy, 1 Medium, 2 Hard) and mp_mode (the game's Multiplayer
+ * Mode: 0 shots pass through other players, 1 stun them, 2 hurt them) are
+ * the game's own options, which every console takes from the host at the
+ * start (gdl_net_session_prefs). name: the room's name in the public list,
+ * two words and a number (gdl_net_room_name). */
+typedef struct GdlNetRoom {
+    int listed, locked, max_players, difficulty, mp_mode;
+    unsigned name[3];
+    /* Best connection hosts (docs/netplay.md, "Host migration"): mid-game,
+     * at a level load, the host's place moves to the player whose links
+     * are best by 20 ms or more, held 30 s. Off by default. */
+    int best_host;
+} GdlNetRoom;
+#define GDL_NET_ROOM_NAME_MAX 40
+/* "Iron Keep 27": a room name's words; never anything a player typed. */
+void gdl_net_room_name(const unsigned name[3], char *out, int cap);
+/* The host, in its lobby: these settings from now on. A change asks every
+ * joiner to be ready again (the game they agreed to changed). */
+void gdl_net_lobby_set(const GdlNetRoom *room);
+/* In a session: the session's difficulty and multiplayer mode over the
+ * game's own options (src/game/patches.txt, init_prefs and
+ * check_prefs_loaded); nothing outside one. */
+void gdl_net_session_prefs(int *difficulty, int *mp_mode);
+
+/* Finding a game (docs/online.md, "Finding a game"): the public rooms of
+ * this build on the online server, asked again every few seconds while the
+ * start screen's list shows. gdl_net_browse once a pass (refresh: ask now),
+ * gdl_net_browse_stop when the list closes (before joining one). */
+#define GDL_NET_LIST_MAX 40
+typedef struct GdlNetListed {
+    char code[8];
+    int players, max_players, in_game, locked, difficulty, mp_mode;
+    unsigned name[3];
+} GdlNetListed;
+enum { GDL_NET_BROWSE_ASKING, GDL_NET_BROWSE_LISTED, GDL_NET_BROWSE_FAILED };
+typedef struct GdlNetBrowse {
+    int state;  /* GDL_NET_BROWSE_*; LISTED stays while a new ask is out */
+    int total;  /* public rooms of this build on the server */
+    int n;      /* of them in rooms[] */
+    GdlNetListed rooms[GDL_NET_LIST_MAX];
+    char note[160]; /* FAILED: why */
+} GdlNetBrowse;
+void gdl_net_browse(GdlNetBrowse *b, int refresh);
+void gdl_net_browse_stop(void);
+/* The first open room of a list (in its lobby, not closed, not full): its
+ * index, or -1. */
+int gdl_net_browse_open(const GdlNetBrowse *b);
+
 /* What the lobby is doing, for a screen to show (src/game/net_screen.c). */
 enum { GDL_NET_LOOKING = 1, GDL_NET_JOINING, GDL_NET_WAITING, GDL_NET_STARTING };
 typedef struct GdlNetLobby {
@@ -71,11 +124,43 @@ typedef struct GdlNetLobby {
                      * joiner has its own and the host's (the same) */
     int delay;      /* the delay the game starts with, as known so far; 0 none */
     int delay_auto; /* 1: picked from the pings; 0: [net] delay set */
+    /* The lobby's roster (docs/netplay.md, "The lobby"), the same on every
+     * console: the ports in, the ready ones (a joiner marks itself ready;
+     * the host's Start waits for every joiner), and each joiner's loss to
+     * the host in % (-1 not known). path[] is GDL_NET_PATH_* online, or
+     * GDL_NET_PATH_LAN. */
+    unsigned in_mask, ready_mask;
+    int loss[4];
+    int all_ready;  /* the host: every joiner is ready (Start can begin) */
+    int ready;      /* a joiner: this console is ready */
+    /* Rollback (docs/rollback.md): 1 the session runs it, 2 this console
+     * asked for it but one in the session has it off (a Switch, another
+     * build), so it runs in lockstep; 0 not asked for. */
+    int rollback;
+    /* The room's settings (GdlNetRoom): the host's own, or as a joiner last
+     * heard them; room_known 0 until a joiner has. */
+    GdlNetRoom room;
+    int room_known;
+    /* A joiner: the host changed the settings since this one marked itself
+     * ready (it is asked again). */
+    int room_changed;
+    /* The mesh (docs/netplay.md, "The mesh"): mesh_ping[i][k], joiner port
+     * i's round trip to joiner port k in ms as i measured it (its own row
+     * here; the others' as the host passes them on), -1 not known, -2
+     * online with no direct path (its pads come only with the host's). */
+    int mesh_ping[4][4];
 } GdlNetLobby;
+/* From the lobby hook: a joiner marks itself ready (1) or not (0); the host
+ * removes the joiner at game port `port` (1-3) from its lobby, for the
+ * room's life. */
+void gdl_net_lobby_ready(int ready);
+void gdl_net_lobby_remove(int port);
+/* Signal bars for a link, 0-4 (net_wire.h's netw_bars): 0 not known. */
+int gdl_net_bars(int ping_ms, int loss_pct);
 enum { GDL_NET_KEEP, GDL_NET_CANCEL, GDL_NET_BEGIN };
 /* An online link's path: still trying a direct one, direct, or through the
  * server. */
-enum { GDL_NET_PATH_TRYING, GDL_NET_PATH_DIRECT, GDL_NET_PATH_RELAYED };
+enum { GDL_NET_PATH_TRYING, GDL_NET_PATH_DIRECT, GDL_NET_PATH_RELAYED, GDL_NET_PATH_LAN };
 /* Called every few milliseconds in the lobby, when set. Returns
  * GDL_NET_KEEP, GDL_NET_CANCEL (back out) or, on the host, GDL_NET_BEGIN
  * (start with the players in). Unset, the host starts on START or when
@@ -118,6 +203,9 @@ void gdl_net_movie_begin(void);
 void gdl_net_movie_done(void);
 int gdl_net_movie_all_done(void);
 void gdl_net_movie_end(void);
+/* The session's movies (net_sim.h, the host's GDL_MOVIES as every console
+ * takes it): "skip", "1", or a list of names; NULL outside a session. */
+const char *gdl_net_movies(void);
 
 /* Set by the game layer (src/game/entry.c) to gdl_statehash_now. */
 extern uint64_t (*gdl_net_hash)(void);
@@ -138,10 +226,26 @@ extern void (*gdl_net_desync_hook)(unsigned frame, const char *report);
  * or "". Drawn over the game's last frame; the next frame replaces it. */
 extern void (*gdl_net_notice_hook)(const char *text, const char *line);
 /* Set by the start screen: the session ended because another console left
- * (title "The host ended the game", line what to do). Shown until the
- * player presses a button; then the game exits (back to the system's
- * menu; returning to the start screen mid-game is a later step). */
+ * (title "The host ended the game", "You were removed by the host",
+ * "Connection lost"; line what else is known). Shown until the player
+ * presses a button; then gdl_net_title_hook. */
 extern void (*gdl_net_end_hook)(const char *title, const char *line);
+/* Set by the start screen (src/game/net_title.c): back to the start screen
+ * once a session is over on this console (the host ended it, this console
+ * left, was removed or lost the link). net.c has closed its socket and left
+ * the room first (gdl_net_close). Starts the game again at its start
+ * screen, so nothing of the game or the session is left over; never
+ * returns. Where it can't, it exits with `code`. next: NULL for the start
+ * screen, or where the next run goes instead, as a GDL_NET_THEN item
+ * ("host-online;GDL_NET_KEEP_ROOM=...": a host back in its lobby).
+ * Unset, net.c exits. */
+extern void (*gdl_net_title_hook)(int code, const char *next);
+/* Closes the session's socket and leaves the online room (once); with
+ * keep_room the room stays (the host goes back to its lobby). */
+void gdl_net_close(int keep_room);
+/* Online: the code of the last room this console was in ("" when none),
+ * for Join online to fill in again. */
+const char *gdl_net_room_code(void);
 
 /* src/platform/xdk/xapi/pad.c: this console's player's pad now (pad 0 and
  * the keyboard, or port 0 of GDL_PAD_SCRIPT). */

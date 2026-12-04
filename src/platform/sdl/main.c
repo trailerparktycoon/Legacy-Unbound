@@ -1,6 +1,7 @@
 /* Entry point: opens the platform layer, then runs the game where gdl
  * links it (GDL_GAME: the Switch, src/game/entry.c), or empty frames
  * elsewhere (the PC runs the game through the boot path). */
+#include "gdl_loadstats.h"
 #include "gdl_net.h"
 #include "gdl_platform.h"
 
@@ -21,14 +22,15 @@ const char *gdl_nx_self;
 #endif
 #endif
 
+#ifdef GDL_GAME
+/* This run's arguments, for starting the game again at its start screen
+ * after a netplay session (src/game/net_title.c). */
+int gdl_main_argc;
+char **gdl_main_argv;
+#endif
+
 #if defined(GDL_GAME) && !defined(__SWITCH__)
-static int file_there(const char *path)
-{
-    FILE *f = fopen(path, "rb");
-    if (f)
-        fclose(f);
-    return f != NULL;
-}
+#include "gdl_disc_find.h"
 
 static void put_env(const char *name, const char *value)
 {
@@ -46,27 +48,36 @@ static void put_env(const char *name, const char *value)
 static void find_disc(void)
 {
     const char *dir = getenv("GDL_DISC_DIR"), *img = getenv("GDL_DISC_IMAGE");
-    char *base, path[1200];
+    char *base, path[1200], image[1200];
+    int found;
 
     if ((dir && *dir) || (img && *img) || !(base = SDL_GetBasePath()))
         return;
-    snprintf(path, sizeof path, "%sdisc%cdefault.xbe", base, base[strlen(base) - 1]);
-    if (file_there(path)) {
-        snprintf(path, sizeof path, "%sdisc", base);
-        put_env("GDL_DISC_DIR", path);
-    } else {
-        snprintf(path, sizeof path, "%sgdl.iso", base);
-        if (file_there(path))
-            put_env("GDL_DISC_IMAGE", path);
+    /* Default.xbe as well as default.xbe off Windows (gdl_disc_find.h); in
+     * a Mac app, beside the app. */
+    if (gdl_app_folder(path, sizeof path, base)) {
+        SDL_free(base);
+        base = SDL_strdup(path);
     }
+    found = gdl_disc_probe(base, path, sizeof path, image, sizeof image);
+    if (found == 1)
+        put_env("GDL_DISC_DIR", path);
+    else if (found == 2)
+        put_env("GDL_DISC_IMAGE", image);
     SDL_free(base);
 }
 #endif
 
 int main(int argc, char **argv)
 {
+    uint64_t ls_t0;
+
     (void)argc;
     (void)argv;
+#ifdef GDL_GAME
+    gdl_main_argc = argc;
+    gdl_main_argv = argv;
+#endif
 #if defined(GDL_GAME) && defined(__SWITCH__)
     gdl_nx_self = argc > 0 ? argv[0] : NULL;
 #endif
@@ -92,8 +103,12 @@ int main(int argc, char **argv)
     printf("gdl: version %s\n", gdl_version());
 #endif
     gdl_config_load();
+    /* GDL_LOAD_STATS counts from here (gdl_loadstats.h). */
+    gdl_ls_on();
+    ls_t0 = gdl_ls_t0();
     if (gdl_platform_init() != 0)
         return 1;
+    gdl_ls_step("platform up", ls_t0);
 #if defined(GDL_GAME) && defined(__SWITCH__)
     gdl_nx_cpu_boost();
 #endif

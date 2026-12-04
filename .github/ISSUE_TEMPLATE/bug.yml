@@ -1,0 +1,107 @@
+name: Something went wrong
+description: A crash, a glitch, a sound, a menu or anything else that isn't right.
+labels: ["type: bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting it. The quickest way is **Report a problem** in the game's start
+        screen (or in the launcher when the game won't start): it sends the logs privately and
+        fills in this form for you. You can also fill it in by hand.
+
+        Please don't attach game files, disc images or anything taken from the disc.
+  - type: input
+    id: report
+    attributes:
+      label: Report code
+      description: The code Report a problem gave you, like LU-7K3FQ-9M2XA. Leave it empty if you have none.
+      placeholder: LU-XXXXX-XXXXX
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows
+        - Switch
+        - Linux
+        - Steam Deck
+        - Mac
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: On the start screen's update line, or in the launcher. "dev" if you built it yourself.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: started
+    attributes:
+      label: How did you start the game?
+      options:
+        - The launcher
+        - play.bat
+        - The Homebrew Menu (Switch)
+        - Steam
+        - Another way
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Roughly where the problem is.
+      options:
+        - graphics
+        - audio
+        - input
+        - saves
+        - launcher
+        - updater
+        - crash
+        - online
+        - lan
+        - other
+  - type: input
+    id: where
+    attributes:
+      label: Level or menu
+      description: Where in the game it happened, if you know.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: |
+        1. Start a game with two players
+        2. Go to ...
+  - type: markdown
+    attributes:
+      value: |
+        **No report code?** Drag these in from the settings folder (README, "Reporting a
+        problem", says where it is): `gdl.log` or `last-run.log`, and any `crash-*.txt`,
+        `desync-*.txt` or `fatal.txt`. They are plain text. Read them first if you like; they
+        may name folders on your computer.
+  - type: input
+    id: source
+    attributes:
+      label: Started from
+      description: Filled in by the game. Leave it as it is.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I didn't attach game files or disc data
+          required: true
+        - label: I'm using my own copy of the US Xbox game
+          required: true

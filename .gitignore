@@ -30,9 +30,16 @@ tools/**
 !tools/hooks/
 !tools/hooks/**
 !tools/release.py
+!tools/binid.py
+!tools/symbolize.py
+!tools/hotfix.py
+!tools/labels.json
+!tools/sync_labels.py
 !tools/update_mock_server.py
 !tools/ci.py
 !tools/ci_status.py
+!tools/ci_runner.py
+!tools/ci_contexts.txt
 !tools/publish/
 !tools/publish/**
 

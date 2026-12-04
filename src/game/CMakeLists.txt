@@ -108,8 +108,105 @@ if(MSVC)
   target_compile_definitions(gdl_game PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
   target_compile_options(gdl_game PRIVATE -w -fpermissive)
+  if(GDL_MACOS)
+    # Apple clang has no -fpermissive: the same mismatches back to
+    # warnings (which -w hides), one by one.
+    target_compile_options(gdl_game PRIVATE -Wno-error=implicit-function-declaration
+      -Wno-error=implicit-int -Wno-error=incompatible-function-pointer-types
+      -Wno-error=int-conversion -Wno-error=incompatible-pointer-types)
+  endif()
 endif()
 add_dependencies(gdl_game gdl_gen)
+# One maths library for the game on every platform (include/gdl_gamemath.h,
+# docs/determinism.md): the decomp's sin, cos, tan, atan, atan2, acos and
+# log go to gamemath.c, so PCs, Switches, Linux and Macs in one LAN game
+# compute the same camera and the same angles. The 32-bit MSVC reference
+# build keeps the x87 C runtime, as the original had.
+if(NOT (MSVC AND GDL_PTR32))
+  target_sources(gdl_game PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/gamemath.c")
+  set(GDL_GAMEMATH_H "${PROJECT_SOURCE_DIR}/include/gdl_gamemath.h")
+  if(MSVC)
+    target_compile_options(gdl_game PRIVATE "/FI${GDL_GAMEMATH_H}")
+  else()
+    # SHELL: keeps the pair together (CMake folds a repeated -include).
+    target_compile_options(gdl_game PRIVATE "SHELL:-include ${GDL_GAMEMATH_H}")
+  endif()
+endif()
+if(NOT NINTENDO_SWITCH)
+  add_executable(test_gamemath tests/test_gamemath.c gamemath.c)
+  gdl_target_defaults(test_gamemath)
+  target_link_libraries(test_gamemath PRIVATE gdl_functional_x87math)
+  if(NOT MSVC)
+    target_link_libraries(test_gamemath PRIVATE m)
+  endif()
+  add_test(NAME gamemath COMMAND test_gamemath)
+endif()
+# Rollback's write tracking (netstate_track.c, docs/netstate.md): every
+# store in the game's own code calls a hook that marks the page it writes,
+# so dirty-page snapshots know exactly which pages changed. GCC and clang
+# only; the instrumentation is the thread sanitizer's calls (every load and
+# store, a plain global's too: the address sanitizer's leaves out stores it
+# can prove in bounds) with hooks of our own and no runtime; loads do
+# nothing.
+option(GDL_WRITE_TRACK "Mark the pages the game's stores write (rollback)" OFF)
+if(GDL_WRITE_TRACK AND NOT MSVC)
+  set(GDL_WRITE_TRACK_FLAGS -fsanitize=thread --param=tsan-instrument-func-entry-exit=0)
+  # Every game source but the draw's own files, the whole frame: the logic
+  # calls into code/mb (nodes, blits, text, the camera), the sound update
+  # into code/iop. The draw's files (GDL_WRITE_TRACK_DRAW) cost most when
+  # instrumented (the walk itself, pb_tree and mb_objects, is cheap and is
+  # instrumented); their own state is the render side's (SIDE in
+  # gamedata_sections.py), what they write into the game's nodes a go-back
+  # writes again (gdl_mb_rewalk), and the rest is holes or marked
+  # (netstate.c, patches.txt). The write census (GDL_WT_CENSUS=3 on pc64,
+  # netstate.c, which has the same list) is what checks it.
+  set(GDL_WRITE_TRACK_DRAW "/pb_objregs" "/pb_objects[.]c" "/mb_blit_draw[.]cpp" "/pb_texture" "/pb_dma[.]c" "/pb_render[.]c" "/pb_geom[.]c" "/pb_blit[.]c" "/pb_text[.]c" "/pb_frame" "/pb_screen[.]c")
+  foreach(src ${GDL_GAME_SRCS})
+    set(draw OFF)
+    foreach(d ${GDL_WRITE_TRACK_DRAW})
+      if(src MATCHES "${d}")
+        set(draw ON)
+      endif()
+    endforeach()
+    if(NOT draw)
+      set_property(SOURCE "${src}" APPEND PROPERTY COMPILE_OPTIONS ${GDL_WRITE_TRACK_FLAGS})
+    endif()
+  endforeach()
+endif()
+# The game's .data and .bss in sections of their own, so a whole-game
+# snapshot (netstate.c, docs/netstate.md) copies the game's memory and
+# nothing of the platform's: tools/scripts/gamedata_sections.py renames them
+# in the built library (and the data stubs' library below).
+option(GDL_NETSTATE_SECTIONS "Gather the game's data in its own sections (netstate.c)" ON)
+function(gdl_gamedata_sections target)
+  if(NOT GDL_NETSTATE_SECTIONS)
+    return()
+  endif()
+  if(MSVC)
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND ${GDL_PY} "${PROJECT_SOURCE_DIR}/tools/scripts/gamedata_sections.py" coff "$<TARGET_FILE:${target}>"
+      VERBATIM)
+  elseif(GDL_MACOS)
+    # Mach-O: the section headers renamed in place (no objcopy on a Mac).
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND ${GDL_PY} "${PROJECT_SOURCE_DIR}/tools/scripts/gamedata_sections.py" macho "$<TARGET_FILE:${target}>"
+      VERBATIM)
+  elseif(CMAKE_OBJCOPY)
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND ${GDL_PY} "${PROJECT_SOURCE_DIR}/tools/scripts/gamedata_sections.py" elf
+              --objcopy "${CMAKE_OBJCOPY}" "$<TARGET_FILE:${target}>"
+      VERBATIM)
+  endif()
+endfunction()
+gdl_gamedata_sections(gdl_game)
+if(GDL_MACOS)
+  # Apple's linker has no --allow-multiple-definition: a name the decomp
+  # defines in several units keeps its first definition strong and the
+  # rest weak, so the first wins as on the other builds (docs/macos.md).
+  add_custom_command(TARGET gdl_game POST_BUILD
+    COMMAND ${GDL_PY} "${PROJECT_SOURCE_DIR}/tools/scripts/macho_first_wins.py" "$<TARGET_FILE:gdl_game>"
+    VERBATIM)
+endif()
 if(GDL_GAME_INCLUDE_EDGES)
   set(GDL_GAME_EDGES_FILE "${CMAKE_CURRENT_BINARY_DIR}/gdl_game_include_edges.txt")
   file(WRITE "${GDL_GAME_EDGES_FILE}" "${GDL_GAME_INCLUDE_EDGES}")
@@ -123,11 +220,25 @@ endif()
 
 # The functions fakelib.h folds the PS2 SDK calls onto, with the bodies it
 # documents (fakelib_folded.c). The port defines them, so they get no stub.
-# fatal_log.c is the fatal-error screen (bulletproof_printf) as a log line.
-add_library(gdl_game_fakelib STATIC fakelib_folded.c fakelib_files.c fatal_log.c)
+# fatal_log.c is the fatal-error screen (bulletproof_printf) as a log line;
+# fatal_version.c holds the version it writes, an object of its own so
+# entry.c setting it doesn't pull fatal_log.o into gdl (on macOS that
+# clashed with gdl_game's bulletproof_printf and EmergencyMessageBox).
+add_library(gdl_game_fakelib STATIC fakelib_folded.c fakelib_files.c fatal_log.c fatal_version.c)
 gdl_target_defaults(gdl_game_fakelib)
+# fatal_log.c's fatal.txt goes with the run files (gdl_run.h).
+set_source_files_properties(fatal_log.c PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/include")
 if(MSVC)
   target_compile_definitions(gdl_game_fakelib PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+# Where the run files go (run_dir.c, include/gdl_run.h): fatal_log.c,
+# stub_log.c, the watchdog and the crash reports write there. Last in each
+# link, after every library that names it.
+add_library(gdl_game_rundir STATIC run_dir.c)
+gdl_target_defaults(gdl_game_rundir)
+target_include_directories(gdl_game_rundir PRIVATE "${PROJECT_SOURCE_DIR}/include")
+if(MSVC)
+  target_compile_definitions(gdl_game_rundir PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 # Port definitions over the platform's pads (g3d_pads.c), for the NRO only:
 # gdl_game_link keeps every section, where pad.c would drag SDL and Mesa's
@@ -154,9 +265,9 @@ add_custom_command(
 # The node-tree trace wraps two game functions with GNU ld's --wrap, which
 # the MSVC linker has no form of, so it is GCC only.
 if(MSVC)
-  add_library(gdl_game_models STATIC model_expand.c player_watch.c gfx_menu.c buttons_menu.c game_wide.c wide_hold.c "${GDL_LAYOUTS_C}")
+  add_library(gdl_game_models STATIC model_expand.c netstate_mark.c player_watch.c gfx_menu.c buttons_menu.c game_wide.c wide_hold.c "${GDL_LAYOUTS_C}")
 else()
-  add_library(gdl_game_models STATIC model_expand.c mbtree_trace.c player_watch.c gfx_menu.c buttons_menu.c game_wide.c wide_hold.c
+  add_library(gdl_game_models STATIC model_expand.c netstate_mark.c mbtree_trace.c player_watch.c gfx_menu.c buttons_menu.c game_wide.c wide_hold.c
     "${GDL_LAYOUTS_C}")
 endif()
 gdl_target_defaults(gdl_game_models)
@@ -169,10 +280,33 @@ add_dependencies(gdl_game_models gdl_gen)
 
 # The state hash for cross-build determinism checks (statehash.c,
 # GDL_STATEHASH, docs/statehash.md): reads the players, enemies and items
-# through the decomp's headers, so it needs the generated include tree.
-add_library(gdl_game_statehash STATIC statehash.c)
+# through the decomp's headers, so it needs the generated include tree. The
+# bot (trailer_bot.c, GDL_BOT) reads the same state.
+add_library(gdl_game_statehash STATIC statehash.c trailer_bot.c netstate.c netstate_track.c netstate_wp.c rollback.c)
+# The tracker also needs the port's code that writes the game's memory for
+# it: the pads and files it fills in (fakelib, g3d_pads, xapi), the model
+# setup.
+if(GDL_WRITE_TRACK AND NOT MSVC)
+  foreach(t gdl_game_fakelib gdl_game_pads gdl_game_models gdl_xdk_xapi)
+    if(TARGET ${t})
+      target_compile_options(${t} PRIVATE ${GDL_WRITE_TRACK_FLAGS})
+    endif()
+  endforeach()
+  # The thread sanitizer instruments every load as well, and the tracker
+  # needs only the stores: each read hook's call becomes a no-op in the
+  # built libraries (tools/scripts/tsan_strip_reads.py). GDL_WRITE_TRACK_READS
+  # keeps them (for measuring).
+  option(GDL_WRITE_TRACK_READS "Keep the thread sanitizer's read hook calls" OFF)
+  if(NOT GDL_WRITE_TRACK_READS)
+    foreach(t gdl_game gdl_game_fakelib gdl_game_pads gdl_game_models)
+      add_custom_command(TARGET ${t} POST_BUILD
+        COMMAND ${GDL_PY} "${PROJECT_SOURCE_DIR}/tools/scripts/tsan_strip_reads.py" "$<TARGET_FILE:${t}>"
+        VERBATIM)
+    endforeach()
+  endif()
+endif()
 gdl_target_defaults(gdl_game_statehash)
-target_include_directories(gdl_game_statehash PRIVATE "${GDL_GEN_DIR}/include")
+target_include_directories(gdl_game_statehash PRIVATE "${GDL_GEN_DIR}/include" "${PROJECT_SOURCE_DIR}/include")
 if(MSVC)
   target_compile_definitions(gdl_game_statehash PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
@@ -192,17 +326,34 @@ add_custom_command(OUTPUT "${GDL_UI_FONTS_C}"
   DEPENDS "${PROJECT_SOURCE_DIR}/tools/scripts/embed_files.py"
   COMMENT "Embedding the start screen's fonts"
   VERBATIM)
-add_library(gdl_game_netscreen STATIC net_screen.c
+add_library(gdl_game_netscreen STATIC net_screen.c net_title.c
   "${PROJECT_SOURCE_DIR}/launcher/ui_draw.c" "${PROJECT_SOURCE_DIR}/launcher/ui_font.c"
-  "${PROJECT_SOURCE_DIR}/launcher/ui_scene.c" "${PROJECT_SOURCE_DIR}/launcher/ui_net.c" "${GDL_UI_FONTS_C}")
+  "${PROJECT_SOURCE_DIR}/launcher/ui_scene.c" "${PROJECT_SOURCE_DIR}/launcher/ui_net.c"
+  "${PROJECT_SOURCE_DIR}/launcher/ui_report.c" "${GDL_UI_FONTS_C}")
 target_include_directories(gdl_game_netscreen PRIVATE "${PROJECT_SOURCE_DIR}/launcher"
   "${PROJECT_SOURCE_DIR}/src/platform/gl" "${PROJECT_SOURCE_DIR}/include")
 # The Switch's update offer (docs/updater.md) uses the updater's core.
-target_link_libraries(gdl_game_netscreen PRIVATE SDL2::SDL2 gdl_update)
+# The report screens (docs/report.md) use src/report.
+target_link_libraries(gdl_game_netscreen PRIVATE SDL2::SDL2 gdl_update gdl_report)
 if(MSVC)
   target_compile_definitions(gdl_game_netscreen PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
   target_link_libraries(gdl_game_netscreen PRIVATE m)
+endif()
+# The start screen's netplay pages drawn to PPM files at the PC's and the
+# Switch's sizes, without a window (ui_shots.c). Not on the Switch.
+if(NOT NINTENDO_SWITCH)
+  add_executable(gdl_ui_shots ui_shots.c "${PROJECT_SOURCE_DIR}/launcher/ui_draw.c"
+    "${PROJECT_SOURCE_DIR}/launcher/ui_font.c" "${PROJECT_SOURCE_DIR}/launcher/ui_scene.c"
+    "${PROJECT_SOURCE_DIR}/launcher/ui_net.c" "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi/net_wire.c"
+    "${GDL_UI_FONTS_C}")
+  target_include_directories(gdl_ui_shots PRIVATE "${PROJECT_SOURCE_DIR}/launcher"
+    "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi" "${PROJECT_SOURCE_DIR}/include")
+  if(MSVC)
+    target_compile_definitions(gdl_ui_shots PRIVATE _CRT_SECURE_NO_WARNINGS)
+  else()
+    target_link_libraries(gdl_ui_shots PRIVATE m)
+  endif()
 endif()
 
 # The worklist and the stubs, from the archives' symbols. Every library
@@ -243,7 +394,25 @@ if(MSVC)
   endforeach()
 else()
   set(GDL_STUBS_NM "${CMAKE_NM}")
-  set(GDL_STUBS_TOOLCHAIN gnu)
+  if(GDL_LINUX)
+    # x86-64 Linux: glibc's names aren't stubbed, the forwarders jump
+    # (docs/linux.md).
+    set(GDL_STUBS_TOOLCHAIN linux --cc "${CMAKE_C_COMPILER}")
+  elseif(GDL_MACOS)
+    # arm64 macOS: libSystem's names aren't stubbed, the forwarders are
+    # Mach-O branches, the stubs weak (docs/macos.md).
+    set(GDL_STUBS_TOOLCHAIN darwin --cc "${CMAKE_C_COMPILER}")
+    # The libraries gdl links ahead of the stubs, whose definitions must
+    # win (switch_stubs.py --override).
+    set(GDL_STUBS_OVERRIDE gdl_game_netscreen gdl_update gdl_game_statehash gdl_game_pads
+        gdl_movie_play)
+    set(GDL_STUBS_OVERRIDE_ARGS --override)
+    foreach(lib IN LISTS GDL_STUBS_OVERRIDE)
+      list(APPEND GDL_STUBS_OVERRIDE_ARGS "$<TARGET_FILE:${lib}>")
+    endforeach()
+  else()
+    set(GDL_STUBS_TOOLCHAIN gnu)
+  endif()
   set(GDL_FORWARD_SRC "${GDL_STUBS_DIR}/forward.c")
 endif()
 add_custom_command(
@@ -255,12 +424,13 @@ add_custom_command(
   COMMAND ${GDL_PY} "${GDL_STUBS_TOOL}" link
           --out "${GDL_STUBS_DIR}" --nm "${GDL_STUBS_NM}" --toolchain ${GDL_STUBS_TOOLCHAIN}
           ${GDL_STUBS_ASAN}
+          ${GDL_STUBS_OVERRIDE_ARGS}
           --game "$<TARGET_FILE:gdl_game>"
           --libs ${GDL_STUBS_LIB_FILES} --platform ${GDL_STUBS_PLATFORM_FILES}
           --gen "${GDL_GEN_DIR}"
   COMMAND ${GDL_PY} "${GDL_STUBS_TOOL}" report
           --out "${GDL_STUBS_DIR}" --link "${GDL_STUBS_DIR}/link.json"
-  DEPENDS gdl_game ${GDL_STUBS_LIBS} "${GDL_STUBS_TOOL}" "${GDL_LAYOUTS_TOOL}"
+  DEPENDS gdl_game ${GDL_STUBS_LIBS} ${GDL_STUBS_OVERRIDE} "${GDL_STUBS_TOOL}" "${GDL_LAYOUTS_TOOL}"
           "${CMAKE_CURRENT_SOURCE_DIR}/data_overrides.txt"
   WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
   COMMENT "switch_stubs: what gdl_game calls and nobody defines"
@@ -273,6 +443,9 @@ add_custom_target(gdl_game_stubs_gen DEPENDS "${GDL_STUBS_DIR}/stubs.c" "${GDL_F
   "${GDL_STUBS_DIR}/datafill_layouts.c" "${GDL_STUBS_DIR}/datafill_checks.cpp")
 add_library(gdl_game_stubs STATIC "${GDL_STUBS_DIR}/stubs.c" stub_log.c)
 gdl_target_defaults(gdl_game_stubs)
+# stub_log.c's missing.txt goes with the run files (gdl_run.h).
+set_source_files_properties(stub_log.c PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/include")
+gdl_gamedata_sections(gdl_game_stubs)
 # The struct data stubs' layouts (datafill.c), offsetof over the decomp's
 # headers, so it needs the generated include tree, and the C++ checks of
 # data_overrides.txt's field lists against the decomp's types. NRO only.
@@ -312,15 +485,23 @@ gdl_target_defaults(gdl_game_link)
 if(MSVC)
   target_link_libraries(gdl_game_link PRIVATE gdl_game gdl_game_fakelib gdl_game_models
     gdl_game_stubs
-    gdl_game_forward_check gdl_functional_crtstr gdl_functional_x87math legacy_stdio_definitions)
+    gdl_game_forward_check gdl_functional_crtstr gdl_functional_x87math legacy_stdio_definitions gdl_game_rundir)
   # /OPT:NOREF keeps every game section, as --no-gc-sections does.
   target_link_options(gdl_game_link PRIVATE "/WHOLEARCHIVE:$<TARGET_FILE:gdl_game>"
     /FORCE:MULTIPLE /OPT:NOREF /IGNORE:4006,4088)
+elseif(GDL_MACOS)
+  # Apple's linker: -force_load for the whole archive; no
+  # --allow-multiple-definition, so the stubs are weak (switch_stubs.py)
+  # and a real definition wins. It keeps every section without
+  # -dead_strip.
+  target_link_libraries(gdl_game_link PRIVATE gdl_game gdl_game_fakelib gdl_game_models
+    gdl_game_stubs gdl_game_forward_check gdl_functional_crtstr gdl_functional_x87math)
+  target_link_options(gdl_game_link PRIVATE "LINKER:-force_load,$<TARGET_FILE:gdl_game>")
 else()
   # The toolchain has no WHOLE_ARCHIVE feature, so the GNU linker's flags.
   target_link_libraries(gdl_game_link PRIVATE
     -Wl,--whole-archive gdl_game -Wl,--no-whole-archive gdl_game_fakelib gdl_game_models
-    gdl_game_stubs gdl_game_forward_check gdl_functional_crtstr gdl_functional_x87math)
+    gdl_game_stubs gdl_game_forward_check gdl_functional_crtstr gdl_functional_x87math gdl_game_rundir)
   target_link_options(gdl_game_link PRIVATE "LINKER:--allow-multiple-definition"
     # Its main calls nothing, so without this the linker would drop every
     # game section, and the undefined names in them, before checking.
@@ -344,24 +525,50 @@ if(TARGET gdl)
   add_dependencies(gdl gdl_game_stubs_gen)
   # gdl_movie_play is PlayVQMovie (src/platform/movie), ahead of the stubs
   # like gdl_game_pads, so it wins over the stub of the same name.
-  set(GDL_GAME_LIBS gdl_game_netscreen gdl_update gdl_game_statehash gdl_game_fakelib gdl_game_pads gdl_movie_play
-      gdl_game_models gdl_game_dlayouts
-      gdl_game_stubs gdl_game_forward gdl_functional_crtstr gdl_functional_x87math)
+  set(GDL_GAME_LIBS gdl_game_netscreen gdl_report gdl_update gdl_game_statehash gdl_game_fakelib gdl_game_pads
+      gdl_movie_play gdl_game_models gdl_game_dlayouts
+      gdl_game_stubs gdl_game_forward gdl_functional_crtstr gdl_functional_x87math gdl_game_rundir)
   if(MSVC)
     # The Switch's crash report as a Windows exception filter, and the low
     # 4 GB reserved (win_crash.c).
-    target_sources(gdl PRIVATE win_crash.c)
+    target_sources(gdl PRIVATE win_crash.c win_profile.c)
     set_source_files_properties("${GDL_STUBS_DIR}/datafill_table.c" PROPERTIES
       GENERATED TRUE COMPILE_OPTIONS "/w;/Oi-")
     target_compile_definitions(gdl PRIVATE _CRT_SECURE_NO_WARNINGS)
     # legacy_stdio_definitions: the UCRT keeps vsprintf and the rest inline in
     # its headers; the game calls them as functions.
-    target_link_libraries(gdl PRIVATE gdl_game ${GDL_GAME_LIBS} dbghelp legacy_stdio_definitions)
+    target_link_libraries(gdl PRIVATE gdl_game ${GDL_GAME_LIBS} dbghelp winmm legacy_stdio_definitions)
     # The libraries come in that order, so gdl_game_pads wins over the stub
     # for the same name, as on the Switch.
     target_link_options(gdl PRIVATE "/WHOLEARCHIVE:$<TARGET_FILE:gdl_game>" /FORCE:MULTIPLE
       /IGNORE:4006,4088 /HIGHENTROPYVA /DYNAMICBASE)
+  elseif(GDL_MACOS)
+    # arm64 macOS (docs/macos.md): the crash report and run files
+    # (mac_crash.c), every gdl_game object with -force_load, and the weak
+    # stubs losing to any real definition (no --allow-multiple-definition
+    # in Apple's linker). The --wrap features (the node-tree trace, the
+    # watchdog's MBEndFrame breadcrumb, GDL_WRITE_TRACK) are off here:
+    # Apple's linker has no --wrap.
+    target_sources(gdl PRIVATE mac_crash.c)
+    set_source_files_properties("${GDL_STUBS_DIR}/datafill_table.c" PROPERTIES
+      GENERATED TRUE COMPILE_OPTIONS "-w;-fno-builtin")
+    target_link_libraries(gdl PRIVATE gdl_game ${GDL_GAME_LIBS} pthread)
+    target_link_options(gdl PRIVATE "LINKER:-force_load,$<TARGET_FILE:gdl_game>")
+    if(GDL_WRITE_TRACK)
+      message(FATAL_ERROR "GDL_WRITE_TRACK needs the GNU linker's --wrap; not on macOS")
+    endif()
   else()
+    if(GDL_LINUX)
+      # The crash report, run files and the low 4 GB reserved, as
+      # win_crash.c does on Windows (docs/linux.md).
+      target_sources(gdl PRIVATE linux_crash.c)
+      # dladdr, REG_ERR and the rest: port_compat.h comes in before the
+      # file's own first line, so the feature macro goes on the command line.
+      set_source_files_properties(linux_crash.c DIRECTORY "${PROJECT_SOURCE_DIR}"
+        PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE)
+      set_source_files_properties(netstate_wp.c PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE)
+      target_link_libraries(gdl PRIVATE ${CMAKE_DL_LIBS} pthread)
+    endif()
     set_source_files_properties("${GDL_STUBS_DIR}/datafill_table.c" PROPERTIES
       GENERATED TRUE COMPILE_OPTIONS "-w;-fno-builtin")
     target_link_libraries(gdl PRIVATE
@@ -371,5 +578,14 @@ if(TARGET gdl)
       "LINKER:--wrap=MBNodeOrder" "LINKER:--wrap=MBNewNode"
       # The watchdog's MBEndFrame breadcrumb (watchdog.c).
       "LINKER:--wrap=MBEndFrame")
+    if(GDL_WRITE_TRACK)
+      # Block copies and fills the compiler leaves as calls (netstate_track.c).
+      target_link_options(gdl PRIVATE "LINKER:--wrap=memcpy" "LINKER:--wrap=memset" "LINKER:--wrap=memmove"
+        # The C library's other writes into the game's memory.
+        "LINKER:--wrap=sprintf" "LINKER:--wrap=vsprintf" "LINKER:--wrap=snprintf" "LINKER:--wrap=vsnprintf"
+        "LINKER:--wrap=strcpy" "LINKER:--wrap=strncpy" "LINKER:--wrap=strcat" "LINKER:--wrap=strncat"
+        "LINKER:--wrap=stpcpy" "LINKER:--wrap=qsort" "LINKER:--wrap=modf")
+      target_compile_definitions(gdl_game_statehash PRIVATE GDL_WRITE_TRACK=1)
+    endif()
   endif()
 endif()

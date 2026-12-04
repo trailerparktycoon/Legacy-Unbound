@@ -2,6 +2,7 @@
  * index buffers. Their memory is host memory the game writes through Lock;
  * textures upload to GL when next used (gl_d3d.c). */
 #include "d3d_internal.h"
+#include "gdl_rt.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,11 +65,17 @@ static void unbind_everywhere(const void *r)
     gdl_interp_forget(r);
 }
 
+/* GDL_DRAW_STATS (gl_d3d.c): texture and palette writes, and resources
+ * freed, which a render thread would have to wait for. */
+uint64_t gdl_ds_locks[3];
+
 void gdl_resource_destroy(D3DResource *r)
 {
     DWORD type = GDL_RES_TYPE(r);
 
+    gdl_ds_locks[2]++;
     gdl_glb_flush(); /* a batched draw may still use it */
+    gdl_rt_sync();   /* and so may a queued one (GDL_RENDER_THREAD) */
     unbind_everywhere(r);
     gdl_d3d_live_resources--;
     if (type == D3DCOMMON_TYPE_SURFACE) {
@@ -224,8 +231,11 @@ HRESULT WINAPI D3DTexture_LockRect(D3DTexture *pThis, UINT Level, D3DLOCKED_RECT
         p += pRect->top * t->level_pitch[Level] + pRect->left * (t->bpp / 8);
     pLockedRect->Pitch = t->level_pitch[Level];
     pLockedRect->pBits = p;
-    if (!(Flags & D3DLOCK_READONLY))
+    if (!(Flags & D3DLOCK_READONLY)) {
         t->dirty = 1;
+        t->writes++;
+        gdl_ds_locks[0]++;
+    }
     return S_OK;
 }
 
@@ -285,8 +295,10 @@ HRESULT WINAPI D3DPalette_Lock(D3DPalette *pThis, D3DCOLOR **ppColors, DWORD Fla
     if (!p || !ppColors)
         return D3DERR_INVALIDCALL;
     *ppColors = p->colors;
-    if (!(Flags & D3DLOCK_READONLY))
+    if (!(Flags & D3DLOCK_READONLY)) {
         p->version++;
+        gdl_ds_locks[1]++;
+    }
     return S_OK;
 }
 

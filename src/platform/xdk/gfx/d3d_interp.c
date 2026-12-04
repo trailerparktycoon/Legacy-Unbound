@@ -22,7 +22,8 @@
  * state, textures, palettes, vertex layout, primitive type and counts.
  * The two frames' draws are aligned in order by signature, as a diff
  * would (pair_frames), so a draw that came or went shifts nothing after
- * it. A pair blends as a whole when its vertices have the same texture
+ * it; where several draws share a signature, each then takes the nearest
+ * of them (pair_nearest). A pair blends as a whole when its vertices have the same texture
  * coordinates, vertex for vertex. The game strips its characters afresh
  * every frame, so their draws don't pair like that; their vertices are
  * found one by one instead, by texture coordinates within the same mesh
@@ -35,6 +36,10 @@
  * gdl_glb_clear into a separate framebuffer (gl_d3d.c). */
 #include "d3d_internal.h"
 #include "gdl_platform.h"
+#include "gdl_rt.h"
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
 
 #include <SDL.h>
 #include <math.h>
@@ -56,6 +61,7 @@ typedef struct IDraw {
     int nidx, count;       /* indices, or vertices drawn without */
     uint64_t sig;
     uint64_t mesh;         /* sig without the counts: vlookup */
+    uint64_t loose;        /* the geometry only: layout, counts, first texture (pair_rest) */
     float c[3];            /* centre of the positions */
     int nverts;            /* vertices in the copy */
     int next;              /* the frame's next draw with the same signature */
@@ -166,11 +172,9 @@ void gdl_interp_reset(void)
     have_prev = 0;
 }
 
-/* The viewport pool's index for the device's viewport now. */
-static uint32_t vp_index(Frame *f)
+/* The viewport pool's index for this viewport. */
+static uint32_t vp_index(Frame *f, const D3DVIEWPORT8 *vp)
 {
-    const D3DVIEWPORT8 *vp = &gdl_d3d_device()->viewport;
-
     if (f->vp.n && memcmp(&f->vp.a[f->vp.n - 1], vp, sizeof(*vp)) == 0)
         return (uint32_t)(f->vp.n - 1);
     if (!PUSH(f, vp, 1))
@@ -189,8 +193,8 @@ static int push_cmd(Frame *f, int type, size_t i)
     return 1;
 }
 
-void gdl_interp_record_clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z,
-                             DWORD stencil)
+void gdl_interp_record_clear(const D3DVIEWPORT8 *vp, DWORD count, const D3DRECT *rects, DWORD flags,
+                             D3DCOLOR color, float z, DWORD stencil)
 {
     Frame *f = &frames[cur];
     IClear *c;
@@ -199,7 +203,7 @@ void gdl_interp_record_clear(DWORD count, const D3DRECT *rects, DWORD flags, D3D
     if (!gdl_interp_on() || f->bad || !PUSH(f, clear, 1) || (n && !PUSH(f, rect, n)))
         return;
     c = &f->clear.a[f->clear.n];
-    c->vp = vp_index(f);
+    c->vp = vp_index(f, vp);
     c->count = n;
     c->flags = flags;
     c->color = color;
@@ -216,9 +220,34 @@ void gdl_interp_record_clear(DWORD count, const D3DRECT *rects, DWORD flags, D3D
 /* A draw as gdl_glb_draw gets it, in the device's state now. `same` is
  * draw_common's: the key, uniforms, state (but CULLMODE), textures and
  * palettes are those of the draw before. */
-void gdl_interp_record_draw(const GdlDraw *d, int same)
+/* A texture's or palette's contents as a number, kept until it is written
+ * again: draws pair by what they show, not by which object holds it. */
+static uint64_t tex_ident(GdlTexture *t)
 {
-    struct D3DDevice *dev = gdl_d3d_device();
+    if (!t)
+        return 0;
+    if (t->ident_at != t->writes + 1u) {
+        t->ident = hash_bytes(t->mem + t->level_off[0], t->level_size[0],
+                              hash_bytes(&t->fmt, sizeof t->fmt, 0xCBF29CE484222325ull ^ (uint64_t)t->width << 20 ^
+                                                                     (uint64_t)t->height));
+        t->ident_at = t->writes + 1u;
+    }
+    return t->ident;
+}
+
+static uint64_t pal_ident(GdlPalette *p)
+{
+    if (!p)
+        return 0;
+    if (p->ident_at != p->version + 1u) {
+        p->ident = hash_bytes(p->colors, sizeof p->colors, 0xCBF29CE484222325ull);
+        p->ident_at = p->version + 1u;
+    }
+    return p->ident;
+}
+
+void gdl_interp_record_draw(const GdlDraw *d, int same, const GdlStateView *sv)
+{
     Frame *f = &frames[cur];
     size_t stride = (size_t)d->layout->stride;
     const uint8_t *src = d->vertices;
@@ -249,9 +278,9 @@ void gdl_interp_record_draw(const GdlDraw *d, int same)
             return;
         f->key.a[f->key.n++] = *d->key;
         f->u.a[f->u.n++] = *d->u;
-        memcpy(f->rs.a + f->rs.n, D3D__RenderState, D3DRS_MAX * sizeof(DWORD));
+        memcpy(f->rs.a + f->rs.n, sv->rs, D3DRS_MAX * sizeof(DWORD));
         f->rs.a[f->rs.n + D3DRS_CULLMODE] = 0;
-        memcpy(f->ts.a + f->ts.n, D3D__TextureState, GDL_MAX_STAGES * D3DTSS_MAX * sizeof(DWORD));
+        memcpy(f->ts.a + f->ts.n, sv->ts, GDL_MAX_STAGES * D3DTSS_MAX * sizeof(DWORD));
         f->key_hash = hash_bytes(d->key, sizeof(*d->key), 0xCBF29CE484222325ull);
         f->rs_hash = hash_bytes(f->rs.a + f->rs.n, D3DRS_MAX * sizeof(DWORD), 0xCBF29CE484222325ull);
         f->ts_hash = hash_bytes(f->ts.a + f->ts.n, GDL_MAX_STAGES * D3DTSS_MAX * sizeof(DWORD),
@@ -264,12 +293,12 @@ void gdl_interp_record_draw(const GdlDraw *d, int same)
     r->u = (uint32_t)(f->u.n - 1);
     r->rs = (uint32_t)(f->rs.n - D3DRS_MAX);
     r->ts = (uint32_t)(f->ts.n - GDL_MAX_STAGES * D3DTSS_MAX);
-    r->vp = vp_index(f);
+    r->vp = vp_index(f, sv->vp);
     for (i = 0; i < GDL_MAX_STAGES; i++) {
-        r->tex[i] = dev->texture[i];
-        r->pal[i] = dev->palette[i];
+        r->tex[i] = sv->tex[i];
+        r->pal[i] = sv->pal[i];
     }
-    r->cull = D3D__RenderState[D3DRS_CULLMODE];
+    r->cull = sv->rs[D3DRS_CULLMODE];
     r->layout = *d->layout;
     r->gl_mode = d->gl_mode;
     r->voff = (uint32_t)f->v.n;
@@ -295,14 +324,27 @@ void gdl_interp_record_draw(const GdlDraw *d, int same)
         r->c[0] /= (float)nv, r->c[1] /= (float)nv, r->c[2] /= (float)nv;
     }
     h = hash_bytes(&f->key_hash, 24, 0xCBF29CE484222325ull); /* key, rs and ts hashes */
-    h = hash_bytes(r->tex, sizeof(r->tex), h);
-    h = hash_bytes(r->pal, sizeof(r->pal), h);
     h = hash_bytes(&r->layout, sizeof(r->layout), h);
     h = hash_bytes(&r->gl_mode, sizeof(r->gl_mode), h);
+    /* Textures and palettes by what they hold, not by object: the game
+     * streams its textures through pages (pb_texture), so the same piece
+     * of the world can come with another texture object holding the same
+     * picture from one frame to the next, and half of a busy frame failed
+     * to pair, as if the camera had cut (skipped in-between pictures:
+     * judder in scripted scenes and big fights). */
+    for (i = 0; i < GDL_MAX_STAGES; i++) {
+        uint64_t id[2] = {tex_ident(r->tex[i]), pal_ident(r->pal[i])};
+        h = hash_bytes(id, sizeof id, h);
+    }
     r->mesh = h;
     h = hash_bytes(&r->nidx, sizeof(r->nidx), h);
     h = hash_bytes(&r->nverts, sizeof(r->nverts), h);
     r->sig = h;
+    {
+        uint64_t g[4] = {tex_ident(r->tex[0]), pal_ident(r->pal[0]), (uint64_t)r->nidx << 32 | (uint32_t)r->nverts,
+                         r->gl_mode};
+        r->loose = hash_bytes(&r->layout, sizeof(r->layout), hash_bytes(g, sizeof g, 0xCBF29CE484222325ull));
+    }
     if (push_cmd(f, CMD_DRAW, f->draw.n))
         f->draw.n++;
     stats.t_record += SDL_GetPerformanceCounter() - t0;
@@ -441,6 +483,117 @@ static size_t pair_frames(Frame *older, Frame *newer)
             i = in;
     }
     return paired;
+}
+
+static float dist2(const float *a, const float *b);
+
+/* Pairing in order trusts the order: where the game draws several pieces
+ * with one signature (the tiles of a mesh, built from the same parts with
+ * the same texture coordinates) and one of them comes or goes, the pieces
+ * after it pair with their neighbours, and blending moves each piece half
+ * way onto the next (the K5 slime boss's skirt cut through its bowl). So
+ * each pair takes, of the older draws with its signature, the one nearest
+ * to it: the same piece, unless it moved further than to the next one. */
+#define NEAREST_SCAN 64 /* older draws with one signature looked at */
+
+static void pair_nearest(const Frame *older, const Frame *newer)
+{
+    size_t i;
+
+    for (i = 0; i < newer->draw.n; i++) {
+        const IDraw *b = &newer->draw.a[i];
+        const Bucket *k;
+        int a = pair_of[i], c, n = 0, best;
+        float bd;
+        if (a < 0)
+            continue;
+        k = bucket_find(b->sig);
+        if (k->head[0] == a && older->draw.a[a].next < 0)
+            continue; /* the only one */
+        best = a;
+        bd = dist2(older->draw.a[a].c, b->c);
+        for (c = k->head[0]; c >= 0 && n < NEAREST_SCAN; c = older->draw.a[c].next, n++) {
+            const IDraw *r = &older->draw.a[c];
+            float d;
+            if (c == a || r->nverts != b->nverts)
+                continue;
+            d = dist2(r->c, b->c);
+            if (d < bd)
+                best = c, bd = d;
+        }
+        pair_of[i] = best;
+    }
+}
+
+/* The draws in-order pairing left over. The game sorts some of its draws
+ * (by distance, by texture page), so the same pieces can come in another
+ * order from one frame to the next; and a piece of ground under a moving
+ * light gets a second texture stage in one frame and not the next, which
+ * changes its signature. Either way half of a busy frame failed to pair, as
+ * if the camera had cut, and the in-between picture was skipped (judder
+ * every other frame in scripted scenes and big fights). Each draw left
+ * takes, of the older draws left with the same geometry (layout, counts,
+ * first texture: `loose`), the nearest; the vertices must still match
+ * (same_uv, close_enough), and it draws in the newer frame's state. */
+static int *rest;
+static size_t rest_cap;
+static const Frame *rest_older;
+
+static int cmp_loose(const void *a, const void *b)
+{
+    uint64_t x = rest_older->draw.a[*(const int *)a].loose, y = rest_older->draw.a[*(const int *)b].loose;
+    return x < y ? -1 : x > y;
+}
+
+static size_t pair_rest(const Frame *older, const Frame *newer)
+{
+    size_t i, n = 0, added = 0;
+    unsigned char *taken;
+
+    if (!grow((void **)&rest, &rest_cap, older->draw.n * 2 + 2, sizeof(int)))
+        return 0;
+    taken = (unsigned char *)(rest + older->draw.n + 1);
+    memset(taken, 0, older->draw.n + 1);
+    for (i = 0; i < newer->draw.n; i++)
+        if (pair_of[i] >= 0)
+            taken[pair_of[i]] = 1;
+    for (i = 0; i < older->draw.n; i++)
+        if (!taken[i])
+            rest[n++] = (int)i;
+    if (!n)
+        return 0;
+    rest_older = older;
+    qsort(rest, n, sizeof(int), cmp_loose);
+    for (i = 0; i < newer->draw.n; i++) {
+        const IDraw *b = &newer->draw.a[i];
+        size_t lo = 0, hi = n, k;
+        int best = -1, scanned = 0;
+        float bd = 0.0f;
+        if (pair_of[i] >= 0)
+            continue;
+        while (lo < hi) { /* the first older draw with b's loose signature */
+            size_t m = (lo + hi) / 2;
+            if (older->draw.a[rest[m]].loose < b->loose)
+                lo = m + 1;
+            else
+                hi = m;
+        }
+        for (k = lo; k < n && older->draw.a[rest[k]].loose == b->loose && scanned < NEAREST_SCAN; k++) {
+            float d;
+            if (taken[rest[k]])
+                continue;
+            scanned++;
+            d = dist2(older->draw.a[rest[k]].c, b->c);
+            if (best < 0 || d < bd)
+                best = rest[k], bd = d;
+        }
+        if (best >= 0) {
+            pair_of[i] = best;
+            taken[best] = 1;
+            added++;
+        }
+    }
+    return added;
 }
 
 static float dist2(const float *a, const float *b)
@@ -627,7 +780,7 @@ static int vclose(const GdlUniforms *u, const float *a, const float *b)
  * vertex through vlookup, else b's own. *how: 0, 1 (whole) or 2 (by
  * vertex). */
 static const uint8_t *vertices_between(const Frame *older, int a, const Frame *newer, const IDraw *b, float t,
-                                       int *how)
+                                       int *how, uint8_t *out)
 {
     const GdlFvfLayout *l = &b->layout;
     size_t stride = (size_t)l->stride;
@@ -635,21 +788,20 @@ static const uint8_t *vertices_between(const Frame *older, int a, const Frame *n
     int i, n = 0;
 
     *how = 0;
-    if (a >= 0 && close_enough(newer, &older->draw.a[a], b) && same_uv(older, &older->draw.a[a], newer, b)) {
-        if (!grow((void **)&blend_buf, &blend_cap, b->vbytes, 1))
-            return own;
-        memcpy(blend_buf, own, b->vbytes);
-        for (i = 0; i < b->nverts; i++)
-            lerp_vertex(blend_buf + (size_t)i * stride, older->v.a + older->draw.a[a].voff + (size_t)i * stride, l,
-                        t);
-        *how = 1;
-        return blend_buf;
-    }
-    if (!l->ntex || l->rhw || !vtable_ok || !grow((void **)&blend_buf, &blend_cap, b->vbytes, 1))
+    if (!out)
         return own;
-    memcpy(blend_buf, own, b->vbytes);
+    if (a >= 0 && close_enough(newer, &older->draw.a[a], b) && same_uv(older, &older->draw.a[a], newer, b)) {
+        memcpy(out, own, b->vbytes);
+        for (i = 0; i < b->nverts; i++)
+            lerp_vertex(out + (size_t)i * stride, older->v.a + older->draw.a[a].voff + (size_t)i * stride, l, t);
+        *how = 1;
+        return out;
+    }
+    if (!l->ntex || l->rhw || !vtable_ok)
+        return own;
+    memcpy(out, own, b->vbytes);
     for (i = 0; i < b->nverts; i++) {
-        uint8_t *v = blend_buf + (size_t)i * stride;
+        uint8_t *v = out + (size_t)i * stride;
         const uint8_t *q = vlookup(older, b->mesh, l, v);
         if (q && vclose(&newer->u.a[b->u], (const float *)(q + l->pos_off), (const float *)(v + l->pos_off))) {
             lerp_vertex(v, q, l, t);
@@ -659,7 +811,105 @@ static const uint8_t *vertices_between(const Frame *older, int a, const Frame *n
     if (!n)
         return own;
     *how = 2;
-    return blend_buf;
+    return out;
+}
+
+/* ---- A helper on a core of its own (GDL_INTERP_HELPER) ----
+ * With the render thread, the in-between picture's CPU work moves off it
+ * as far as it can: the vertex table is built while the render thread
+ * pairs, and the blended vertices of each draw are made ahead of the
+ * render thread drawing them, into a buffer of their own. The work and its
+ * results are the same as without it; only where it runs differs. */
+static struct {
+    int state; /* 0 not tried, 1 running, -1 off */
+    SDL_Thread *th;
+    SDL_sem *go, *done;
+    SDL_atomic_t progress; /* draws whose vertices are ready */
+    int job;               /* 1 vertex table, 2 blending */
+    float t;
+    const Frame *older, *newer;
+    uint8_t *out;
+    size_t out_cap;
+    size_t *ooff;
+    size_t ooff_cap;
+    const uint8_t **optr;
+    size_t optr_cap;
+    int *ohow;
+    size_t ohow_cap;
+} H;
+
+static int helper_main(void *arg)
+{
+    (void)arg;
+#ifdef __SWITCH__
+    {
+        int core = gdl_interp_helper_core();
+        if (core >= 0)
+            svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+    }
+#endif
+    for (;;) {
+        size_t i;
+        SDL_SemWait(H.go);
+        if (H.job == 0)
+            break;
+        if (H.job == 1) {
+            vtable_build(H.older);
+        } else {
+            for (i = 0; i < H.newer->draw.n; i++) {
+                const IDraw *b = &H.newer->draw.a[i];
+                H.optr[i] = vertices_between(H.older, pair_of[i], H.newer, b, H.t, &H.ohow[i], H.out + H.ooff[i]);
+                SDL_MemoryBarrierRelease(); /* the vertices before the count */
+                SDL_AtomicSet(&H.progress, (int)(i + 1));
+            }
+        }
+        SDL_SemPost(H.done);
+    }
+    return 0;
+}
+
+static int helper_on(void)
+{
+    if (H.state == 0) {
+        const char *e = getenv("GDL_INTERP_HELPER");
+        H.state = -1;
+        /* Only where it has a core to itself: beside the render thread. */
+        if (gdl_rt_here() && !(e && e[0] == '0')) {
+            H.go = SDL_CreateSemaphore(0);
+            H.done = SDL_CreateSemaphore(0);
+            if (H.go && H.done)
+                H.th = SDL_CreateThread(helper_main, "gdl interp", NULL);
+            if (H.th) {
+                H.state = 1;
+                printf("gdl: interpolate: a helper thread blends the vertices\n");
+            }
+        }
+    }
+    return H.state > 0;
+}
+
+static void helper_run(int job)
+{
+    H.job = job;
+    SDL_SemPost(H.go);
+}
+
+static void helper_wait(void)
+{
+    SDL_SemWait(H.done);
+}
+
+/* The helper's vertices for newer draw i, once it has made them. */
+static const uint8_t *helper_take(size_t i, int *how)
+{
+    int spins = 0;
+    while ((size_t)SDL_AtomicGet(&H.progress) <= i) {
+        if (++spins > 64)
+            SDL_Delay(0);
+    }
+    SDL_MemoryBarrierAcquire();
+    *how = H.ohow[i];
+    return H.optr[i];
 }
 
 /* GDL_INTERP_DEBUG: 1 prints each frame's counts and a report at exit; 3 also
@@ -673,26 +923,36 @@ static unsigned dbg_unblended;
  * the newer frame's commands, each paired draw blended a fraction t of the
  * way from the older frame. Returns 0, having drawn nothing, when the two
  * frames don't pair well enough to make one. */
-static int render_between(float t)
+static int render_between(float t, const D3DVIEWPORT8 *now_vp)
 {
-    struct D3DDevice *dev = gdl_d3d_device();
     Frame *older = &frames[cur ^ 1], *newer = &frames[cur];
-    DWORD save_rs[D3DRS_MAX], save_ts[GDL_MAX_STAGES][D3DTSS_MAX];
-    GdlTexture *save_tex[GDL_MAX_STAGES];
-    GdlPalette *save_pal[GDL_MAX_STAGES];
-    D3DVIEWPORT8 save_vp = dev->viewport;
+    /* The state each draw is made in, kept here: the device's own (the
+     * game's, on another thread with GDL_RENDER_THREAD) is left alone. */
+    static DWORD st_rs[D3DRS_MAX], st_ts[GDL_MAX_STAGES][D3DTSS_MAX];
+    GdlTexture *st_tex[GDL_MAX_STAGES];
+    GdlPalette *st_pal[GDL_MAX_STAGES];
+    D3DVIEWPORT8 st_vp;
+    GdlStateView sv;
     uint32_t vp = (uint32_t)-1;
     const IDraw *prev = NULL; /* the draw before, if nothing came between */
     uint32_t applied_rs = (uint32_t)-1, applied_ts = (uint32_t)-1; /* pool entries in D3D__* now */
     size_t i, paired;
-    int s;
+    int s, helper;
 
     if (!newer->draw.n || older->bad || newer->bad)
         return 0;
     gdl_glb_counts(&gl_at[0], &gl_at[1], &gl_at[2]);
+    helper = helper_on();
+    if (helper) {
+        H.older = older;
+        H.newer = newer;
+        helper_run(1); /* the vertex table, while this thread pairs */
+    }
     {
         uint64_t t0 = SDL_GetPerformanceCounter();
         paired = pair_frames(older, newer);
+        pair_nearest(older, newer);
+        paired += pair_rest(older, newer);
         stats.t_pair += SDL_GetPerformanceCounter() - t0;
     }
     if (debug < 0) {
@@ -701,30 +961,61 @@ static int render_between(float t)
             atexit(gdl_interp_report);
     }
     dbg_unblended = 0;
-    /* A cut or a new screen: most of it new. */
-    if (paired * 2 < newer->draw.n)
-        return 0;
     {
         uint64_t t0 = SDL_GetPerformanceCounter();
-        vtable_build(older);
+        if (helper)
+            helper_wait();
+        /* A cut or a new screen: most of it new. */
+        if (paired * 2 < newer->draw.n) {
+            if (debug)
+                fprintf(stderr, "gdl: interp cut: %u draws, %u paired, older %u\n", (unsigned)newer->draw.n,
+                        (unsigned)paired, (unsigned)older->draw.n);
+            return 0;
+        }
+        if (!helper)
+            vtable_build(older);
         stats.t_vtable += SDL_GetPerformanceCounter() - t0;
     }
-    memcpy(save_rs, D3D__RenderState, sizeof(save_rs));
-    memcpy(save_ts, D3D__TextureState, sizeof(save_ts));
-    memcpy(save_tex, dev->texture, sizeof(save_tex));
-    memcpy(save_pal, dev->palette, sizeof(save_pal));
+    if (helper) {
+        /* Each draw's blended vertices get a place of their own. */
+        size_t n = newer->draw.n, total = 0;
+        if (!grow((void **)&H.ooff, &H.ooff_cap, n, sizeof(size_t)) ||
+            !grow((void **)&H.optr, &H.optr_cap, n, sizeof(*H.optr)) ||
+            !grow((void **)&H.ohow, &H.ohow_cap, n, sizeof(int))) {
+            helper = 0;
+        } else {
+            for (i = 0; i < n; i++) {
+                H.ooff[i] = total;
+                total += ((size_t)newer->draw.a[i].vbytes + 15u) & ~(size_t)15u;
+            }
+            if (!grow((void **)&H.out, &H.out_cap, total + 16, 1)) {
+                helper = 0;
+            } else {
+                H.t = t;
+                SDL_AtomicSet(&H.progress, 0);
+                helper_run(2);
+            }
+        }
+    }
+    sv.rs = st_rs;
+    sv.ts = &st_ts[0][0];
+    sv.tex = st_tex;
+    sv.pal = st_pal;
+    sv.vp = &st_vp;
+    memset(st_tex, 0, sizeof(st_tex));
+    memset(st_pal, 0, sizeof(st_pal));
     for (i = 0; i < newer->cmd.n; i++) {
         const ICmd *c = &newer->cmd.a[i];
         uint32_t want = c->type == CMD_DRAW ? newer->draw.a[c->i].vp : newer->clear.a[c->i].vp;
         if (want != vp) {
             vp = want;
-            dev->viewport = newer->vp.a[vp];
-            gdl_glb_viewport(&dev->viewport);
+            st_vp = newer->vp.a[vp];
+            gdl_glb_viewport(&st_vp);
         }
         if (c->type == CMD_CLEAR) {
             const IClear *k = &newer->clear.a[c->i];
-            gdl_glb_clear(k->count, k->count ? newer->rect.a + k->roff : NULL, k->flags, k->color, k->z,
-                          k->stencil);
+            gdl_glb_clear_in(&st_vp, k->count, k->count ? newer->rect.a + k->roff : NULL, k->flags, k->color,
+                             k->z, k->stencil);
         } else {
             const IDraw *b = &newer->draw.a[c->i];
             const GdlShaderKey *key = &newer->key.a[b->key];
@@ -741,16 +1032,16 @@ static int render_between(float t)
              * draw's entry differs from the one in place: most draws share
              * it with the draw before. */
             if (b->rs != applied_rs) {
-                memcpy(D3D__RenderState, newer->rs.a + b->rs, sizeof(save_rs));
+                memcpy(st_rs, newer->rs.a + b->rs, sizeof(st_rs));
                 applied_rs = b->rs;
             }
-            D3D__RenderState[D3DRS_CULLMODE] = b->cull;
+            st_rs[D3DRS_CULLMODE] = b->cull;
             if (b->ts != applied_ts) {
-                memcpy(D3D__TextureState, newer->ts.a + b->ts, sizeof(save_ts));
+                memcpy(st_ts, newer->ts.a + b->ts, sizeof(st_ts));
                 applied_ts = b->ts;
             }
-            memcpy(dev->texture, b->tex, sizeof(save_tex));
-            memcpy(dev->palette, b->pal, sizeof(save_pal));
+            memcpy(st_tex, b->tex, sizeof(st_tex));
+            memcpy(st_pal, b->pal, sizeof(st_pal));
             memset(&d, 0, sizeof(d));
             d.key = key;
             d.same_but_cull = same;
@@ -761,7 +1052,13 @@ static int render_between(float t)
             d.vertices = newer->v.a + b->voff;
             {
                 uint64_t t0 = SDL_GetPerformanceCounter();
-                d.vertices = vertices_between(older, a, newer, b, t, &how);
+                if (helper) {
+                    d.vertices = helper_take(c->i, &how);
+                } else {
+                    d.vertices = grow((void **)&blend_buf, &blend_cap, b->vbytes, 1)
+                                     ? vertices_between(older, a, newer, b, t, &how, blend_buf)
+                                     : vertices_between(older, a, newer, b, t, &how, NULL);
+                }
                 stats.t_blend += SDL_GetPerformanceCounter() - t0;
             }
             if (how == 1)
@@ -790,7 +1087,7 @@ static int render_between(float t)
              * stream), so blend_buf can take the next draw's. */
             {
                 uint64_t t0 = SDL_GetPerformanceCounter();
-                gdl_glb_draw(&d);
+                gdl_glb_draw_in(&d, &sv);
                 stats.t_gl += SDL_GetPerformanceCounter() - t0;
             }
             stats.draws++;
@@ -801,15 +1098,12 @@ static int render_between(float t)
         gdl_glb_flush();
         stats.t_gl += SDL_GetPerformanceCounter() - t0;
     }
+    if (helper)
+        helper_wait(); /* it has made them all; the frames may change now */
     if (debug)
         fprintf(stderr, "gdl: interp: %u draws, %u paired, %u not blended\n", (unsigned)newer->draw.n,
                 (unsigned)paired, dbg_unblended);
-    memcpy(D3D__RenderState, save_rs, sizeof(save_rs));
-    memcpy(D3D__TextureState, save_ts, sizeof(save_ts));
-    memcpy(dev->texture, save_tex, sizeof(save_tex));
-    memcpy(dev->palette, save_pal, sizeof(save_pal));
-    dev->viewport = save_vp;
-    gdl_glb_viewport(&dev->viewport);
+    gdl_glb_viewport(now_vp);
     {
         uint64_t g, l, k;
         gdl_glb_counts(&g, &l, &k);
@@ -823,7 +1117,7 @@ static int render_between(float t)
  * into the interpolation target if one can be made (1), and starts
  * recording the next frame. `ok` is 0 when the in-between frame mustn't be
  * made (the last held frame was never shown, or the frame came late). */
-int gdl_interp_frame_end(int ok)
+int gdl_interp_frame_end(int ok, const D3DVIEWPORT8 *now_vp)
 {
     int made = 0;
     uint64_t t0 = SDL_GetPerformanceCounter();
@@ -832,7 +1126,7 @@ int gdl_interp_frame_end(int ok)
         return 0;
     stats.frames++;
     if (ok && have_prev && gdl_glb_set_target(1) == 0) {
-        made = render_between(getenv("GDL_INTERP_T") ? (float)atof(getenv("GDL_INTERP_T")) : 0.5f);
+        made = render_between(getenv("GDL_INTERP_T") ? (float)atof(getenv("GDL_INTERP_T")) : 0.5f, now_vp);
         gdl_glb_set_target(0);
     }
     stats.made += made;

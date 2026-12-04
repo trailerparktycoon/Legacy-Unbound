@@ -3,10 +3,12 @@
  * them, as the SDL callback would. */
 #include "xdk/dsound.h"
 #include "gdl_platform.h"
+#include "../audio_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 static int failures;
 
@@ -27,6 +29,10 @@ static int failures;
     } while (0)
 
 static int16_t out[800 * 2];
+/* The frame's last stereo pair: settled after a volume ramp (5 ms) or a
+ * start's fade-in (1 ms). */
+#define LAST_L (800 * 2 - 2)
+#define LAST_R (800 * 2 - 1)
 
 /* One game frame: mix and drain it. */
 static void frame(void)
@@ -260,41 +266,50 @@ static void test_volume(void)
     fill16(b, 4000, 16000);
     IDirectSoundBuffer_Play(b, 0, 0, DSBPLAY_LOOPING);
     frame();
-    CHECK_EQ(out[0], 16000);
-    CHECK_EQ(out[1], 16000);
+    CHECK_EQ(out[LAST_L], 16000);
+    CHECK_EQ(out[LAST_R], 16000);
     CHECK_EQ(out[1598], 16000);
 
     IDirectSoundBuffer_SetVolume(b, -600); /* -6 dB: 16000 * 10^-0.3 = 8019 */
     frame();
-    CHECK(out[0] >= 8017 && out[0] <= 8021);
-    CHECK_EQ(out[0], out[1]);
+    CHECK(out[LAST_L] >= 8017 && out[LAST_L] <= 8021);
+    CHECK_EQ(out[LAST_L], out[LAST_R]);
 
     IDirectSoundBuffer_SetVolume(b, DSBVOLUME_MIN);
     frame();
-    CHECK_EQ(out[0], 0);
-    CHECK_EQ(out[1], 0);
+    CHECK_EQ(out[LAST_L], 0);
+    CHECK_EQ(out[LAST_R], 0);
 
     /* Only the front-left bin: the right channel is silent. */
     IDirectSoundBuffer_SetVolume(b, 0);
     IDirectSoundBuffer_SetMixBins(b, &bins);
     frame();
-    CHECK_EQ(out[0], 16000);
-    CHECK_EQ(out[1], 0);
+    CHECK_EQ(out[LAST_L], 16000);
+    CHECK_EQ(out[LAST_R], 0);
     pairs[0].lVolume = -2000; /* -20 dB on the bin */
     IDirectSoundBuffer_SetMixBinVolumes(b, &bins);
     frame();
-    CHECK(out[0] >= 1599 && out[0] <= 1601);
+    CHECK(out[LAST_L] >= 1599 && out[LAST_L] <= 1601);
 
-    /* Two voices sum and clip. */
+    /* Two voices sum past full scale: the limiter holds them at its
+     * ceiling (30000) instead of clipping, and lets go once they stop. */
     {
         LPDIRECTSOUNDBUFFER c = make(&f, 4000);
+        int i, over = 0;
         fill16(c, 4000, 30000);
         IDirectSoundBuffer_SetMixBins(b, NULL);
+        gdl_ds_limit(1);
         IDirectSoundBuffer_Play(c, 0, 0, DSBPLAY_LOOPING);
         frame();
-        CHECK_EQ(out[0], 32767);
+        for (i = 0; i < 800 * 2; i++)
+            over += out[i] > 30000;
+        CHECK_EQ(over, 0);
+        CHECK_EQ(out[LAST_L], 30000);
         IDirectSoundBuffer_Release(c);
     }
+    frames(60); /* the limiter's gain recovers */
+    CHECK_EQ(out[LAST_L], 16000);
+    gdl_ds_limit(0); /* the other tests check exact levels */
     IDirectSoundBuffer_Release(b);
 }
 
@@ -314,15 +329,15 @@ static void test_headroom(void)
     fill16(b, 4000, 16000);
     IDirectSoundBuffer_Play(b, 0, 0, DSBPLAY_LOOPING);
     frame();
-    CHECK(out[0] >= 8017 && out[0] <= 8021); /* 16000 * 10^-0.3 */
-    CHECK_EQ(out[0], out[1]);
+    CHECK(out[LAST_L] >= 8017 && out[LAST_L] <= 8021); /* 16000 * 10^-0.3 */
+    CHECK_EQ(out[LAST_L], out[LAST_R]);
 
     IDirectSoundBuffer_SetVolume(b, -600); /* adds to the headroom: -12 dB */
     frame();
-    CHECK(out[0] >= 4017 && out[0] <= 4021);
+    CHECK(out[LAST_L] >= 4017 && out[LAST_L] <= 4021);
     IDirectSoundBuffer_SetHeadroom(b, 0);
     frame();
-    CHECK(out[0] >= 8017 && out[0] <= 8021);
+    CHECK(out[LAST_L] >= 8017 && out[LAST_L] <= 8021);
     IDirectSoundBuffer_Release(b);
 
     d.dwFlags |= DSBCAPS_CTRL3D;
@@ -330,7 +345,7 @@ static void test_headroom(void)
     fill16(c, 4000, 16000);
     IDirectSoundBuffer_Play(c, 0, 0, DSBPLAY_LOOPING);
     frame();
-    CHECK_EQ(out[0], 16000);
+    CHECK_EQ(out[LAST_L], 16000);
     IDirectSoundBuffer_Release(c);
 }
 
@@ -419,6 +434,52 @@ static void test_status_and_buffer_data(void)
     IDirectSoundBuffer_Release(b);
 }
 
+/* Power of `hz` in the left channel of `out` (Goertzel), relative to a
+ * full-scale sine, in dB. */
+static double tone_db(double hz)
+{
+    const double pi = 3.14159265358979323846;
+    double w = 2.0 * pi * hz / 48000.0, c = 2.0 * cos(w), s1 = 0, s2 = 0, p;
+    int i, n = 600; /* 4, 8 and 16 kHz fall on whole bins */
+
+    for (i = 0; i < n; i++) {
+        double s = out[2 * i] / 32768.0 + c * s1 - s2;
+        s2 = s1;
+        s1 = s;
+    }
+    p = s1 * s1 + s2 * s2 - c * s1 * s2;
+    return 10.0 * log10(p / ((double)n * n / 4.0) + 1e-30);
+}
+
+/* A 4 kHz tone in a 12 kHz voice, as the game's PCM voices are: the
+ * resampler keeps it and its images at 8 and 16 kHz are far below it
+ * (linear interpolation left them 14 and 30 dB down). */
+static void test_resample_images(void)
+{
+    WAVEFORMATEX f = pcm16(1, 12000);
+    LPDIRECTSOUNDBUFFER b = make(&f, 2400); /* 1200 frames, 400 periods */
+    LPVOID p1, p2;
+    DWORD n1, n2, i;
+    static const int16_t period[3] = {0, 13856, -13856}; /* 16000 sin */
+    double sig, img1, img2;
+
+    IDirectSoundBuffer_Lock(b, 0, 0, &p1, &n1, &p2, &n2, DSBLOCK_ENTIREBUFFER);
+    for (i = 0; i < n1 / 2; i++)
+        ((int16_t *)p1)[i] = period[i % 3];
+    IDirectSoundBuffer_Unlock(b, p1, n1, p2, n2);
+    IDirectSoundBuffer_Play(b, 0, 0, DSBPLAY_LOOPING);
+    frames(2);
+    sig = tone_db(4000);
+    img1 = tone_db(8000);
+    img2 = tone_db(16000);
+    CHECK(sig > -7.0 && sig < -5.0); /* 16000 / 32768: -6.2 dB */
+    CHECK(img1 < sig - 60.0);
+    CHECK(img2 < sig - 60.0);
+    if (img1 >= sig - 60.0 || img2 >= sig - 60.0)
+        fprintf(stderr, "tone %.1f dB, images %.1f and %.1f dB\n", sig, img1, img2);
+    IDirectSoundBuffer_Release(b);
+}
+
 /* FNV-1a over a mixed scenario: ADPCM and PCM voices, rate and volume
  * changes, a loop region. */
 static uint64_t scenario(void)
@@ -483,17 +544,151 @@ static void test_ring(void)
     IDirectSoundBuffer_Play(b, 0, 0, DSBPLAY_LOOPING);
     gdl_audio_frame();
     gdl_audio_mix(two, (int)sizeof(two));
-    CHECK_EQ(two[0], 1234);
+    CHECK_EQ(two[0], 0); /* the start fades in */
     CHECK_EQ(two[1599], 1234);
     CHECK_EQ(two[1600], 0);
     CHECK_EQ(two[3199], 0);
     IDirectSoundBuffer_Release(b);
 }
 
+/* No steps: a volume change ramps, a start fades in, a cut leaves a tail. */
+static int max_step(int ch)
+{
+    int i, m = 0;
+
+    for (i = 2 + ch; i < 800 * 2; i += 2) {
+        int d = out[i] - out[i - 2];
+        if (d < 0)
+            d = -d;
+        if (d > m)
+            m = d;
+    }
+    return m;
+}
+
+static void test_declick(void)
+{
+    WAVEFORMATEX f = pcm16(1, 48000);
+    LPDIRECTSOUNDBUFFER b = make(&f, 4000);
+    int last;
+
+    fill16(b, 4000, 16000);
+    IDirectSoundBuffer_SetHeadroom(b, 0);
+    IDirectSoundBuffer_Play(b, 0, 0, DSBPLAY_LOOPING);
+    frame();
+    CHECK(out[0] < 1000);          /* fades in */
+    CHECK(max_step(0) <= 400);
+    CHECK_EQ(out[LAST_L], 16000);
+    IDirectSoundBuffer_SetVolume(b, DSBVOLUME_MIN);
+    frame();
+    CHECK(out[0] > 15000);         /* ramps down from where it was */
+    CHECK(max_step(0) <= 100);
+    CHECK_EQ(out[LAST_L], 0);
+    IDirectSoundBuffer_SetVolume(b, 0);
+    frame();
+    last = out[LAST_L];
+    CHECK_EQ(last, 16000);
+    IDirectSoundBuffer_Stop(b);    /* cut mid-sound: a tail, not a step */
+    frame();
+    CHECK(out[0] > 15000);
+    CHECK(max_step(0) <= 400);
+    CHECK(out[LAST_L] < 100);
+    frame();
+    CHECK_EQ(out[LAST_L], 0);
+    IDirectSoundBuffer_Play(b, 0, 0, DSBPLAY_LOOPING);
+    frame();
+    IDirectSoundBuffer_Play(b, 0, 0, DSBPLAY_LOOPING | DSBPLAY_FROMSTART); /* restart while playing */
+    frame();
+    CHECK(max_step(0) <= 400);
+    frame(); /* the old sound's tail is gone */
+    CHECK_EQ(out[LAST_L], 16000);
+    IDirectSoundBuffer_Release(b);
+}
+
+/* Rollback (dsound.c's journal): frames replayed after a go-back. */
+void gdl_ds_frame_begin(uint64_t frame);
+void gdl_ds_replay_begin(uint64_t from, uint64_t live);
+void gdl_ds_replay_end(void);
+
+static void test_rollback_replays(void)
+{
+    static int16_t pcm[48000];
+    WAVEFORMATEX f = pcm16(1, 48000);
+    LPDIRECTSOUNDBUFFER a = make(&f, 0), b = make(&f, 0), c = make(&f, 0);
+    DWORD pos;
+
+    for (int i = 0; i < 48000; i++)
+        pcm[i] = (int16_t)((i % 100) * 300 - 15000);
+    IDirectSoundBuffer_SetBufferData(a, pcm, sizeof(pcm));
+    IDirectSoundBuffer_SetBufferData(b, pcm, sizeof(pcm));
+    IDirectSoundBuffer_SetBufferData(c, pcm, sizeof(pcm));
+
+    /* Frame 10's first run starts a; frames 11 and 12 go by. */
+    gdl_ds_frame_begin(10);
+    IDirectSoundBuffer_Play(a, 0, 0, 0);
+    frame();
+    gdl_ds_frame_begin(11);
+    frame();
+    gdl_ds_frame_begin(12);
+    frame();
+    pos = cursor(a);
+    CHECK(pos > 0);
+
+    /* Back to frame 9's end: the replay of frame 10 starts a again. It
+     * plays on where it was, and the frame sees a stopped until then. */
+    gdl_ds_replay_begin(10, 12);
+    gdl_ds_frame_begin(10);
+    CHECK_EQ(status(a), 0); /* as frame 10 saw it before its start */
+    IDirectSoundBuffer_Play(a, 0, 0, 0);
+    CHECK_EQ(cursor(a), pos); /* not from the start again */
+    CHECK_EQ(status(a), DSBSTATUS_PLAYING);
+    gdl_ds_frame_begin(11);
+    gdl_ds_frame_begin(12);
+    gdl_ds_replay_end();
+    gdl_ds_frame_begin(13);
+    CHECK_EQ(status(a), DSBSTATUS_PLAYING);
+    CHECK_EQ(cursor(a), pos);
+
+    /* Again, but the replay picks voice b for the same sound: a's sound
+     * moves to b where it is, and a falls silent. */
+    gdl_ds_replay_begin(10, 13);
+    gdl_ds_frame_begin(10);
+    IDirectSoundBuffer_Play(b, 0, 0, 0);
+    CHECK_EQ(cursor(b), pos);
+    gdl_ds_replay_end();
+    gdl_ds_frame_begin(14);
+    CHECK_EQ(status(a), 0);
+    CHECK_EQ(status(b), DSBSTATUS_PLAYING);
+
+    /* A replay that doesn't start it at all: stopped at the replays' end. */
+    gdl_ds_replay_begin(10, 14);
+    gdl_ds_frame_begin(10);
+    gdl_ds_frame_begin(11);
+    gdl_ds_replay_end();
+    gdl_ds_frame_begin(15);
+    CHECK_EQ(status(b), 0);
+
+    /* A start the first run never made: it starts, on by the frames since
+     * (5 frames at 34 ms of 48 kHz). */
+    gdl_ds_replay_begin(10, 15);
+    gdl_ds_frame_begin(10);
+    IDirectSoundBuffer_Play(c, 0, 0, DSBPLAY_FROMSTART);
+    CHECK_EQ(cursor(c), 5 * 48000 * 34 / 1000 * 2);
+    gdl_ds_replay_end();
+    gdl_ds_frame_begin(16);
+    CHECK_EQ(status(c), DSBSTATUS_PLAYING);
+
+    IDirectSoundBuffer_Stop(c);
+    IDirectSoundBuffer_Release(a);
+    IDirectSoundBuffer_Release(b);
+    IDirectSoundBuffer_Release(c);
+}
+
 int main(void)
 {
     gdl_config.fixed_clock = 1;
     gdl_config.headless = 1;
+    gdl_ds_limit(0);
 
     test_adpcm_known_answer();
     test_pcm_loop_and_cursors();
@@ -502,8 +697,11 @@ int main(void)
     test_headroom();
     test_refcount_and_device();
     test_status_and_buffer_data();
+    test_resample_images();
     test_deterministic();
     test_ring();
+    test_declick();
+    test_rollback_replays();
 
     if (failures) {
         fprintf(stderr, "test_dsound: %d failures\n", failures);

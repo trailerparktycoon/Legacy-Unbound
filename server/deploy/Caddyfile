@@ -1,0 +1,30 @@
+# Caddy in front of the report service (gdl-report on 127.0.0.1:8475).
+# Installed as /etc/caddy/Caddyfile by deploy_report.py. Caddy gets and
+# renews the Let's Encrypt certificate for the name by itself (TCP 80 and
+# 443 open to the VM). No access log: Caddy writes none unless a "log"
+# directive asks, so addresses are never written to disk.
+{
+	servers {
+		timeouts {
+			read_header 5s
+			read_body 20s
+			write 30s
+			idle 30s
+		}
+		max_header_size 16KB
+	}
+}
+
+legacy-unbound.duckdns.org {
+	handle /v1/* {
+		request_body {
+			max_size 2MB
+		}
+		# Caddy sets X-Forwarded-For to the client's address; gdl-report
+		# trusts it from 127.0.0.1 only and takes the last entry.
+		reverse_proxy 127.0.0.1:8475
+	}
+	handle {
+		respond 404
+	}
+}

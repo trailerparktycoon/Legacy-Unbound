@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""The Linux folder build's update end to end (docs/updater.md) against
+tools/update_mock_server.py, through test_update's linux-apply mode, which
+runs gdl_update_linux_apply as the launcher and the start screen do.
+
+    python3 tools/scripts/update_e2e_linux.py --test-update BUILD/src/update/test_update
+                                              --tarball legacy-unbound-linux-x86_64.tar.gz [--work DIR]
+
+An older install (the tarball unpacked, its gdl, gdl-launcher and one
+library replaced by stand-ins) with the player's things planted beside
+it: disc/Default.xbe, gdl.iso, gdl.ini, a save and a file of their own
+(none of them game data: a few bytes each). Then:
+  - a bad hash in SHA256SUMS: refused, the install as it was, no update/
+    or .old left;
+  - a tarball whose lib/ holds a link out of the folder: refused the same;
+  - the release's tarball: gdl, gdl-launcher and lib/ are the release's,
+    everything planted is untouched, nothing left behind;
+  - the same version again: nothing to do;
+  - no request carried the token.
+Prints "update_e2e_linux: PASS" or FAIL.
+"""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ASSET = "legacy-unbound-linux-x86_64.tar.gz"
+TOP = "legacy-unbound-linux-x86_64"
+
+
+class Fail(Exception):
+    pass
+
+
+def check(cond, what):
+    print("%s  %s" % ("ok  " if cond else "FAIL", what), flush=True)
+    if not cond:
+        raise Fail(what)
+
+
+def sha(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def tree(dirpath):
+    """relative path -> sha256 (files), "->target" (links), "dir" (folders)."""
+    out = {}
+    for d, dirs, files in os.walk(dirpath):
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            rel = os.path.relpath(p, dirpath)
+            if os.path.islink(p):
+                out[rel] = "->" + os.readlink(p)
+            elif os.path.isdir(p):
+                out[rel] = "dir"
+            else:
+                out[rel] = sha(p)
+    return out
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+class Mock:
+    def __init__(self, assets, log, bad=""):
+        self.p = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "update_mock_server.py"),
+                                   "--assets", assets, "--tag", "v0.9.0", "--log", log, "--bad", bad or "none"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        line = self.p.stdout.readline().split()
+        if len(line) != 2 or line[0] != "listening":
+            raise Fail("the mock server didn't start")
+        self.base = "http://127.0.0.1:%s" % line[1]
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+            self.p.wait(timeout=10)
+        except Exception:
+            self.p.kill()
+
+
+def stand_in_tarball(path):
+    """A release tarball's shape with a few bytes in each file (ctest)."""
+    def add(t, name, data=b"", mode=0o644, link=None):
+        info = tarfile.TarInfo(TOP + "/" + name)
+        info.mode = mode
+        if link:
+            info.type = tarfile.SYMTYPE
+            info.linkname = link
+            t.addfile(info)
+        else:
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+
+    with tarfile.open(path, "w:gz") as t:
+        d = tarfile.TarInfo(TOP)
+        d.type = tarfile.DIRTYPE
+        d.mode = 0o755
+        t.addfile(d)
+        add(t, "gdl", b"#!/bin/sh\necho gdl 0.9.0\n", 0o755)
+        add(t, "gdl-launcher", b"#!/bin/sh\necho launcher 0.9.0\n", 0o755)
+        add(t, "README-linux.txt", b"readme 0.9.0\n")
+        add(t, "LICENSE.txt", b"licence\n")
+        add(t, "lib/libavutil.so.59.39.100", b"\x7fELF stand-in 0.9.0", 0o755)
+        add(t, "lib/libavutil.so.59", link="libavutil.so.59.39.100")
+        add(t, "lib/libavutil.so", link="libavutil.so.59.39.100")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--test-update", required=True)
+    ap.add_argument("--tarball", help="a package_linux.py tarball (default: a small stand-in)")
+    ap.add_argument("--work")
+    args = ap.parse_args()
+    work = os.path.abspath(args.work or tempfile.mkdtemp(prefix="gdl-update-linux-"))
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    if not args.tarball:
+        args.tarball = os.path.join(work, "stand-in.tar.gz")
+        stand_in_tarball(args.tarball)
+    log = os.path.join(work, "mock.log")
+    mocks = []
+    try:
+        # The release: the real tarball, and one whose lib/ links out.
+        rel = os.path.join(work, "release")
+        evil = os.path.join(work, "release-evil")
+        os.makedirs(rel)
+        os.makedirs(evil)
+        shutil.copyfile(args.tarball, os.path.join(rel, ASSET))
+        with tarfile.open(args.tarball) as src, tarfile.open(os.path.join(evil, ASSET), "w:gz") as dst:
+            for m in src.getmembers():
+                dst.addfile(m, src.extractfile(m) if m.isfile() else None)
+            link = tarfile.TarInfo(TOP + "/lib/libz.so.1")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "/etc/passwd"
+            dst.addfile(link)
+
+        # The install: the release unpacked, then made older, and the
+        # player's things beside it.
+        inst = os.path.join(work, "install")
+        with tarfile.open(args.tarball) as t:
+            t.extractall(work, filter="tar") if sys.version_info >= (3, 12) else t.extractall(work)
+        os.rename(os.path.join(work, TOP), inst)
+        lib = sorted(n for n in os.listdir(os.path.join(inst, "lib"))
+                     if not os.path.islink(os.path.join(inst, "lib", n)))[0]
+        for n in ("gdl", "gdl-launcher", os.path.join("lib", lib)):
+            write(os.path.join(inst, n), b"#!/bin/sh\necho old " + n.encode() + b"\n")
+            os.chmod(os.path.join(inst, n), 0o755)
+        planted = {"disc/Default.xbe": b"stand-in, not game data", "gdl.iso": b"stand-in image",
+                   "gdl.ini": b"[video]\nfullscreen = 1\n", "user/U/save.dat": b"a save",
+                   "my-notes.txt": b"the player's own file"}
+        for n, data in planted.items():
+            write(os.path.join(inst, n), data)
+        before = tree(inst)
+        mine = {n: before[n] for n in planted}
+
+        def apply(feed, current="0.8.0", mock=None):
+            env = dict(os.environ, GDL_UPDATE_CURRENT=current, GDL_UPDATE_TOKEN="test-token-never-sent")
+            p = subprocess.run([args.test_update, "linux-apply", inst, (mock or good).base + feed], env=env,
+                               capture_output=True, text=True, timeout=120)
+            print("$ linux-apply %s\n%s" % (feed, p.stdout.strip()), flush=True)
+            return p
+
+        def left_behind():
+            return [n for n in os.listdir(inst) if n == "update" or n.endswith(".old")]
+
+        good = Mock(rel, log, bad=ASSET)
+        mocks.append(good)
+        p = apply("/bad/releases/latest")
+        check(p.returncode != 0 and "fail" in p.stdout, "a bad hash in SHA256SUMS is refused")
+        check(tree(inst) == before and not left_behind(), "  the install as it was, nothing left behind")
+
+        bad = Mock(evil, log)
+        mocks.append(bad)
+        p = apply("/good/releases/latest", mock=bad)
+        check(p.returncode != 0 and "libz.so.1" in p.stdout, "a lib/ link out of the folder is refused")
+        check(tree(inst) == before and not left_behind(), "  the install as it was, nothing left behind")
+
+        p = apply("/good/releases/latest")
+        check(p.returncode == 0 and "updated to v0.9.0" in p.stdout, "the release's tarball is applied")
+        fresh = os.path.join(work, "fresh")
+        with tarfile.open(args.tarball) as t:
+            t.extractall(fresh, filter="tar") if sys.version_info >= (3, 12) else t.extractall(fresh)
+        want = tree(os.path.join(fresh, TOP))
+        after = tree(inst)
+        check(all(after.get(n) == h for n, h in want.items()),
+              "  gdl, gdl-launcher, lib/ and the licence texts are the release's")
+        check(os.access(os.path.join(inst, "gdl"), os.X_OK), "  gdl is executable")
+        check({n: after.get(n) for n in planted} == mine, "  disc/, gdl.iso, gdl.ini, the save and the player's "
+              "own file are untouched")
+        check(set(after) == set(want) | set(before), "  nothing else added or removed")
+        check(not left_behind(), "  no update/ or .old left")
+
+        p = apply("/good/releases/latest", current="0.9.0")
+        check(p.returncode == 0 and "nothing to do" in p.stdout, "the same version again: nothing to do")
+
+        with open(log, encoding="utf-8") as f:
+            reqs = [json.loads(ln) for ln in f if ln.strip()]
+        check(reqs and not any(r["auth"] for r in reqs), "no request carried the token (%d requests)" % len(reqs))
+    except Fail:
+        print("update_e2e_linux: FAIL")
+        return 1
+    finally:
+        for m in mocks:
+            m.close()
+    print("update_e2e_linux: PASS")
+    shutil.rmtree(work, ignore_errors=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,16 +1,20 @@
 /* The Switch's run files and crash report for the 64-bit Windows game build
  * (docs/pc64.md), so a gdl.nro failure reproduced on the PC leaves the same
  * trail: gdl.log, exit-state.txt, missing.txt, fatal.txt and crash-*.txt,
- * here in the current folder.
+ * here in the settings folder with gdl.ini (gdl_run.h; gdl-user in the
+ * working folder for headless runs). The newest 5 crash reports are kept.
  *
  * - GDL_LOG=<file> sends stdout and stderr there, as nx_init.c sends them
- *   to sdmc:/switch/gdl/gdl.log. Without it the log stays on the console.
+ *   to sdmc:/switch/gdl/gdl.log; the last run's becomes previous-run.log
+ *   in the settings folder. Without it the log stays on the console.
  * - exit-state.txt is removed at start and written "clean" at a normal
  *   exit; a crash leaves it missing, the watchdog writes "watchdog".
  * - An unhandled exception on any thread writes crash-<UTC time>.txt and the
  *   log with the code, the faulting address, the registers and the call
  *   chain, each address as an offset from gdl.exe's base and, from the PDB,
- *   as a function and line. Then the process ends with the exception code.
+ *   as a function and line, and the build's version (tools/symbolize.py
+ *   finds that version's PDB when the player's copy has none). Then the
+ *   process ends with the exception code.
  *   No Windows error dialog comes up.
  * - Below 4 GB nothing is left free once the platform is up (entry.c;
  *   GDL_LOW4G=0 turns it off): on the
@@ -27,6 +31,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#include "gdl_run.h"
+#include "gdl_update.h"
 
 #define GDL_CRASH_FRAMES 32
 
@@ -93,6 +100,8 @@ static void report(FILE *f, EXCEPTION_POINTERS *ep)
                 er->ExceptionInformation[1] < 0x100000000ull ? " (below 4 GB: a pointer cut "
                 "to 32 bits, or NULL plus an offset)" : "");
     }
+    /* tools/symbolize.py picks the version's symbols by this line. */
+    fprintf(f, "gdl: crash: version %s\n", gdl_version());
     fprintf(f, "gdl: crash: gdl.exe base %016llx\n",
             (unsigned long long)(uintptr_t)GetModuleHandleA(NULL));
     put_addr(f, "gdl: crash: pc ", ctx.Rip);
@@ -127,7 +136,7 @@ static void report(FILE *f, EXCEPTION_POINTERS *ep)
 static LONG WINAPI on_crash(EXCEPTION_POINTERS *ep)
 {
     static volatile LONG busy;
-    char path[64];
+    char path[1200];
     time_t t = time(NULL);
     struct tm tm;
     FILE *f;
@@ -135,8 +144,10 @@ static LONG WINAPI on_crash(EXCEPTION_POINTERS *ep)
     if (InterlockedExchange(&busy, 1)) /* a second thread: let the first finish */
         Sleep(INFINITE);
     gmtime_s(&tm, &t);
-    snprintf(path, sizeof(path), "crash-%04d%02d%02d-%02d%02d%02d.txt", tm.tm_year + 1900,
-             tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    /* The folder was found at start (win_game_start), so nothing here
+     * allocates or asks Windows for it. */
+    snprintf(path, sizeof(path), "%s/crash-%04d%02d%02d-%02d%02d%02d.txt", gdl_run_dir(),
+             tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     fflush(stdout);
     report(stderr, ep);
     f = fopen(path, "w");
@@ -152,7 +163,7 @@ static LONG WINAPI on_crash(EXCEPTION_POINTERS *ep)
 
 static void exit_clean(void)
 {
-    FILE *f = fopen("exit-state.txt", "w");
+    FILE *f = fopen(gdl_run_path("exit-state.txt"), "w");
 
     if (f) {
         fputs("clean\n", f);
@@ -204,8 +215,13 @@ static void win_game_start(void)
 {
     const char *log = getenv("GDL_LOG");
 
+    gdl_run_dir();
     if (log && *log) {
-        if (freopen(log, "w", stdout)) {
+        /* Started again at the start screen after a netplay session
+         * (net_title.c): the same log goes on. */
+        const char *again = getenv("GDL_RESTARTED");
+        gdl_run_keep_log(log);
+        if (freopen(log, again && *again ? "a" : "w", stdout)) {
             setvbuf(stdout, NULL, _IONBF, 0);
             _dup2(_fileno(stdout), _fileno(stderr));
             setvbuf(stderr, NULL, _IONBF, 0);
@@ -226,7 +242,8 @@ static void win_game_start(void)
     if (!SymInitialize(GetCurrentProcess(), NULL, TRUE))
         printf("gdl: crash reports without symbols (SymInitialize failed)\n");
     SetUnhandledExceptionFilter(on_crash);
-    remove("exit-state.txt");
+    remove(gdl_run_path("exit-state.txt"));
+    gdl_run_prune();
     atexit(exit_clean);
     printf("gdl: 64-bit Windows game build (the Switch's C), gdl.exe at %p\n",
            (void *)GetModuleHandleA(NULL));

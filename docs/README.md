@@ -5,10 +5,16 @@
 - [platform-api.md](platform-api.md): the platform calls the game makes, with counts
 - [pc-settings.md](pc-settings.md): window, fullscreen and the other player settings on the PC
 - [autorun.md](autorun.md): reaching a level headless: warp, teleport, player watch, pad recording
+- [bot.md](bot.md): GDL_BOT, a player bot for recorded runs (trailers, soaks), and its per-frame stats
 - [level-sweep.md](level-sweep.md): every level code run headless; findings and triage
 - [movies.md](movies.md): the game's movies in the 64-bit builds: the port's player, the GL overlay, the LGPL FFmpeg build, tests and results
 - [switch.md](switch.md): the Nintendo Switch build: packages, building, SD card layout, the smoke NRO, hardware checks
+- [report.md](report.md): Report a problem in the game and the launcher, what a report holds, the .lur bundle, the report service and its alerts, the issue forms
 - [updater.md](updater.md): versions, release feed and self-updates of the launcher and gdl.nro; tools/release.py
+- [release.md](release.md): the release checklist: build, stage, install, first run, update and binary checks on Windows, the Switch, Linux and the Mac
+- [symbols.md](symbols.md): each release's debug symbols, kept private, and tools/symbolize.py for players' crash reports
+- [hotfix.md](hotfix.md): a hotfix release from a release branch with tools/hotfix.py
+- [load-speed.md](load-speed.md): boot and level-load time on the PC and the Switch, GDL_LOAD_STATS, and what made loads faster
 - [pc64.md](pc64.md): the Switch's game build (gdl.nro's C) on 64-bit Windows, to reproduce Switch runs headless on the PC
 - [data-at-runtime.md](data-at-runtime.md): building without the decomp's data units, and GDL_DATA_AT_RUNTIME: release builds with no game values, filled from default.xbe at start-up
 - [functional-c-experiment.md](functional-c-experiment.md): functional C for 19 C runtime routines and the x87 math (sin, cos, acos, fmod) on the boot path, checked against the originals; rate and pitfalls

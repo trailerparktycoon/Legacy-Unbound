@@ -48,6 +48,9 @@ from decomp_dir import decomp_dir  # GDL_DECOMP_DIR, else decomp/
 DECOMP = decomp_dir()
 TREES = ("src", "include")
 PATCHES = os.path.join(ROOT, "src", "game", "patches.txt")
+# The public tree's src/rdata units without their values (export.py writes
+# them; docs/data-at-runtime.md): a runtime build takes them from here.
+DATARUN = os.path.join(ROOT, "datarun")
 MANIFEST = "manifest.txt"
 SKIP = (".gitkeep",)
 
@@ -233,12 +236,27 @@ def data_units(decomp, files, runtime, xbe_arg, cache):
                 if not os.path.isfile(r):
                     fail(f"no {u} in the decomp and no recipe for it")
                 files[u] = datagen.generate(datagen.read_text(r), img).encode("latin-1")
-    files.update(gen_rdata(decomp, [u for u in missing if u.startswith("src/rdata/")],
+    # Already converted for the run-time fill: used as they are.
+    ready = {}
+    for u in missing:
+        p = os.path.join(DATARUN, *u.split("/"))
+        if u.startswith("src/rdata/") and os.path.isfile(p):
+            if not runtime:
+                fail(f"{u} is in the decomp only without its values (datarun/): configure "
+                     "with -DGDL_DATA_AT_RUNTIME=ON (docs/data-at-runtime.md)")
+            with open(p, "rb") as f:
+                ready[u] = f.read()
+    files.update(gen_rdata(decomp, [u for u in missing
+                                    if u.startswith("src/rdata/") and u not in ready],
                            cache, xbe_arg))
     symbols = datarun.read_symbols(os.path.join(decomp, "config", "xbox", "symbols.txt"))
     include = os.path.join(decomp, "include")
     done = []
     for u in units:
+        if u in ready:
+            files[u] = ready[u]
+            done.append(u)
+            continue
         recipe = os.path.join(recipes, u[len("src/data/"):] + ".in")
         try:
             if u.startswith("src/data/"):

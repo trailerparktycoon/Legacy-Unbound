@@ -129,9 +129,11 @@ it; make it once):
 | --- | --- |
 | `gdl_smoke.nro`, `gdl.nro` | The NROs. |
 | `gdl.log` | stdout and stderr when the NRO was not started by `nxlink -s`. |
+| `previous-run.log` | The run before's `gdl.log`, kept at start for a problem report after a crash (docs/report.md). |
 | `exit-state.txt` | Removed at start, `clean` after a normal exit: missing means it crashed. |
 | `missing.txt` | `gdl.nro` only: one line per missing function a stub caught, `0x<Xbox address> <name> <caller>`, appended run after run. |
-| `crash-YYYYMMDD-HHMMSS.txt` | The port's crash report (UTC), one per crash. Offsets map back with `aarch64-none-elf-addr2line -f -e <the build's .elf> 0x<offset>`. |
+| `crash-YYYYMMDD-HHMMSS.txt` | The port's crash report (UTC), one per crash; the newest 5 are kept (`gdl.nro`). Offsets map back with `aarch64-none-elf-addr2line -f -e <the build's .elf> 0x<offset>`. |
+| `report-seen.txt`, `legacy-unbound-report-*.lur` | Report a problem (docs/report.md): the crash already offered, and a report that couldn't be sent. |
 | `env.txt` | Optional settings, one `GDL_NAME=value` per line, `#` for comments: the PC's environment variables (`GDL_FRAMES`, `GDL_PAD_SCRIPT`, `GDL_FIXED_CLOCK`, ...). |
 | `disc/` | The player's extracted game files (`GDL_DISC_DIR`), when the game runs. |
 | `gdl.iso` | Or the player's own disc image (`GDL_DISC_IMAGE`). |
@@ -227,10 +229,10 @@ start screen, with its sockets, TLS and thread. `GDL_START_SCREEN_SECS=<n>`
 in env.txt quits from the menu after n seconds, once the check is done.
 Start it twice in one Homebrew Menu session. `GDL_FRAMES` skips the start
 screen and the check with it, so runs that use it never brought up the
-network (lite-1, 2026-11-26: five dev-build launches in one session, all
+network (a test Switch, 2026-11-26: five dev-build launches in one session, all
 clean).
 
-Result (lite-1, 2026-11-26, both builds 99.0.0 with only
+Result (a test Switch, 2026-11-26, both builds 99.0.0 with only
 `GDL_START_SCREEN_SECS=40`; the console's wrong clock failed the TLS
 certificate check, after sockets, curl and the thread had come up):
 main 8f0e23b crashed on the second launch from both Sphaira and
@@ -258,7 +260,12 @@ from the player's `default.xbe` (`GDL_XBE`, else the disc's, through
 - `switch_stubs.py` reads each stub's `extern` declarations in the
   generated decomp to choose its layout. Scalars and arrays of non-pointers
   keep the Xbox bytes. A pointer (`T *x`, function pointers) or pointer
-  array (`T *x[N]`) gets 8-byte slots. Each 32-bit Xbox word becomes the
+  array (`T *x[N]`, `T *x[N][M]`: N * M of them) gets 8-byte slots.
+  Until 2026-11-27 only the first dimension counted, so `WeapHoldFxTree`
+  (`[4][5]`), `FamiliarTree` (`[4][2]`) and `shop_bg` (`[4][5]`) had their
+  Xbox size: players 3 and 4's rows ran into the next stub, and in
+  `WeapHoldFxTree`'s case put host pointer bits into players' missile node
+  flags (a 4-player LAN desync, docs/netplay.md). Each 32-bit Xbox word becomes the
   host address of the symbol it falls in, plus the offset. The lookup
   table, `datafill_table.c`, lists every game symbol the link has by Xbox
   address: names and addresses only.
@@ -390,9 +397,14 @@ Measured on the test Switch, handheld, CPU boost on, frames 1800 to 3600 as show
 
 The frame-end times in "frame stats" vary more than this (worst 37 to
 46 ms) because the tail varies; the pictures still go out on the vblanks.
-`interpolate` (about 60 pictures a second) stays 0 on the Switch by
-default. With it the GPU is close to full in A1 (GPU wait about 9 ms a
-frame), and a burst of late frames was seen once.
+`interpolate` (about 60 pictures a second) is on by default on the
+Switch. With it the GPU is close to full in A1 (GPU wait about 9 ms a
+frame), and a burst of late frames was seen once. Every Switch build before
+this one wrote `interpolate = 0` into a new `gdl.ini` as its default, so
+a file older than version 4 has its `interpolate = 0` turned into 1 once
+(docs/pc-settings.md, "Settings file version"). From then on the line is
+the player's: Options > Graphics > Frame Rate > 30 fps saves 0, and it
+stays.
 
 On the PC the same C, under the same limits (`GDL_RC_WINDOW_MB=256`,
 `GDL_RC_STACK_MB=16`), matches the original x86 frame for frame on the

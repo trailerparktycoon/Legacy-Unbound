@@ -19,7 +19,10 @@ char *strncat(char *dst, const char *src, unsigned int n);
 # gdl_fopen (include/xdk/xapi.h, the Xbox path mapping) and the int is an
 # index into a table of FILE pointers (src/game/fakelib_files.c). On the
 # 32-bit builds the macros give back the original casts, so their code is
-# unchanged.
+# unchanged. Their reads, seeks and closes go through file.c's wrappers,
+# which call the C library's: a closed disc file stays open for the next
+# open of the same file, and all three are timed for GDL_LOAD_STATS
+# (docs/load-speed.md).
 @@ src/code/fakeps2/fakelib.c
 <<<
 #include "shared/rdata.h"
@@ -31,7 +34,13 @@ FILE *gdl_fopen(const char *xbox_path, const char *mode);
 int gdl_fd_put(FILE *fp);
 FILE *gdl_fd_get(int fd);
 FILE *gdl_fd_take(int fd);
+size_t gdl_disc_fread(void *buf, size_t size, size_t n, FILE *fp);
+int gdl_disc_fseek(FILE *fp, long off, int whence);
+int gdl_disc_fclose(FILE *fp);
 #define fopen gdl_fopen
+#define fread gdl_disc_fread
+#define fseek gdl_disc_fseek
+#define fclose gdl_disc_fclose
 #define FAKELIB_FP(fd) gdl_fd_get(fd)
 #define FAKELIB_TAKE(fd) gdl_fd_take(fd)
 #define FAKELIB_FD(fp) gdl_fd_put(fp)
@@ -451,14 +460,17 @@ void gdl_buttons_set_prompt_player(int player);
 # SetItem copies whatever the stack held into the item's world matrix. On
 # pc64 that was 0, on the Switch 0x00000055, so 236 of A1's 487 items
 # hashed differently (docs/statehash.md, 2026-11-21). The original leaves it
-# unset as well; the copy sets the 0.0f the PC builds already had, so
-# every build places the same items.
+# unset as well. The copy sets 1.0f, what the item's first draw leaves
+# there (the model tree's traversal writes the world matrix), so every build
+# places the same items and a frame whose draw is left out (a rollback
+# replay, src/game/netstate.c) leaves the same state as one drawn (2026-11-27;
+# 0.0f before).
 @@ src/code/game/items.16.c
 <<<
     tmat[3][2] = pos[2];
 ===
     tmat[3][2] = pos[2];
-    tmat[3][3] = 0.0f; /* unset in the original (src/game/patches.txt) */
+    tmat[3][3] = 1.0f; /* unset in the original (src/game/patches.txt) */
 >>>
 
 # ItemVisible reads the item's attn_pos and visrad through a stand-in
@@ -990,4 +1002,590 @@ extern void AudioEndGame(char *fmt, ...);
 ===
         new (p) gcontrolpad; /* src/game/patches.txt */
         p += 8;
+>>>
+
+# Rollback groundwork (src/game/netstate.c, docs/netstate.md): marks in the
+# main loop so GDL_NETSTATE_BENCH can time the game logic apart from the
+# sound update and MBEndFrame (the draw, the swap and the frame wait). Each
+# mark is one call that returns at once while the bench is off.
+@@ src/code/game/main.c
+<<<
+int GauntletMain(int argc, char **argv)
+{
+===
+void gdl_netstate_mark(int where); /* src/game/patches.txt: netstate.c */
+#include <setjmp.h>
+jmp_buf *gdl_rollback_top(void);     /* src/game/netstate_mark.c */
+void gdl_rollback_set_top(int back);
+
+int GauntletMain(int argc, char **argv)
+{
+>>>
+@@ src/code/game/main.c
+<<<
+    for (;;) {
+        pbPulseTime();
+        srand(pbGetCPUTime() >> 3);
+===
+    for (;;) {
+        /* Rollback (src/game/rollback.c): a misprediction found inside a
+         * frame (a load about to start, a nested loop's frame) puts the
+         * state back and comes here, as at a frame end. */
+        gdl_rollback_set_top(setjmp(*gdl_rollback_top()));
+        pbPulseTime();
+        gdl_netstate_mark(0);
+        srand(pbGetCPUTime() >> 3);
+>>>
+@@ src/code/game/main.c
+<<<
+        main_state = 5;
+        AudioQueUpdate();
+        AudioPoll(1);
+===
+        main_state = 5;
+        gdl_netstate_mark(1);
+        AudioQueUpdate();
+        AudioPoll(1);
+        gdl_netstate_mark(2);
+>>>
+@@ src/code/game/main.c
+<<<
+        EnableTimers = !paused;
+        printf();
+        MBEndFrame();
+===
+        EnableTimers = !paused;
+        printf();
+        gdl_netstate_mark(3);
+        MBEndFrame();
+>>>
+
+# Rollback (src/game/netstate.c): the sound engine's block table, which
+# pool_init takes from the game's memory pool, follows the mixer's voices,
+# so a restore leaves it alone. It is a file static; the copy keeps the
+# pointer and its size where netstate.c can read them.
+@@ src/code/iop/mempool.c
+<<<
+    gBlk = AllocMem(overhead);
+    memset(gBlk, 0, overhead);
+===
+    gBlk = AllocMem(overhead);
+    memset(gBlk, 0, overhead);
+    {
+        extern void *gdl_sound_blocks;
+        extern int gdl_sound_blocks_len;
+        gdl_sound_blocks = gBlk;
+        gdl_sound_blocks_len = overhead;
+    }
+>>>
+
+# Rollback (src/game/netstate.c, fakelib_files.c): the stream's file is the
+# sound side's, read as the mixer plays, so a restore must neither seek nor
+# close it. Each open tells fakelib_files.c so.
+@@ src/code/iop/buffile.c
+<<<
+    int ret = -1;
+
+    file->fd = sceOpen(fo->pathname, 1);
+===
+    int ret = -1;
+    extern void gdl_fd_side(int fd);
+
+    file->fd = sceOpen(fo->pathname, 1);
+    gdl_fd_side(file->fd);
+>>>
+@@ src/code/iop/buffile.c
+<<<
+        return NULL;
+    }
+    file->fd = sceOpen(fo->pathname, 1);
+===
+        return NULL;
+    }
+    file->fd = sceOpen(fo->pathname, 1);
+    {
+        extern void gdl_fd_side(int fd);
+        gdl_fd_side(file->fd);
+    }
+>>>
+
+# Waits on the sound side take no game time in a netplay session or with
+# GDL_WAITS_FREE=1 (src/platform/xdk/xapi/timer.c): each loop below spins
+# until a bank has loaded or the music stream has stopped, and on the fixed
+# clock how long that took became game time.
+@@ src/code/game/sounds_8.c
+<<<
+    while (AudioStillPlaying(1))
+        DefunctThreads(-1);
+===
+    gdl_timer_wait_begin();
+    while (AudioStillPlaying(1))
+        DefunctThreads(-1);
+    gdl_timer_wait_end();
+>>>
+@@ src/code/game/sounds_8.c
+<<<
+    if (!bgload) {
+        while (AudioStillLoading(1))
+            DefunctThreads(-1);
+    }
+===
+    if (!bgload) {
+        gdl_timer_wait_begin();
+        while (AudioStillLoading(1))
+            DefunctThreads(-1);
+        gdl_timer_wait_end();
+    }
+>>>
+@@ src/code/game/sounds_8.c
+<<<
+int sprintf(char *buf, const char *fmt, ...);
+char LevelLetter(int testok);
+===
+int sprintf(char *buf, const char *fmt, ...);
+char LevelLetter(int testok);
+void gdl_timer_wait_begin(void); /* src/platform/xdk/xapi/timer.c */
+void gdl_timer_wait_end(void);
+>>>
+@@ src/code/game/gamemain.3.c
+<<<
+    while (AudioStillLoading(1))
+        DefunctThreads(-1);
+===
+    {
+        void gdl_timer_wait_begin(void); /* src/platform/xdk/xapi/timer.c */
+        void gdl_timer_wait_end(void);
+        gdl_timer_wait_begin();
+        while (AudioStillLoading(1))
+            DefunctThreads(-1);
+        gdl_timer_wait_end();
+    }
+>>>
+@@ src/code/game/gamemain.12.c
+<<<
+        while (AudioStillLoading(10))
+            DefunctThreads(-1);
+===
+        {
+            void gdl_timer_wait_begin(void); /* src/platform/xdk/xapi/timer.c */
+            void gdl_timer_wait_end(void);
+            gdl_timer_wait_begin();
+            while (AudioStillLoading(10))
+                DefunctThreads(-1);
+            gdl_timer_wait_end();
+        }
+>>>
+@@ src/code/game/audio_whole.c
+<<<
+    while (stream_playing()) {
+        DefunctThreads(-1);
+        if ((vb_counter - start) * 2 > 900) {
+            ((void (*)())AudioEndGame)(lbl_00118900);
+            set_stream_playing(0);
+        }
+        WDOG = 0;
+    }
+===
+    gdl_timer_wait_begin();
+    while (stream_playing()) {
+        DefunctThreads(-1);
+        if ((vb_counter - start) * 2 > 900) {
+            ((void (*)())AudioEndGame)(lbl_00118900);
+            set_stream_playing(0);
+        }
+        WDOG = 0;
+    }
+    gdl_timer_wait_end();
+>>>
+@@ src/code/game/audio_whole.c
+<<<
+            while (loadval == AudioStillLoading(1)) {
+                WDOG = 0;
+                wait_vb(1);
+            }
+===
+            gdl_timer_wait_begin();
+            while (loadval == AudioStillLoading(1)) {
+                WDOG = 0;
+                wait_vb(1);
+            }
+            gdl_timer_wait_end();
+>>>
+@@ src/code/game/audio_whole.c
+<<<
+    while (AudioStillLoading(1)) {
+        WDOG = 0;
+        wait_vb(1);
+    }
+===
+    gdl_timer_wait_begin();
+    while (AudioStillLoading(1)) {
+        WDOG = 0;
+        wait_vb(1);
+    }
+    gdl_timer_wait_end();
+>>>
+@@ src/code/game/audio_whole.c
+<<<
+int AudioStillLoading(int n);
+===
+int AudioStillLoading(int n);
+void gdl_timer_wait_begin(void); /* src/platform/xdk/xapi/timer.c */
+void gdl_timer_wait_end(void);
+>>>
+
+# Rollback (src/game/netstate.c, netstate_mark.c): a replayed frame is never
+# shown, so its model tree traversal only walks the tree (pb_tree.c below):
+# the game reads what the walk leaves (camera-facing nodes' matrices, which
+# nodes were visible), not what it draws. The traversal's particle systems
+# take rand() (MBDrawPsys's spawn positions); the seed goes back to what it
+# was after it, so a frame drawn and one only walked end with the same seed.
+# Nothing takes rand() between the draw and the main loop's srand at the top
+# of the next frame, so the game plays the same either way.
+@@ src/code/mb/mb_main.cpp
+<<<
+    InitFrontFaceYaw(lbl_00B891C4->worldcammat[2]);
+    pbTreeTraverse();
+===
+    InitFrontFaceYaw(lbl_00B891C4->worldcammat[2]);
+    {
+        unsigned int seed = sRandomSeed;
+        pbTreeTraverse();
+        sRandomSeed = seed;
+    }
+>>>
+@@ src/code/mb/mb_main.cpp
+<<<
+extern "C" void MBEndFrame(void)
+{
+===
+extern "C" int gdl_netstate_skip_draw(void); /* src/game/netstate_mark.c */
+extern "C" unsigned int sRandomSeed;         /* pb_utils: the game's rand() */
+
+extern "C" void MBEndFrame(void)
+{
+>>>
+
+# Rollback's replayed frames (src/game/netstate.c's gdl_netstate_skip_draw):
+# the traversal walks the tree as when drawing, so camera-facing nodes get
+# their matrices, objects their distance fade (node->alpha, which items read
+# through MBTreeGetAlpha) and drawn objects' parents their visible flag, but
+# MBSetupObject queues nothing to draw (mb_objects.c below), and no blit,
+# text or texture page is touched. The particle systems do run (their nodes
+# are in netstate_mark.c's gdl_netstate_walk_keeps): only the draw ages
+# them, and replays that skipped them left torches flickering after each
+# rollback; their draw calls go nowhere in a replay (d3d_device.c). A sound item
+# whose parent faces the camera kept a stale matrix in undrawn replays and
+# split two consoles (2026-11-27).
+@@ src/code/mb/pb_tree.c
+<<<
+static void pbRenderNode(struct mbnode *node)
+{
+    PBGLOBAL *pbg_p = pbg;
+    int flags = node_flags[matrix_level];
+    float (*mat)[4] = matrix_stack[matrix_level];
+    float tpos[4];
+    struct mbnode *parent;
+
+    switch (node->type) {
+===
+int gdl_netstate_skip_draw(void); /* src/game/netstate_mark.c */
+int gdl_netstate_walk_keeps(int type);
+
+static void pbRenderNode(struct mbnode *node)
+{
+    PBGLOBAL *pbg_p = pbg;
+    int flags = node_flags[matrix_level];
+    float (*mat)[4] = matrix_stack[matrix_level];
+    float tpos[4];
+    struct mbnode *parent;
+
+    if (gdl_netstate_skip_draw() && node->type != OBJECT_NODE && node->type != NOALPHASORT_NODE &&
+        !gdl_netstate_walk_keeps(node->type))
+        return;
+    switch (node->type) {
+>>>
+@@ src/code/mb/pb_tree.c
+<<<
+    pbNextTexPage();
+    pbLoadPalettes();
+    pbLoadLightMaps();
+    pbPageEnd(0);
+    pbTraverseDrawObjects(MBNodeHead, 0, 1);
+    nBlit = 0;
+    pbPageEnd(1);
+===
+    if (gdl_netstate_skip_draw()) {
+        pbTraverseDrawObjects(MBNodeHead, 0, 1);
+        nBlit = 0;
+    } else {
+        pbNextTexPage();
+        pbLoadPalettes();
+        pbLoadLightMaps();
+        pbPageEnd(0);
+        pbTraverseDrawObjects(MBNodeHead, 0, 1);
+        nBlit = 0;
+        pbPageEnd(1);
+    }
+>>>
+
+# Rollback (src/game/netstate.c): the 64-bit builds' host copies of a
+# world's objects, item info and world animations are written in play (a
+# world animation's frame, an object's flags), so snapshots hold them: each
+# copy tells netstate_mark.c where it is. Without them a rollback replayed a
+# turning wheel from where it had got to (2026-11-27).
+@@ src/code/game/world.1b.c
+<<<
+    wh->worldanims = calloc(whdr->nworldanims > 0 ? whdr->nworldanims : 1, sizeof(struct worldanim));
+===
+    wh->worldanims = calloc(whdr->nworldanims > 0 ? whdr->nworldanims : 1, sizeof(struct worldanim));
+    {
+        void gdl_netstate_host_block(int id, void *p, size_t n); /* src/game/netstate_mark.c */
+        int k = winfo == &WorldInfo ? 0 : 3;
+        gdl_netstate_host_block(k, wh->wobjs, (size_t)(whdr->nwobjs > 0 ? whdr->nwobjs : 1) * sizeof(struct worldobj));
+        gdl_netstate_host_block(k + 1, wh->iteminfo,
+                                (size_t)(whdr->niteminfos > 0 ? whdr->niteminfos : 1) * sizeof(struct iteminfo_row));
+        gdl_netstate_host_block(k + 2, wh->worldanims,
+                                (size_t)(whdr->nworldanims > 0 ? whdr->nworldanims : 1) * sizeof(struct worldanim));
+    }
+>>>
+
+# Rollback's replayed frames (pb_tree.c's walk above): MBSetupObject works out
+# the object's distance fade, which the game reads, and queues nothing.
+@@ src/code/mb/mb_objects.c
+<<<
+            else
+                node->alpha = (unsigned char)a;
+            AddDistObject(mat, node, res[3] + distadd);
+            return;
+===
+            else
+                node->alpha = (unsigned char)a;
+            if (!gdl_netstate_skip_draw())
+                AddDistObject(mat, node, res[3] + distadd);
+            return;
+>>>
+@@ src/code/mb/mb_objects.c
+<<<
+        pbApplyMatrix(res, mat[3], MBV_CWIN_P->world_screen);
+        AddSortObject(mat, node, (dist == 0.0 ? res[3] : dist) + distadd);
+        return;
+    }
+    pbSendObjTextures(node);
+    pbDrawObject(mat, node, 0);
+}
+===
+        pbApplyMatrix(res, mat[3], MBV_CWIN_P->world_screen);
+        if (!gdl_netstate_skip_draw())
+            AddSortObject(mat, node, (dist == 0.0 ? res[3] : dist) + distadd);
+        return;
+    }
+    if (gdl_netstate_skip_draw())
+        return;
+    pbSendObjTextures(node);
+    pbDrawObject(mat, node, 0);
+}
+>>>
+@@ src/code/mb/mb_objects.c
+<<<
+void MBSetupObject(struct mbnode *node, float (*mat)[4], float dist,
+                   float distadd, int alphasort)
+{
+===
+int gdl_netstate_skip_draw(void); /* src/game/netstate_mark.c */
+
+void MBSetupObject(struct mbnode *node, float (*mat)[4], float dist,
+                   float distadd, int alphasort)
+{
+>>>
+
+# Player name tags (WriteName) stack instead of overlapping. Each player's
+# name is drawn centred over them; when the four stand together (every boss
+# arena's start, a crowded fight) the tags printed on top of each other, as
+# "BRANNWREN" over "SIGRUNMERROW". The copy remembers the tags already drawn
+# this frame (do_players draws them in player order) and moves a tag that
+# would overlap one of them, or sit against it so the two names read as one, down a line, until it is clear. Only where the
+# text goes changes; nothing the game keeps.
+@@ src/code/game/player.16.c
+<<<
+    buf[6] = 0;
+    MBWorldToScreen(screen, pp->objgrp.attn_pos);
+    DrawTextScaled(-(int)screen[0], (int)screen[1], 7, 0xFFFFFF, 0.5f, buf);
+}
+===
+    buf[6] = 0;
+    MBWorldToScreen(screen, pp->objgrp.attn_pos);
+    {
+        /* src/game/patches.txt: stack the tags instead of overlapping */
+        static int tag_x[4], tag_y[4], tag_w[4], tag_n, tag_last = 99;
+        int me = (int)(pp - players), x = (int)screen[0], y = (int)screen[1];
+        int w = FontStringWidth(buf, 7, 0.5f), k, moved = 1;
+
+        if (me <= tag_last)
+            tag_n = 0; /* a new frame: do_players starts again at player 1 */
+        tag_last = me;
+        while (moved) {
+            moved = 0;
+            for (k = 0; k < tag_n; k++) {
+                int dx = x - tag_x[k], dy = y - tag_y[k];
+                if (dx < 0)
+                    dx = -dx;
+                if (dy < 0)
+                    dy = -dy;
+                if (2 * dx < w + tag_w[k] + 2 * GDL_TAG_GAP && dy < GDL_TAG_LINE) {
+                    y = tag_y[k] + GDL_TAG_LINE;
+                    moved = 1;
+                }
+            }
+        }
+        if (tag_n < 4) {
+            tag_x[tag_n] = x;
+            tag_y[tag_n] = y;
+            tag_w[tag_n] = w;
+            tag_n++;
+        }
+        DrawTextScaled(-x, y, 7, 0xFFFFFF, 0.5f, buf);
+    }
+}
+>>>
+@@ src/code/game/player.16.c
+<<<
+GDL_STATIC void WriteName(struct player *pp)
+{
+===
+int FontStringWidth(char *s, int font, float scale);
+#define GDL_TAG_LINE 11 /* a 0.5-scale line of font 7, with a gap */
+#define GDL_TAG_GAP 8   /* the least space between two tags side by side */
+
+GDL_STATIC void WriteName(struct player *pp)
+{
+>>>
+
+# Rollback with the write tracker (src/game/netstate_track.c): the draw's
+# own files aren't instrumented, so what MBEndFrame's walk writes into the
+# game's nodes (visibility, matrices, the distance fade) isn't in a slot when
+# only the walk wrote its page. After a go-back rollback.c walks the restored
+# frame's tree once, undrawn, which writes it all again as that frame did.
+@@ src/code/mb/mb_main.cpp
+<<<
+    D3DDevice_Swap(0);
+}
+===
+    D3DDevice_Swap(0);
+}
+
+extern "C" int gdl_netstate_skip_draw_now; /* src/game/netstate_mark.c */
+
+extern "C" void gdl_mb_rewalk(void)
+{
+    int was = gdl_netstate_skip_draw_now;
+    unsigned int seed = sRandomSeed;
+    gdl_netstate_skip_draw_now = 1;
+    InitFrontFaceYaw(lbl_00B891C4->worldcammat[2]);
+    pbTreeTraverse();
+    sRandomSeed = seed;
+    gdl_netstate_skip_draw_now = was;
+}
+>>>
+
+# The palettes are built in the pool's free part (GetMemBase) by a draw file
+# the write tracker doesn't instrument: mark it (netstate_track.c).
+@@ src/code/mb/pb_texture_rest.cpp
+<<<
+    unsigned int *pal = (unsigned int *)GetMemBase();
+===
+    unsigned int *pal = (unsigned int *)GetMemBase();
+    gdl_wt_mark(pal, 0x268 * sizeof(unsigned int));
+>>>
+@@ src/code/mb/pb_texture_rest.cpp
+<<<
+extern "C" void pbLoadPalettes(void)
+{
+===
+extern "C" void gdl_wt_mark(void *p, unsigned long n); /* src/game/netstate_track.c */
+
+extern "C" void pbLoadPalettes(void)
+{
+>>>
+
+# Online and LAN games: the room's difficulty and Multiplayer Mode, which the
+# host picks in its lobby and every console takes at the start (T_START), go
+# over the game's own options once they are set up or read from
+# GameOptions.opt (docs/netplay.md, "Room settings"). Outside a session
+# gdl_net_session_prefs changes nothing. In-game changes from the pause
+# menu's Options are pad input, the same on every console, as before.
+@@ src/code/game/options.c
+<<<
+    GamePrefs.multiplayer = 0;
+}
+===
+    GamePrefs.multiplayer = 0;
+    gdl_net_session_prefs(&GamePrefs.difficulty, &GamePrefs.multiplayer);
+}
+>>>
+@@ src/code/game/options.c
+<<<
+void init_prefs(void)
+===
+void gdl_net_session_prefs(int *difficulty, int *mp_mode); /* include/gdl_net.h */
+
+void init_prefs(void)
+>>>
+@@ src/code/game/memcard.10.c
+<<<
+        GamePrefs.mono_stereo = ~XGetAudioFlags() & 1;
+===
+        GamePrefs.mono_stereo = ~XGetAudioFlags() & 1;
+        gdl_net_session_prefs(&GamePrefs.difficulty, &GamePrefs.multiplayer);
+>>>
+@@ src/code/game/memcard.10.c
+<<<
+int check_prefs_loaded(int port, int slot);
+void InitPreferences(void);
+===
+int check_prefs_loaded(int port, int slot);
+void InitPreferences(void);
+void gdl_net_session_prefs(int *difficulty, int *mp_mode); /* include/gdl_net.h */
+>>>
+
+# Netplay: each player's own characters (docs/netplay.md). In a session the
+# eight save slots are split between the consoles, and a player may load and
+# save only the slots of its own console, so a character stays with the
+# console that brought or made it (src/platform/xdk/xapi/savestore.c). Every
+# console holds the same owners, so each decides the same.
+@@ src/code/game/player.17.c
+<<<
+int PlayerLoadSaveFile(int plyr, int slot)
+{
+    struct player *p = &players[plyr];
+    int r;
+
+===
+int gdl_store_slot_ok(int plyr, int slot); /* savestore.c */
+
+int PlayerLoadSaveFile(int plyr, int slot)
+{
+    struct player *p = &players[plyr];
+    int r;
+
+    if (!gdl_store_slot_ok(plyr, slot))
+        return 0;
+>>>
+@@ src/code/game/player.13c.c
+<<<
+int PlayerWriteSaveFile(int plyr, int slot)
+{
+    struct player *p = &players[plyr];
+    int r;
+
+===
+int gdl_store_slot_ok(int plyr, int slot); /* savestore.c */
+
+int PlayerWriteSaveFile(int plyr, int slot)
+{
+    struct player *p = &players[plyr];
+    int r;
+
+    if (!gdl_store_slot_ok(plyr, slot))
+        return 0;
 >>>

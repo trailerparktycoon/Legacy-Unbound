@@ -1,0 +1,112 @@
+# Pad script for four players straight into A1 (format: docs/xapi.md), with
+# GDL_START_WAVE=0x100: port 0 goes through the title, a new game and a
+# one-letter name as replay_pad.txt does, and ports 1-3 press START on the
+# name screen (24 frames apart: one join a frame) and take the same name
+# and character steps, so all four start A1 together at frame 800
+# (docs/netstate.md). The walking after frame 2200 is port 0's only.
+0    0 NONE
+200  0 START                   # "Press START"
+260  0 NONE
+300  0 A                       # Start
+360  0 NONE
+400  0 A                       # New
+460  0 NONE
+620  0 UP                      # name: "A"
++6   0 NONE
++20  0 RIGHT                   # to END
++6   0 NONE
++20  0 A                       # accept the name
++6   0 NONE
+758 0 A                       # A every 66 frames: the character, then the opening text and the hint
+764 0 NONE
+824 0 A
+830 0 NONE
+890 0 A
+896 0 NONE
+956 0 A
+962 0 NONE
+1022 0 A
+1028 0 NONE
+1088 0 A
+1094 0 NONE
+1154 0 A
+1160 0 NONE
+1220 0 A
+1226 0 NONE
+1286 0 A
+1292 0 NONE
+1352 0 A
+1358 0 NONE
+1418 0 A
+1424 0 NONE
+1484 0 A
+1490 0 NONE
+1550 0 A
+1556 0 NONE
+1616 0 A
+1622 0 NONE
+1682 0 A
+1688 0 NONE
+1748 0 A
+1754 0 NONE
+1814 0 A
+1820 0 NONE
+1880 0 A
+1886 0 NONE
+1946 0 A
+1952 0 NONE
+2012 0 A
+2018 0 NONE
+2078 0 A
+2084 0 NONE
+2144 0 A
+2150 0 NONE
+2200 0 LY=32767                # walk
++60  0 LX=32767
++60  0 LY=-32768 A             # walk and attack
++60  0 LX=-32768 B             # magic
++60  0 LX=20000 LY=20000 A
++90  0 RX=32767 X
++60  0 NONE
++30  0 LY=32767 A
++120 0 LX=-32768 LY=-32768
++120 0 NONE
+0 1 NONE
+0 2 NONE
+0 3 NONE
+410 1 START
+416 1 NONE
+490 1 A
+496 1 NONE
+620 1 UP
+626 1 NONE
+646 1 RIGHT
+652 1 NONE
+672 1 A
+678 1 NONE
+758 1 A
+764 1 NONE
+434 2 START
+440 2 NONE
+514 2 A
+520 2 NONE
+620 2 UP
+626 2 NONE
+646 2 RIGHT
+652 2 NONE
+672 2 A
+678 2 NONE
+758 2 A
+764 2 NONE
+458 3 START
+464 3 NONE
+538 3 A
+544 3 NONE
+620 3 UP
+626 3 NONE
+646 3 RIGHT
+652 3 NONE
+672 3 A
+678 3 NONE
+758 3 A
+764 3 NONE

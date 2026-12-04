@@ -50,6 +50,11 @@ WORDS = [
     _w(r"\bopen", r"[a]i\b"),
 ]
 
+# The one exception: the README says which AI the project was built with, so
+# that file's lines may name it (WORDS[0]). File names never may.
+WORD_OK = {"README.md": {0}}
+COMMIT_PREFIX = re.compile(r"^[0-9a-f]{7,40}:")
+
 # Paths that must never be in the tree: assistant tooling, planning notes,
 # local configuration and game files.
 PATHS = [
@@ -81,6 +86,12 @@ IP_RE = re.compile(r"(?<![0-9.])(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[0
 TSNET_RE = re.compile(r"[A-Za-z0-9.-]+\.ts\.n" r"et\b", re.I)
 MAC_RE = re.compile(r"(?<![0-9A-Fa-f:-])([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:-])")
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+# The one file whose emails aren't checked: the verbatim notices of the
+# libraries gdl.nro links statically (libnx, curl, Mesa, libdrm, zlib,
+# newlib). Their licences require those copyright lines, contributors'
+# addresses included, to go with every copy, unchanged. Every other check
+# still runs on it. Exact path only, nothing else.
+EMAIL_EXEMPT = {"src/platform/switch/THIRD_PARTY-switch.txt"}
 BYLINE_RE = re.compile(_w(r"projects-(attri", r"bution)|github_(lo", r"gin)|Requested by [*_]"), re.I)
 # An assistant named as co-author is fine in a commit message trailer; a
 # session link is not.
@@ -134,12 +145,14 @@ PATH_OK_RES = [re.compile(p, re.I) for p in PATH_OK]
 EXTRA = []
 
 
-def scan_line(where, line, trailer_ok=False):
+def scan_line(where, line, trailer_ok=False, emails=True):
     if trailer_ok and TRAILER_OK.match(line.strip()):
         return
-    for r in WORD_RES:
+    # "README.md:12", or "<sha>:README.md:12" from scan_commit
+    ok = WORD_OK.get(COMMIT_PREFIX.sub("", where).rsplit(":", 1)[0] if ":" in where else None, ())
+    for i, r in enumerate(WORD_RES):
         m = r.search(line)
-        if m:
+        if m and i not in ok:
             bad(where, f"forbidden word '{m.group(0)}'")
     for i, r in enumerate(EXTRA, 1):
         if r.search(line):
@@ -155,14 +168,14 @@ def scan_line(where, line, trailer_ok=False):
         bad(where, "MAC address")
     if BYLINE_RE.search(line):
         bad(where, "attribution byline")
-    for e in EMAIL_RE.findall(line):
+    for e in EMAIL_RE.findall(line) if emails else ():
         if not ALLOWED_EMAILS.match(e):
             bad(where, f"email not on the allow list ({e.split('@')[1]})")
 
 
-def scan_text(where, text, trailer_ok=False, numbered=True):
+def scan_text(where, text, trailer_ok=False, numbered=True, emails=True):
     for n, line in enumerate(text.splitlines(), 1):
-        scan_line(f"{where}:{n}" if numbered else where, line, trailer_ok)
+        scan_line(f"{where}:{n}" if numbered else where, line, trailer_ok, emails)
 
 
 def scan_path(where, path):
@@ -174,8 +187,9 @@ def scan_path(where, path):
     scan_line(where + " (file name)", p)
 
 
-def scan_blob(path, data):
-    """data: the whole file's bytes."""
+def scan_blob(path, data, rel=None):
+    """data: the whole file's bytes. rel: the file's path in the tree when
+    path names it otherwise (a commit's "<sha>:<path>")."""
     scan_path(path, path)
     if len(data) > MAX_BYTES:
         bad(path, f"{len(data)} bytes (limit 5 MB)")
@@ -183,7 +197,7 @@ def scan_blob(path, data):
         bad(path, "executable, symbol or package contents")
     if b"\0" in data[:8192]:
         return  # binary: names, size and magic only
-    scan_text(path, data.decode("utf-8", errors="replace"))
+    scan_text(path, data.decode("utf-8", errors="replace"), emails=(rel or path) not in EMAIL_EXEMPT)
 
 
 def check_ident(where, who):
@@ -202,7 +216,7 @@ def scan_commit(c):
     for f in filter(None, names):
         if git("cat-file", "-t", f"{c}:{f}", check=False).strip() != "blob":
             continue
-        scan_blob(f"{s}:{f}", git("cat-file", "blob", f"{c}:{f}", binary=True))
+        scan_blob(f"{s}:{f}", git("cat-file", "blob", f"{c}:{f}", binary=True), rel=f)
 
 
 def scan_rev_tree(rev):

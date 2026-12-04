@@ -1,0 +1,38 @@
+[Unit]
+Description=Legacy Unbound report service: problem reports over HTTPS, behind Caddy (gdl-report)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Listens on 127.0.0.1:8475 only; Caddy terminates TLS and passes /v1/* on.
+# Reports, the alert outbox and the alert state live in /var/lib/gdl-report.
+# The kill switch is "enabled": false in /etc/gdl-report/config.json, then
+# systemctl reload gdl-report (or stop the unit).
+ExecStart=/opt/gdl-online/gdl-report -listen 127.0.0.1:8475 -state /var/lib/gdl-report \
+    -config /etc/gdl-report/config.json -cap-gb 2
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=2
+# A system user of its own (deploy_report.py makes it), shared with the
+# prune and notify units so all three can reach the same files.
+User=gdl-report
+Group=gdl-report
+StateDirectory=gdl-report
+StateDirectoryMode=0700
+UMask=0077
+ReadWritePaths=/var/lib/gdl-report
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=128M
+CPUQuota=25%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

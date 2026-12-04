@@ -20,9 +20,15 @@ installed (skipped otherwise; docs/switch.md), on Windows the 64-bit game
 build of the Switch's C and a short headless run of it when the player's
 disc is extracted (docs/pc64.md) and a GDL_DATA_VERIFY run of it (every
 value the run-time data fill would store matches the compiled one,
-docs/data-at-runtime.md), decomp untouched. One line
-per step; the full log
-goes to build/ci.log (grep it rather than reading it whole).
+docs/data-at-runtime.md), on a Mac the arm64 game build, its ctest, a
+headless run of it with the disc, its app and the updater on it
+(docs/macos.md), the state checks on a game build (rollback's snapshots,
+waits on the sound side, rollback itself), decomp untouched.
+One line per step, with its time; the full log goes to build/ci.log (grep
+it rather than reading it whole).
+
+The PC and the Mac each run their share (STEP_HOSTS, below): the PC the
+Windows builds, the Mac the platform-neutral steps.
 
 On Windows the default is the 32-bit reference build: the Visual Studio
 generator with -A Win32 (--arch x64 for the 64-bit one), in build/ci-<arch>.
@@ -43,6 +49,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ci_status  # noqa: E402
@@ -59,6 +66,7 @@ DECOMP = decomp_dir()
 DECOMP_ARGS = [] if DECOMP == os.path.join(ROOT, "decomp") else ["-DGDL_DECOMP_DIR=" + DECOMP]
 CONFIG = "RelWithDebInfo"
 WINDOWS = os.name == "nt"
+MAC = sys.platform == "darwin"
 ARCH_BITS = {"Win32": 32, "x64": 64, "ARM64": 64}
 # Visual Studio major version -> CMake generator. 2022 (v143) first: it is
 # the reference toolset.
@@ -73,6 +81,9 @@ FOREIGN = ("devkitpro", "msys", "cygwin", "mingw")
 # known to be harmless go here, with a reason.
 LNK4006_ALLOWED = set()
 
+# Which machine runs this ci.py: "pc" (Windows) or "mac". Elsewhere every
+# step it can run, posting a status no merge needs.
+HOST = "pc" if WINDOWS else "mac" if sys.platform == "darwin" else None
 BUILD = os.path.join(ROOT, "build", "ci")
 BUILD_ROOT = os.path.join(ROOT, "build")
 # Child processes get no console window of their own on Windows.
@@ -178,7 +189,15 @@ def step_guard():
     if not sh:
         return "no sh (install Git for Windows, or set GDL_SH)"
     p = run([sys.executable, "tools/hooks/guard.py", "range", base + "..HEAD"], env=env)
-    return None if p.returncode == 0 else "guard.py failed"
+    if p.returncode:
+        return "guard.py failed"
+    # Both guards' one email exemption (the Switch's licence notices), and
+    # that nothing else is exempt. The test lives with the private hooks.
+    test = os.path.join(ROOT, "tools", "hooks", "test_guards.py")
+    if not os.path.isfile(test):
+        return None
+    p = run([sys.executable, test, sh], env=env)
+    return None if p.returncode == 0 else "tools/hooks/test_guards.py failed"
 
 
 def step_lint():
@@ -194,8 +213,18 @@ def step_lint():
     return None
 
 
+# The issue forms' labeller (.github/workflows/issue-labels.yml): in the
+# public tree's own .github/, and here in the export's overlay.
+LABELS = os.path.join(ROOT, "tools", "publish", "public", ".github", "scripts", "issue_labels.py")
+if not os.path.exists(LABELS):
+    LABELS = os.path.join(ROOT, ".github", "scripts", "issue_labels.py")
+
+
 def step_unit():
-    """Unit tests for the console tools, which this repository leaves out."""
+    """Unit tests: the issue labeller (stdlib; it never connects)."""
+    p = run([sys.executable, LABELS, "--self-test"])
+    if p.returncode or "issue_labels: PASS" not in p.stdout:
+        return "the issue labeller's self-test failed"
     return None
 
 
@@ -291,7 +320,9 @@ class Build:
                     return ["-G", gens[major], "-A", self.arch]
             return ["-A", self.arch]
         gen = ["-G", "Ninja"] if shutil.which("ninja") else []
-        return gen + ["-DCMAKE_BUILD_TYPE=" + CONFIG]
+        # A Mac has no system SDL2: the build makes it (docs/macos.md).
+        sdl = ["-DGDL_FETCH_SDL2=ON"] if MAC else []
+        return gen + ["-DCMAKE_BUILD_TYPE=" + CONFIG] + sdl
 
     def build(self):
         self.cmake = find_cmake(self.instances)
@@ -535,6 +566,823 @@ def step_pc64():
     return None
 
 
+def step_mac():
+    """The game build for arm64 macOS (GDL_GAME_C, docs/macos.md) in
+    build/ci-mac: build, ctest, with the disc a headless run of up to
+    PC64_FRAMES frames that must end as pc64's does (offscreen video: no
+    window), then package_macos.py's app, signed ad hoc and verified."""
+    if not MAC:
+        return "skipped (macOS only)"
+    cmake = find_cmake([])
+    if not cmake:
+        return "no usable cmake (set CMAKE)"
+    out = os.path.join(ROOT, "build", "ci-mac")
+    gen = ["-G", "Ninja"] if shutil.which("ninja") else []
+    if run([cmake, "-S", ROOT, "-B", out] + gen + ["-DCMAKE_BUILD_TYPE=" + CONFIG, "-DGDL_GAME_C=ON",
+            "-DGDL_DATA_AT_RUNTIME=ON", "-DGDL_FETCH_SDL2=ON", "-DPython3_EXECUTABLE=" + sys.executable]
+           + DECOMP_ARGS).returncode:
+        return "configure failed"
+    if run([cmake, "--build", out, "--parallel"]).returncode:
+        return "build failed"
+    ctest = shutil.which("ctest", path=os.path.dirname(cmake)) or shutil.which("ctest") or "ctest"
+    env = dict(os.environ, SDL_VIDEODRIVER="offscreen")
+    if run([ctest, "--test-dir", out, "--output-on-failure", "--timeout", "300"], env=env).returncode:
+        return "ctest failed"
+    disc = find_disc()
+    if disc:
+        work = os.path.join(out, "run")
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(os.path.join(work, "user"))
+        env = dict(env, GDL_DISC_DIR=disc, GDL_FIXED_CLOCK="1", GDL_FRAMES=str(PC64_FRAMES), GDL_WATCHDOG="30",
+                   GDL_USER_DIR=os.path.join(work, "user"), GDL_LOG=os.path.join(work, "gdl.log"))
+        log("$ gdl (mac, in %s)" % work)
+        try:
+            rc = subprocess.run([os.path.join(out, "gdl")], cwd=work, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=180).returncode
+        except subprocess.TimeoutExpired:
+            return "gdl (mac) hung for 180 s"
+        try:
+            with open(os.path.join(work, "gdl.log"), encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        log(text)
+        if "gdl: starting the game" not in text:
+            return "gdl (mac) did not start the game (exit %d)" % rc
+        if rc not in PC64_STOPS:
+            why = re.search(r"gdl: crash: .*|gdl: watchdog: no new frame.*", text)
+            return "gdl (mac) exit %d: %s" % (rc, why.group(0) if why else "see ci.log")
+        frames = re.findall(r"gdl: frame (\d+)", text)
+        log("mac: stopped on %s after %s frames" % (PC64_STOPS[rc], frames[-1] if frames else "under 600"))
+        # Live input: virtual pads and keys against a pad script.
+        p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "vpad_check.py"), "--exe",
+                 os.path.join(out, "gdl"), "--disc", disc, "--work", os.path.join(out, "vpad-check")])
+        shutil.rmtree(os.path.join(out, "vpad-check"), ignore_errors=True)
+        if p.returncode:
+            return "vpad_check.py failed: see ci.log"
+    else:
+        log("mac: no extracted disc; built and tested, not run")
+    dist = os.path.join(out, "dist")
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "package_macos.py"), "--build", out,
+             "--out", dist])
+    if p.returncode:
+        return "package_macos.py failed: see ci.log"
+    # The updater on that app against the mock feed, headless.
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "update_e2e_mac.py"), "--app",
+             os.path.join(dist, "Legacy Unbound.app"), "--work", os.path.join(out, "update-e2e")])
+    shutil.rmtree(os.path.join(out, "update-e2e"), ignore_errors=True)
+    if p.returncode:
+        return "update_e2e_mac.py failed: see ci.log"
+    shutil.rmtree(dist, ignore_errors=True)
+    return None
+
+
+# The game build each machine's state checks run on: pc64's, and on the
+# Mac the arm64 game build (docs/macos.md), where STEP_HOSTS puts them.
+STATE_EXE = {"pc": os.path.join(ROOT, "build", "ci-pc64", CONFIG, "gdl.exe"),
+             "mac": os.path.join(ROOT, "build", "ci-mac", "gdl")}
+
+
+def step_state():
+    """Rollback's snapshots, waits on the sound side and rollback itself
+    (netstate_sync, waits_free_check, rollback_checks, rollback_load_check,
+    mesh_check, rollback_jitter_check, migration_check, relay_rate_check,
+    rollback_leave_check, best_host_check, rollback_queue_check) on this
+    machine's game build, with the disc. None of them is about the platform,
+    so they run where STEP_HOSTS puts them."""
+    exe = STATE_EXE.get(HOST)
+    if not exe or not os.path.isfile(exe):
+        return "no game build for the state checks (%s)" % (exe and os.path.relpath(exe, ROOT))
+    disc = find_disc()
+    if not disc:
+        return "skipped (no extracted disc)"
+    work = os.path.join(ROOT, "build", "ci-state")
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    env = dict(os.environ, GDL_DISC_DIR=disc, GDL_FIXED_CLOCK="1", GDL_WATCHDOG="30")
+    if HOST == "mac":
+        env["SDL_VIDEODRIVER"] = "offscreen"  # no window, as the mac step's runs
+    return (netstate_sync(exe, work, env) or waits_free_check(exe, work, env) or rollback_checks(exe, work, env)
+            or rollback_load_check(exe, work, env) or mesh_check(exe, work, env)
+            or rollback_jitter_check(exe, work, env) or migration_check(exe, work, env)
+            or relay_rate_check(exe, work, env) or rollback_leave_check(exe, work, env)
+            or best_host_check(exe, work, env) or rollback_queue_check(exe, work, env))
+
+
+def relay_rate_check(exe, work, env):
+    """A four-player online game relayed through the server (docs/online.md,
+    net.c's relay pacing): a local gdl-relay built from server/ at the live
+    server's limits (its defaults: 200 packets a second from each member,
+    past a burst of 400), every console GDL_NET_RELAY_ONLY=1, paced, 900
+    frames. The relay must drop nothing over an address's packet rate (the
+    host's 8 ms resends to three joiners used to lose thousands), and the
+    four consoles' state hashes must agree. Skipped without Go. About 45 s."""
+    go = find_go()
+    if not go:
+        log("relay rate: skipped (no Go toolchain)")
+        return None
+    relay = os.path.join(work, "gdl-relay" + (".exe" if WINDOWS else ""))
+    if run([go, "build", "-o", relay, "."], cwd=os.path.join(ROOT, "server")).returncode:
+        return "relay rate: go build of the relay failed"
+    net = os.path.join(ROOT, "tools", "scripts", "netrun.py")
+    scripts = os.path.join(ROOT, "tools", "scripts")
+    each = "GDL_NET_RELAY_ONLY=1,GDL_NET_PACE=1"
+    p = run([sys.executable, net, "ci-relay-rate", "--online", "--joiners", "3", "--frames", "900", "--no-ref",
+             "--exe", exe, "--disc", env["GDL_DISC_DIR"], "--relay", relay, "--relay-log-every", "1s",
+             "--timeout", "180", "--pad", os.path.join(scripts, "four_players_pad.txt"),
+             "--pad", os.path.join(scripts, "net_join_pad.txt"), "--pad", os.path.join(scripts, "net_join_pad.txt"),
+             "--pad", os.path.join(scripts, "net_join_pad.txt"), "--host-extra", each, "--join-extra", each,
+             "--join2-extra", each, "--join3-extra", each])
+    runs = os.path.join(ROOT, "scratch", "runs", "ci-relay-rate")
+    try:
+        with open(os.path.join(runs, "relay.log"), encoding="utf-8", errors="replace") as f:
+            counts = re.findall(r"(\d+) packets relayed .*?(\d+) over an address's packet rate", f.read())
+    except OSError:
+        return "relay rate: the session left no relay log"
+    if not counts or int(counts[-1][0]) < 1000:
+        return "relay rate: the relay relayed too little (%s)" % (counts[-1][0] if counts else "no counts")
+    if int(counts[-1][1]):
+        return "relay rate: the relay dropped %s packets over an address's packet rate" % counts[-1][1]
+    check = os.path.join(ROOT, "tools", "scripts", "rollback_check.py")
+    for who in ("join1", "join2", "join3"):
+        try:
+            with open(os.path.join(runs, who, "gdl.log"), encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            return "relay rate: the session left no %s log" % who
+        if "GDL_NET_TEST_ID" in text:
+            return "relay rate: a joiner reached another test run's host (%s)" % who
+        if "relayed through the server" not in text:
+            return "relay rate: %s's link wasn't relayed" % who
+        p = run([sys.executable, check, os.path.join(runs, "host", "statehash.txt"),
+                 os.path.join(runs, who, "statehash.txt"), "--skip-last", "60"])
+        if p.returncode != 0:
+            return "relay rate: the host's and %s's state hashes differ" % who
+    log("relay rate: %s packets relayed, none over an address's packet rate" % counts[-1][0])
+    return None
+
+
+def best_host_check(exe, work, env):
+    """Best connection hosts (docs/netplay.md, "Host migration"): three
+    consoles on a LAN started straight into a level (S3, no menu to hand
+    over at), unpaced, 2,000 frames; the host counts its link to player 3
+    150 ms slower (GDL_NET_BEST_TEST) and holds 3 s. It must hand its place
+    to player 2 at a load (rollback's barrier), play on as player 1, and
+    every console's state hashes must be the same. Twice: as is, and with
+    player 3's network cut 3.3 s at frame 60, so that it thinks the host
+    silent, starts a takeover and calls it off when the host is back; the
+    handover must then find every player still in (none "out")."""
+    net = os.path.join(ROOT, "tools", "scripts", "netrun.py")
+    scripts = os.path.join(ROOT, "tools", "scripts")
+    diff = os.path.join(scripts, "statehash_diff.py")
+    level = "GDL_START_WAVE=0xc02,GDL_NO_DAMAGE=1"
+    for name, join2 in (("ci-best", level), ("ci-best-cut", level + ",GDL_NET_CUT=60:3300")):
+        what = "best host" if name == "ci-best" else "best host (a false silence first)"
+        run([sys.executable, net, name, "--frames", "2000", "--no-ref", "--joiners", "2", "--exe", exe,
+             "--disc", env["GDL_DISC_DIR"], "--timeout", "180",
+             "--host-extra", level + ",GDL_NET_BEST_HOST=1,GDL_NET_BEST_HOLD=3,GDL_NET_BEST_TEST=3:150",
+             "--join-extra", level, "--join2-extra", join2,
+             "--pad", os.path.join(scripts, "four_players_pad.txt"),
+             "--pad", os.path.join(scripts, "net_join_pad.txt"),
+             "--pad", os.path.join(scripts, "net_join_pad.txt")])
+        runs = os.path.join(ROOT, "scratch", "runs", name)
+        logs = {}
+        for who in ("host", "join1", "join2"):
+            try:
+                with open(os.path.join(runs, who, "gdl.log"), encoding="utf-8", errors="replace") as f:
+                    logs[who] = f.read()
+            except OSError:
+                return "%s: the session left no %s log" % (what, who)
+        if "GDL_NET_TEST_ID" in logs["host"]:
+            return "%s: a joiner reached another test run's host" % what
+        if ("handing the host's place to player 2" not in logs["host"]
+                or "this console plays on as player 1" not in logs["host"]):
+            return "%s: the host never handed its place to player 2" % what
+        if "merged history forked" in logs["host"] + logs["join1"] + logs["join2"]:
+            return "%s: a console merged frames another had final otherwise" % what
+        if name == "ci-best-cut":
+            if "no new host after all" not in logs["join2"]:
+                return "%s: player 3 never called its takeover off" % what
+            if re.search(r"player \d is out", logs["join1"] + logs["join2"]):
+                return "%s: the handover left a player out" % what
+        for a, b in (("host", "join1"), ("host", "join2"), ("join1", "join2")):
+            p = run([sys.executable, diff, os.path.join(runs, a, "statehash.txt"),
+                     os.path.join(runs, b, "statehash.txt"), "--upto", "1940"])
+            if p.returncode != 0 or "MATCH" not in (p.stdout or ""):
+                return "%s: %s and %s's state hashes differ" % (what, a, b)
+            # All the way: a console the session ended early on matches the
+            # others up to there only.
+            span = re.search(r"frames in common, \d+ to (\d+)", p.stdout or "")
+            if not span or int(span.group(1)) < 1900:
+                return "%s: %s and %s ran together only to frame %s" % (what, a, b,
+                                                                       span.group(1) if span else "?")
+    return None
+
+
+def migration_check(exe, work, env):
+    """Host migration (docs/netplay.md): a host and two joiners on a LAN,
+    unpaced, 2,000 frames; the host leaves at frame 1,000. Player 2 takes
+    its place, player 3 follows it, the two play on with the same state
+    hashes, and both match the host's up to its leaving."""
+    net = os.path.join(ROOT, "tools", "scripts", "netrun.py")
+    scripts = os.path.join(ROOT, "tools", "scripts")
+    diff = os.path.join(scripts, "statehash_diff.py")
+    run([sys.executable, net, "ci-migrate", "--frames", "2000", "--no-ref", "--joiners", "2", "--exe", exe,
+         "--disc", env["GDL_DISC_DIR"], "--timeout", "180", "--host-extra", "GDL_NET_LEAVE_AT=1000",
+         "--pad", os.path.join(scripts, "four_players_pad.txt"),
+         "--pad", os.path.join(scripts, "net_join_pad.txt"),
+         "--pad", os.path.join(scripts, "net_join_pad.txt")])
+    runs = os.path.join(ROOT, "scratch", "runs", "ci-migrate")
+    logs = {}
+    for who in ("join1", "join2"):
+        try:
+            with open(os.path.join(runs, who, "gdl.log"), encoding="utf-8", errors="replace") as f:
+                logs[who] = f.read()
+        except OSError:
+            return "migration: the session left no %s log" % who
+        if "GDL_NET_TEST_ID" in logs[who]:
+            return "migration: a joiner reached another test run's host (%s)" % who
+        if "came apart" in logs[who]:
+            return "migration: the players left came apart (%s)" % who
+    # Exactly one joiner took the host's place, and the other followed it
+    # (which joiner is player 2 depends on which one the host let in first).
+    took = [w for w in logs if re.search(r"this console \(player \d\) is the host now, term 1", logs[w])]
+    if len(took) != 1:
+        return "migration: %d joiners took the host's place (want 1)" % len(took)
+    n = re.search(r"this console \(player (\d)\) is the host now, term 1", logs[took[0]]).group(1)
+    other = "join2" if took[0] == "join1" else "join1"
+    if n != "2" or "player %s is the host now (term 1)" % n not in logs[other]:
+        return "migration: player 2 didn't take the host's place, or %s didn't follow it" % other
+    for a, b, upto in (("join1", "join2", "1940"), ("host", "join1", "990"), ("host", "join2", "990")):
+        p = run([sys.executable, diff, os.path.join(runs, a, "statehash.txt"), os.path.join(runs, b, "statehash.txt"),
+                 "--upto", upto])
+        if p.returncode != 0 or "MATCH" not in (p.stdout or ""):
+            return "migration: %s and %s's state hashes differ" % (a, b)
+    return None
+
+
+def mesh_check(exe, work, env):
+    """The mesh (docs/netplay.md): three consoles in a LAN session, unpaced,
+    900 frames: each joiner hears the other's own pads before the host's
+    merged pads, and every console's state hashes are the same."""
+    net = os.path.join(ROOT, "tools", "scripts", "netrun.py")
+    scripts = os.path.join(ROOT, "tools", "scripts")
+    p = run([sys.executable, net, "ci-mesh", "--frames", "900", "--no-ref", "--joiners", "2", "--exe", exe,
+             "--disc", env["GDL_DISC_DIR"], "--timeout", "120",
+             "--pad", os.path.join(scripts, "four_players_pad.txt"),
+             "--pad", os.path.join(scripts, "net_join_pad.txt"),
+             "--pad", os.path.join(scripts, "net_join_pad.txt")])
+    runs = os.path.join(ROOT, "scratch", "runs", "ci-mesh")
+    check = os.path.join(ROOT, "tools", "scripts", "rollback_check.py")
+    for who in ("join1", "join2"):
+        try:
+            with open(os.path.join(runs, who, "gdl.log"), encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            return "mesh: the three-console session left no %s log" % who
+        if "GDL_NET_TEST_ID" in text:
+            return "mesh: a joiner reached another test run's host (%s)" % who
+        m = re.search(r"mesh: player \d: \d+ packets heard.*came before the merged pads for (\d+) frames", text)
+        if not m or int(m.group(1)) < 600:
+            return "mesh: %s didn't hear the other joiner's pads before the host's" % who
+        p = run([sys.executable, check, os.path.join(runs, "host", "statehash.txt"),
+                 os.path.join(runs, who, "statehash.txt"), "--skip-last", "60"])
+        if p.returncode != 0:
+            return "mesh: the host's and %s's state hashes differ" % who
+    return None
+
+
+ROLLBACK_RTT = 100   # ms, the proxy's round trip in the paced session
+
+
+def rollback_checks(exe, work, env):
+    """Rollback (src/game/rollback.c, docs/rollback.md), always on in a
+    session:
+    1. one process, the remote players' pads 3 frames late (jitter 1), 1,300
+       frames into A1: every frame's final state hash as a run without
+       rollback's; and 1,000 frames into the Cemetery (no jitter) with the
+       remote players moving, the particle systems hashed too;
+    2. two processes in a LAN session at 100 ms round trip (netrun.py,
+       badnet.py), paced, into A1: rollback in the session, frames rolled
+       back, the delay never raised, no desync, the host's and the
+       joiner's final hashes the same, and both the one-console
+       reference's;
+    3. a joiner with the test setting GDL_ROLLBACK=0: refused by name, no
+       lockstep session."""
+    check = os.path.join(ROOT, "tools", "scripts", "rollback_check.py")
+    # 1 in A1 (the remote players still once in), and in the Cemetery with
+    # the remote players walking and swinging (rollbacks every few frames by
+    # the torches): with the particle systems in the hash (psN=), which
+    # replays must age as a drawn frame does.
+    for scene, pad, wave, frames, sim in (
+            ("", "four_players_a1_pad.txt", "0x100", "1300", "3:1"),
+            ("-g3", "rollback_psys_g3_pad.txt", "0x702", "1000", "3:0")):
+        hashes = []
+        for tag, extra in (("ref", {}), ("sim", {"GDL_ROLLBACK_SIM": sim})):
+            tag += scene
+            sh = os.path.join(work, "rollback-%s.txt" % tag)
+            user = os.path.join(work, "rollback-user-" + tag)
+            os.makedirs(user, exist_ok=True)
+            e = dict(env, GDL_LOG=os.path.join(work, "rollback-%s.log" % tag), GDL_FRAMES=frames,
+                     GDL_PAD_SCRIPT=os.path.join(ROOT, "tools", "scripts", pad),
+                     GDL_START_WAVE=wave, GDL_NO_DAMAGE="1", GDL_MOVIES="0", GDL_START_SCREEN="0",
+                     GDL_WAITS_FREE="1", GDL_STATEHASH=sh, GDL_STATEHASH_EVERY="1", GDL_STATEHASH_PSYS="1",
+                     GDL_HEADLESS="1", SDL_AUDIODRIVER="dummy", GDL_INTERPOLATE="0", GDL_USER_DIR=user, **extra)
+            e.pop("GDL_DATA_VERIFY", None)
+            log("$ gdl rollback %s (state)" % tag)
+            try:
+                p = subprocess.run([exe], cwd=work, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   timeout=300, **NOWINDOW)
+            except subprocess.TimeoutExpired:
+                return "gdl rollback %s (state) hung" % tag
+            if p.returncode != 0:
+                return "gdl rollback %s (state) exit %d" % (tag, p.returncode)
+            hashes.append(sh)
+        p = run([sys.executable, check, hashes[0], hashes[1], "--skip-last", "8"])
+        if p.returncode != 0:
+            return "rollback: the simulated session's state%s came apart from a run without rollback" % (
+                " (the Cemetery, particles in the hash)" if scene else "")
+    net = os.path.join(ROOT, "tools", "scripts", "netrun.py")
+    # Paced as a real session, into A1 (a load): the delay stays at
+    # rollback's (the pings' less the window, at least 2; a load's waits
+    # raise nothing) and frames do roll back.
+    paced = "GDL_START_WAVE=0x100,GDL_NO_DAMAGE=1,GDL_NET_PACE=1"
+    disc = ["--disc", env["GDL_DISC_DIR"]]
+    runs = os.path.join(ROOT, "scratch", "runs", "ci-rollback")
+
+    def session():
+        p = run([sys.executable, net, "ci-rollback", "--frames", "1500", "--exe", exe] + disc + [
+                 "--proxy", "--rtt %d --jitter 5" % ROLLBACK_RTT, "--host-extra", paced, "--join-extra", paced])
+        compared = p.stdout
+        raised = False
+        for who in ("host", "join1"):
+            try:
+                with open(os.path.join(runs, who, "gdl.log"), encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                return "rollback: the two-console session left no %s log" % who
+            if "GDL_NET_TEST_ID" in text:
+                return "rollback: the joiner reached another test run's host (%s)" % who
+            if "came apart" in text or re.search(r"rollback: [0-9]+ rollbacks .*, [1-9][0-9]* lost; depth", text):
+                return "rollback: the two-console session came apart (%s)" % who
+            raised = raised or "the delay is now" in text
+        # The two consoles' games are the same in every run.
+        p = run([sys.executable, check, os.path.join(runs, "host", "statehash.txt"),
+                 os.path.join(runs, "join1", "statehash.txt"), "--skip-last", "60"])
+        if p.returncode != 0:
+            return "rollback: the two consoles' final state hashes differ"
+        # The one-console reference of the same pads at the session's delay,
+        # sim settings and free waits (netrun.py): the session's game, frame
+        # for frame. netrun.py makes it at the delay the session started
+        # with, so a session whose delay was raised mid-run (a loaded
+        # machine) can't match it: that run goes to the retry below instead
+        # of failing here. Every other run must match it exactly.
+        if not raised:
+            for pair in ("host vs ref", "join1 vs ref"):
+                if not re.search(r"^%s: MATCH" % pair, compared, re.M):
+                    return "rollback: the two-console session isn't the one-console reference (%s)" % pair
+        for who in ("host", "join1"):
+            with open(os.path.join(runs, who, "gdl.log"), encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            if "rollback in this session" not in text:
+                return "rollback: the two-console session didn't run rollback (%s)" % who
+            if raised:
+                # A raised delay covers the round trip, so the run may not
+                # have rolled back at all: the retry decides.
+                continue
+            m = re.search(r"rollback: ([0-9]+) rollbacks", text)
+            # The joiner predicts the host's busy pad script and must have gone
+            # back; the host, predicting a joiner that mostly stands, may not.
+            if not m or (who == "join1" and int(m.group(1)) == 0):
+                # A delay chosen from pings far over the proxy's covers the
+                # round trip: a run whose timers wake late (a throttled
+                # LaunchAgent, tools/scripts/ci_runner_launchd.py).
+                t = re.search(r"round trip ([0-9]+) ms", text)
+                return "rollback: the two-console session at %d ms never rolled back (%s; pings %s ms)" % (
+                    ROLLBACK_RTT, who, t.group(1) if t else "?")
+        return "raised" if raised else None
+
+    # The delay check is the one that needs the machine to keep pace: a
+    # session whose own pings measure far more than the proxy's 100 ms ran
+    # on a starved machine (other builds), so its delay says nothing about
+    # rollback. Such a run is run again once; a correct one never is.
+    for attempt in (1, 2):
+        why = session()
+        if why is None:
+            break
+        if why != "raised":
+            return why
+        with open(os.path.join(runs, "host", "gdl.log"), encoding="utf-8", errors="replace") as f:
+            m = re.search(r"slowest round trip, player \d+'s, (\d+) ms", f.read())
+        rtt = int(m.group(1)) if m else 0
+        if rtt <= 2 * ROLLBACK_RTT:
+            return "rollback: the two-console session raised its delay past rollback's (host)"
+        log("rollback: the session measured %d ms at %d ms (a loaded machine); %s" % (
+            rtt, ROLLBACK_RTT, "running it again" if attempt == 1 else "giving up"))
+    else:
+        return ("rollback: the machine was too loaded for the paced session (its pings measured %d ms "
+                "at %d ms, twice)" % (rtt, ROLLBACK_RTT))
+    # 3. A joiner without rollback (GDL_ROLLBACK=0, a test setting): refused
+    # by name; a session never falls back to lockstep. No reference: no
+    # game starts, so there is no session to compare one with.
+    p = run([sys.executable, net, "ci-rollback-mixed", "--frames", "300", "--no-ref", "--exe", exe] + disc
+            + ["--timeout", "40", "--join-extra", "GDL_ROLLBACK=0"])
+    runs = os.path.join(ROOT, "scratch", "runs", "ci-rollback-mixed")
+    try:
+        with open(os.path.join(runs, "join1", "gdl.log"), encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return "rollback: the mixed session left no joiner log"
+    if "GDL_ROLLBACK=1, this console GDL_ROLLBACK=0" not in text or "netplay off" not in text:
+        return "rollback: a joiner without rollback wasn't refused by name"
+    if "the game starts" in text:
+        return "rollback: a joiner without rollback was let into a game"
+    return None
+
+
+# The rollback jitter check's simulator settings: late by 3 give or take 1
+# (G3 came apart from frame 911 under it before the replays' slots were
+# kept), by 4 give or take 2 (stalls too), and a plain LAN's 1 frame with
+# no jitter (a LAN stress session lost go-backs the same way).
+ROLLBACK_JITTER_SIMS = ("3:1", "4:2", "1:0")
+
+
+def rollback_jitter_check(exe, work, env):
+    """Rollback under jitter with remote players that never stop
+    (docs/rollback.md, "Checks"): four players into the Cemetery (G3,
+    whose start room's message boxes come up during it), ports 1-3 walking
+    and attacking at random from frame 820 to the end, a new pad every 2 to
+    8 frames (rollback_jitter_pad.txt, gen_rollback_jitter_pad.py). Under
+    each of ROLLBACK_JITTER_SIMS, 1,500 frames: every frame's final state
+    hash as a run without rollback's, and rollback's summary with no lost
+    go-back and no saved frame passed with its slot gone (a replay's slot
+    dropped by a page found written later: how 3:1 came apart, and a sign
+    of it before the hashes show it)."""
+    check = os.path.join(ROOT, "tools", "scripts", "rollback_check.py")
+    runs = [("ref", {})] + [("sim-" + s.replace(":", "-"), {"GDL_ROLLBACK_SIM": s}) for s in ROLLBACK_JITTER_SIMS]
+    ref = None
+    for tag, extra in runs:
+        sh = os.path.join(work, "rbjitter-%s.txt" % tag)
+        lg = os.path.join(work, "rbjitter-%s.log" % tag)
+        user = os.path.join(work, "rbjitter-user-" + tag)
+        os.makedirs(user, exist_ok=True)
+        e = dict(env, GDL_LOG=lg, GDL_FRAMES="1500",
+                 GDL_PAD_SCRIPT=os.path.join(ROOT, "tools", "scripts", "rollback_jitter_pad.txt"),
+                 GDL_START_WAVE="0x702", GDL_NO_DAMAGE="1", GDL_MOVIES="0", GDL_START_SCREEN="0",
+                 GDL_WAITS_FREE="1", GDL_STATEHASH=sh, GDL_STATEHASH_EVERY="1", GDL_HEADLESS="1",
+                 SDL_AUDIODRIVER="dummy", GDL_INTERPOLATE="0", GDL_USER_DIR=user, **extra)
+        e.pop("GDL_DATA_VERIFY", None)
+        log("$ gdl rollback jitter %s (state)" % tag)
+        t0 = time.time()
+        try:
+            p = subprocess.run([exe], cwd=work, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               timeout=300, **NOWINDOW)
+        except subprocess.TimeoutExpired:
+            return "gdl rollback jitter %s (state) hung" % tag
+        if p.returncode != 0:
+            return "gdl rollback jitter %s (state) exit %d" % (tag, p.returncode)
+        if ref is None:
+            ref = sh
+            continue
+        try:
+            with open(lg, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        m = re.search(r"rollback: ([0-9]+) rollbacks .* ([0-9]+) saved frames passed with their slot gone, "
+                      r"([0-9]+) lost", text)
+        if not m:
+            return "rollback jitter %s: no rollback summary in the log" % tag
+        log("rollback jitter %s: %s rollbacks, %s saved frames passed with their slot gone, %s lost (%.0f s)"
+            % (tag, m.group(1), m.group(2), m.group(3), time.time() - t0))
+        if int(m.group(1)) < 100:
+            return "rollback jitter %s: only %s rollbacks (the remote players stopped?)" % (tag, m.group(1))
+        if int(m.group(3)):
+            return "rollback jitter %s: %s go-backs lost" % (tag, m.group(3))
+        if int(m.group(2)):
+            return "rollback jitter %s: %s saved frames passed with their slot gone" % (tag, m.group(2))
+        if run([sys.executable, check, ref, sh, "--skip-last", "8"]).returncode != 0:
+            return "rollback jitter %s: the simulated session's state came apart from a run without rollback" % tag
+    return None
+
+
+# The rollback leave check's simulated leaves: (tag, the port that leaves,
+# the sim's local port). Port 0 leaves too (after a host migration the old
+# host's port goes), with port 1 the local one so port 0 is remote.
+ROLLBACK_LEAVES = (("p2", 2, 0), ("p0", 0, 1))
+ROLLBACK_LEAVE_AT = 1100
+# The leave session's round trip, about seed 2036's slowest link (145 ms):
+# a build without the presence fix was off the reference from frame 1110
+# in every run at 160 ms, and the fix on it.
+ROLLBACK_LEAVE_RTT = 160
+
+
+def rollback_leave_check(exe, work, env):
+    """A player leaves mid-game (docs/rollback.md, "Checks"). A frame not
+    final yet runs with the last final frame's players (rollback.c's
+    presence hook), and a frame that ran with a player the final frames
+    don't have is put right like a wrong pad. Before that, frames ahead of
+    the final ones saw a player who had left as still there (net.c's start
+    mask), nothing rolled them back, and the consoles came apart (netstress
+    seed 2036).
+    1. The simulator (GDL_ROLLBACK_SIM=3:1), the jitter check's route in G3
+       with the remote players moving, 1,500 frames: port 2 unplugged at
+       ROLLBACK_LEAVE_AT, then port 0 with port 1 the local one. Every
+       frame's state as a run without rollback's, presence put right at
+       least once, nothing lost.
+    2. Three consoles in a LAN session at ROLLBACK_LEAVE_RTT (netrun.py),
+       every player moving (rollback_leave_*_pad.txt), the third console
+       leaving at ROLLBACK_LEAVE_AT, every pad held round it so only a
+       wrong presence sends frames back: the host and the first joiner as
+       the one-console reference with port 2 unplugged where the host
+       dropped it (netrun.py --ref-leave), and as each other, no desync,
+       nothing lost."""
+    check = os.path.join(ROOT, "tools", "scripts", "rollback_check.py")
+    base = os.path.join(ROOT, "tools", "scripts", "rollback_jitter_pad.txt")
+    with open(base, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    for tag, port, local in ROLLBACK_LEAVES:
+        # The route's lines, less the leaving port's from the leave on, and
+        # its unplug.
+        pad = os.path.join(work, "rbleave-%s-pad.txt" % tag)
+        keep = [ln for ln in lines if not (ln[:1].isdigit() and int(ln.split()[1]) == port
+                                           and int(ln.split()[0]) >= ROLLBACK_LEAVE_AT)]
+        keep.append("%d %d UNPLUG" % (ROLLBACK_LEAVE_AT, port))
+        with open(pad, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(keep) + "\n")
+        hashes = []
+        for run_tag, extra in (("ref", {}), ("sim", {"GDL_ROLLBACK_SIM": "3:1",
+                                                      "GDL_ROLLBACK_SIM_LOCAL": str(local)})):
+            name = "rbleave-%s-%s" % (tag, run_tag)
+            sh = os.path.join(work, name + ".txt")
+            lg = os.path.join(work, name + ".log")
+            user = os.path.join(work, name + "-user")
+            os.makedirs(user, exist_ok=True)
+            e = dict(env, GDL_LOG=lg, GDL_FRAMES="1500", GDL_PAD_SCRIPT=pad, GDL_START_WAVE="0x702",
+                     GDL_NO_DAMAGE="1", GDL_MOVIES="0", GDL_START_SCREEN="0", GDL_WAITS_FREE="1",
+                     GDL_STATEHASH=sh, GDL_STATEHASH_EVERY="1", GDL_HEADLESS="1", SDL_AUDIODRIVER="dummy",
+                     GDL_INTERPOLATE="0", GDL_USER_DIR=user, **extra)
+            e.pop("GDL_DATA_VERIFY", None)
+            log("$ gdl rollback leave %s %s (state)" % (tag, run_tag))
+            try:
+                p = subprocess.run([exe], cwd=work, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   timeout=300, **NOWINDOW)
+            except subprocess.TimeoutExpired:
+                return "gdl rollback leave %s %s (state) hung" % (tag, run_tag)
+            if p.returncode != 0:
+                return "gdl rollback leave %s %s (state) exit %d" % (tag, run_tag, p.returncode)
+            hashes.append(sh)
+            if run_tag == "sim":
+                try:
+                    with open(lg, encoding="utf-8", errors="replace") as f:
+                        text = f.read()
+                except OSError:
+                    text = ""
+                m = re.search(r"rollback: ([0-9]+) rollbacks .* ([0-9]+) saved frames passed with their slot gone, "
+                              r"([0-9]+) lost", text)
+                pm = re.search(r"rollback: presence: ([0-9]+) frames", text)
+                if not m or not pm:
+                    return "rollback leave %s: no rollback summary in the log" % tag
+                log("rollback leave %s: %s rollbacks, presence put right in %s frames, %s lost"
+                    % (tag, m.group(1), pm.group(1), m.group(3)))
+                if int(m.group(3)) or int(m.group(2)):
+                    return "rollback leave %s: a go-back lost or a slot gone" % tag
+                if int(pm.group(1)) == 0:
+                    return "rollback leave %s: the leave was never predicted wrong (no presence put right)" % tag
+        if run([sys.executable, check, hashes[0], hashes[1], "--skip-last", "8"]).returncode != 0:
+            return "rollback leave %s: the simulated session's state came apart from a run without rollback" % tag
+    # 2. A real session: the third console leaves.
+    net = os.path.join(ROOT, "tools", "scripts", "netrun.py")
+    scripts = os.path.join(ROOT, "tools", "scripts")
+    runs = os.path.join(ROOT, "scratch", "runs", "ci-leave")
+    # Every console's sim settings alike (net_sim.c refuses others), paced as
+    # a real session: unpaced, three consoles keep raising the delay.
+    settings = "GDL_START_WAVE=0x100,GDL_NO_DAMAGE=1,GDL_NET_PACE=1"
+    for attempt in (1, 2):
+        p = run([sys.executable, net, "ci-leave", "--frames", "1500", "--ref-leave", "2", "--joiners", "2",
+                 "--exe", exe, "--disc", env["GDL_DISC_DIR"], "--timeout", "150",
+                 "--proxy", "--rtt %d --jitter 10" % ROLLBACK_LEAVE_RTT,
+                 "--host-extra", settings, "--join-extra", settings,
+                 "--join2-extra", settings + ",GDL_NET_LEAVE_AT=%d" % ROLLBACK_LEAVE_AT,
+                 "--pad", os.path.join(scripts, "rollback_leave_host_pad.txt"),
+                 "--pad", os.path.join(scripts, "rollback_leave_join1_pad.txt"),
+                 "--pad", os.path.join(scripts, "rollback_leave_join2_pad.txt")])
+        # The one-console reference, port 2 unplugged where the host dropped
+        # it (netrun.py --ref-leave): every leave run was off it before the
+        # fix, while the consoles split from each other only some of the
+        # time. The reference is built from the session's first delay, so a
+        # run whose delay was raised mid-way (a loaded machine) runs again
+        # once, as rollback_checks' session does.
+        off = [pair for pair in ("host vs ref", "join1 vs ref") if not re.search(r"^%s: MATCH" % pair, p.stdout, re.M)]
+        if not off:
+            break
+        try:
+            with open(os.path.join(runs, "host", "gdl.log"), encoding="utf-8", errors="replace") as f:
+                raised = "the delay is now" in f.read()
+        except OSError:
+            raised = False
+        if not raised or attempt == 2:
+            return "rollback leave: the session isn't the one-console reference after the leave (%s)%s" % (
+                off[0], ", its delay raised twice" if raised else "")
+        log("rollback leave: the session's delay was raised mid-run; running it again")
+    texts = {}
+    for who in ("host", "join1", "join2"):
+        try:
+            with open(os.path.join(runs, who, "gdl.log"), encoding="utf-8", errors="replace") as f:
+                texts[who] = f.read()
+        except OSError:
+            return "rollback leave: the three-console session left no %s log" % who
+        if "GDL_NET_TEST_ID" in texts[who]:
+            return "rollback leave: a joiner reached another test run's host (%s)" % who
+    if not re.search(r"player 3 (left|dropped out)", texts["host"]):
+        return "rollback leave: the third console never left"
+    for who in ("host", "join1"):
+        text = texts[who]
+        if "DESYNC" in text or "came apart" in text or re.search(
+                r"rollback: [0-9]+ rollbacks .*, [1-9][0-9]* lost; depth", text):
+            return "rollback leave: the session came apart after the leave (%s)" % who
+        if "rollback in this session" not in text:
+            return "rollback leave: the session didn't run rollback (%s)" % who
+    p = run([sys.executable, check, os.path.join(runs, "host", "statehash.txt"),
+             os.path.join(runs, "join1", "statehash.txt"), "--skip-last", "60"])
+    if p.returncode != 0:
+        return "rollback leave: the host's and the first joiner's state hashes differ after the leave"
+    return None
+
+
+def rollback_queue_check(exe, work, env):
+    """The game's sound queue goes back with a snapshot (netstate.c's
+    audio_queue_state; docs/rollback.md, "Sounds"). Frame 3704 of
+    rollback_s3_queue_pad.txt (a three-console session's pads as one script,
+    S3 at wave 0xc02) queues a sound the level's end waits for
+    (AudioStillPlaying); GDL_ROLLBACK_SIM=2:0 goes back at that frame's end.
+    Left out of the snapshot, the queued entry was started by the replay at
+    the restored vb_counter, three frames early, and the level ended three
+    frames early (one console in a few of a LAN session's runs, frame
+    3755 against 3758). 3,850 frames: every frame's state as a run without
+    rollback's, and the go-back at frame 3704's end still taken."""
+    check = os.path.join(ROOT, "tools", "scripts", "rollback_check.py")
+    pad = os.path.join(ROOT, "tools", "scripts", "rollback_s3_queue_pad.txt")
+    hashes = []
+    for tag, extra in (("ref", {}), ("sim", {"GDL_ROLLBACK_SIM": "2:0", "GDL_ROLLBACK_LOG": "1"})):
+        name = "rbqueue-" + tag
+        sh = os.path.join(work, name + ".txt")
+        lg = os.path.join(work, name + ".log")
+        user = os.path.join(work, name + "-user")
+        os.makedirs(user, exist_ok=True)
+        e = dict(env, GDL_LOG=lg, GDL_FRAMES="3850", GDL_PAD_SCRIPT=pad, GDL_START_WAVE="0xc02",
+                 GDL_NO_DAMAGE="1", GDL_MOVIES="0", GDL_START_SCREEN="0", GDL_WAITS_FREE="1",
+                 GDL_STATEHASH=sh, GDL_STATEHASH_EVERY="1", GDL_HEADLESS="1", SDL_AUDIODRIVER="dummy",
+                 GDL_INTERPOLATE="0", GDL_USER_DIR=user, **extra)
+        e.pop("GDL_DATA_VERIFY", None)
+        log("$ gdl rollback sound queue %s (state)" % tag)
+        try:
+            p = subprocess.run([exe], cwd=work, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               timeout=300, **NOWINDOW)
+        except subprocess.TimeoutExpired:
+            return "gdl rollback sound queue %s (state) hung" % tag
+        if p.returncode != 0:
+            return "gdl rollback sound queue %s (state) exit %d" % (tag, p.returncode)
+        hashes.append(sh)
+        if tag == "sim":
+            try:
+                with open(lg, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                text = ""
+            if "rollback: at 3704 back to" not in text:
+                return ("rollback sound queue: no go-back at frame 3704's end any more, so the check tests "
+                        "nothing (pick another GDL_ROLLBACK_SIM)")
+    if run([sys.executable, check, hashes[0], hashes[1], "--skip-last", "8"]).returncode != 0:
+        return "rollback sound queue: a go-back after a queued sound came apart from a run without rollback"
+    return None
+
+
+def rollback_load_check(exe, work, env):
+    """A load read in the background while play goes on is a rollback
+    barrier (file.c's io_barrier): four players in the secret level S2,
+    the remote players' pads 1 frame late, through the level's timer, whose
+    end loads the next world 32 KB a frame (serve_io) while the remote
+    players keep pressing. Before the barrier a misprediction found at the
+    load's end went back across reads and the file's close, and the replay
+    crashed (fread_s's fail-fast, or a model of garbage in
+    MBSetRomTexture). The run must end cleanly, roll back, reach the load
+    and keep every frame's state hash as a run without rollback's."""
+    check = os.path.join(ROOT, "tools", "scripts", "rollback_check.py")
+    pad = os.path.join(ROOT, "tools", "scripts", "rollback_secret_pad.txt")
+    hashes = []
+    for tag, extra in (("ref", {}), ("sim", {"GDL_ROLLBACK_SIM": "1:0", "GDL_ROLLBACK_WINDOW": "4"})):
+        tag = "load-" + tag
+        sh = os.path.join(work, "rollback-%s.txt" % tag)
+        user = os.path.join(work, "rollback-user-" + tag)
+        os.makedirs(user, exist_ok=True)
+        logf = os.path.join(work, "rollback-%s.log" % tag)
+        e = dict(env, GDL_LOG=logf, GDL_FRAMES="2480", GDL_PAD_SCRIPT=pad, GDL_START_WAVE="0xc01",
+                 GDL_NO_DAMAGE="1", GDL_MOVIES="0", GDL_START_SCREEN="0", GDL_WAITS_FREE="1", GDL_STATEHASH=sh,
+                 GDL_STATEHASH_EVERY="1", GDL_HEADLESS="1", SDL_AUDIODRIVER="dummy", GDL_INTERPOLATE="0",
+                 GDL_STUBS="continue", GDL_USER_DIR=user, **extra)
+        e.pop("GDL_DATA_VERIFY", None)
+        log("$ gdl rollback %s (the secret level's timer load)" % tag)
+        try:
+            p = subprocess.run([exe], cwd=work, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               timeout=300, **NOWINDOW)
+        except subprocess.TimeoutExpired:
+            return "gdl rollback %s hung" % tag
+        try:
+            with open(logf, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        if p.returncode != 0:
+            why = re.search(r"gdl: crash: pc .*", text)
+            return "rollback: the secret level's timer load: %s exit 0x%X%s" % (
+                tag, p.returncode & 0xFFFFFFFF, ": " + why.group(0) if why else "")
+        # The level's objects file is looked for at each load of S2: the
+        # level's own and the one its timer starts.
+        if text.count("levelS2\\objects.ps2") < 2:
+            return "rollback: the secret level's timer load: %s never reached the timer's load" % tag
+        if tag == "load-sim":
+            m = re.search(r"rollback: (\d+) rollbacks", text)
+            if not m or int(m.group(1)) == 0 or "can't go back" in text:
+                return "rollback: the secret level's timer load: no rollbacks, or one refused"
+        hashes.append(sh)
+    p = run([sys.executable, check, hashes[0], hashes[1], "--skip-last", "8"])
+    if p.returncode != 0:
+        return "rollback: the secret level's timer load came apart from a run without rollback"
+    return None
+
+
+def waits_free_check(exe, work, env):
+    """Waits on the sound side take no game time (timer.c, GDL_WAITS_FREE,
+    on in every netplay session): the same 1,300 frames into A1 with every
+    such wait spun 300 times longer (GDL_WAIT_SPIN, as a slower sound side
+    would) must give the same state hashes, frame for frame."""
+    logs = []
+    for spin in ("0", "300"):
+        sh = os.path.join(work, "waits-%s.txt" % spin)
+        e = dict(env, GDL_LOG=os.path.join(work, "waits-%s.log" % spin), GDL_FRAMES="1300",
+                 GDL_PAD_SCRIPT=os.path.join(ROOT, "tools", "scripts", "four_players_a1_pad.txt"),
+                 GDL_START_WAVE="0x100", GDL_NO_DAMAGE="1", GDL_MOVIES="0", GDL_START_SCREEN="0",
+                 GDL_WAITS_FREE="1", GDL_WAIT_SPIN=spin, GDL_STATEHASH=sh, GDL_STATEHASH_EVERY="1",
+                 # Headless and no in-between pictures, which outside a
+                 # session are timed from the tick count (a session times
+                 # them from its hold, net.c); settings of its own.
+                 GDL_HEADLESS="1", SDL_AUDIODRIVER="dummy", GDL_INTERPOLATE="0",
+                 GDL_USER_DIR=os.path.join(work, "waits-user"))
+        os.makedirs(e["GDL_USER_DIR"], exist_ok=True)
+        e.pop("GDL_DATA_VERIFY", None)
+        log("$ gdl GDL_WAITS_FREE=1 GDL_WAIT_SPIN=%s (state)" % spin)
+        try:
+            p = subprocess.run([exe], cwd=work, env=e,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180, **NOWINDOW)
+        except subprocess.TimeoutExpired:
+            return "gdl GDL_WAIT_SPIN=%s (state) hung" % spin
+        if p.returncode != 0:
+            return "gdl GDL_WAIT_SPIN=%s (state) exit %d" % (spin, p.returncode)
+        try:
+            with open(sh, encoding="utf-8", errors="replace") as f:
+                logs.append([ln for ln in f if ln[:1].isdigit()])
+        except OSError:
+            return "gdl GDL_WAIT_SPIN=%s (state) wrote no state hashes" % spin
+    if len(logs[0]) < 1000 or logs[0] != logs[1]:
+        diff = next((a for a, b in zip(*logs) if a != b), "lengths %d and %d" % (len(logs[0]), len(logs[1])))
+        return "waits on the sound side changed the game (GDL_WAIT_SPIN=300): %s" % diff.strip()[:120]
+    log("waits: %d frames the same with the sound side's waits 300 times longer" % len(logs[0]))
+    return None
+
+
+def netstate_sync(exe, work, env):
+    """Rollback's snapshots (docs/netstate.md): four players into A1, then
+    every gameplay frame saved with dirty-page slots, run, restored, run
+    again and compared, byte for byte and by state hash. The slots check
+    every cold page (GDL_NETSTATE_CHECK=1): the only exact setting so far,
+    so a sampled shortcut can't pass here."""
+    env = dict(env, GDL_LOG=os.path.join(work, "netstate.log"), GDL_FRAMES="1300",
+               GDL_PAD_SCRIPT=os.path.join(ROOT, "tools", "scripts", "four_players_a1_pad.txt"),
+               GDL_START_WAVE="0x100", GDL_NO_DAMAGE="1", GDL_MOVIES="0", GDL_START_SCREEN="0",
+               GDL_NETSTATE_TEST="sync", GDL_NETSTATE_DIRTY="1", GDL_NETSTATE_CHECK="1",
+               GDL_HEADLESS="1", SDL_AUDIODRIVER="dummy")  # no window, run from main() or not
+    env.pop("GDL_DATA_VERIFY", None)
+    log("$ gdl GDL_NETSTATE_TEST=sync (state)")
+    try:
+        p = subprocess.run([exe], cwd=work, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180, **NOWINDOW)
+        rc = p.returncode
+    except subprocess.TimeoutExpired:
+        return "gdl GDL_NETSTATE_TEST=sync (state) hung"
+    try:
+        with open(os.path.join(work, "netstate.log"), encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        text = ""
+    m = re.search(r"gdl: netstate test: (\d+) passed, (\d+) failed", text)
+    log(m.group(0) if m else text[-2000:])
+    if rc != 0 or not m or int(m.group(2)) or int(m.group(1)) < 1000:
+        fails = re.findall(r"gdl: netstate test: frame .*DIFFERS.*", text)
+        return "netstate sync test failed (exit %d)%s" % (rc, ": " + fails[0][:200] if fails else "")
+    return None
+
+
 def find_go():
     go = shutil.which("go")
     if not go and WINDOWS:
@@ -546,7 +1394,8 @@ def find_go():
 
 
 def step_server():
-    """The online server (server/, Go): gofmt, go vet and go test."""
+    """The online server (server/, Go): gofmt, go vet and go test, and
+    the deploy script's unit tests."""
     go = find_go()
     if not go:
         return "skipped (no Go toolchain; https://go.dev/dl)"
@@ -558,6 +1407,9 @@ def step_server():
         return "go vet failed"
     if run([go, "test", "-count=1", "./..."], cwd=srv).returncode:
         return "go test failed"
+    # deploy_relay.py's steps against a fake VM (no network, no VM).
+    if run([sys.executable, os.path.join(srv, "deploy", "test_deploy_relay.py")], cwd=srv).returncode:
+        return "server/deploy/test_deploy_relay.py failed"
     return None
 
 
@@ -575,11 +1427,31 @@ def step_decomp_clean():
 # so a new folder is safe until someone adds a rule for it. ALWAYS steps run
 # on every change. --full ignores the map. When in doubt, use ALL.
 STEPS = ("guard", "lint", "unit", "gen", "datarun", "server", "build", "test", "bits",
-         "switch", "pc64", "decomp")
+         "switch", "pc64", "mac", "state", "decomp")
 ALL = frozenset(STEPS)
 ALWAYS = frozenset({"guard", "lint", "unit", "decomp"})
 PC = frozenset({"build", "test", "bits"})        # the Win32 reference build and its ctest
-GAME = frozenset({"switch", "pc64", "gen", "datarun"})   # the decomp's C as a game
+GAME = frozenset({"switch", "pc64", "mac", "state", "gen", "datarun"})   # the decomp's C as a game
+
+# Which machine runs a step; a step not listed runs on both. Each machine
+# posts its own status, and merging needs both (tools/ci_contexts.txt), so
+# a step is checked once, where it costs the PC least: the Windows builds
+# and what needs the Switch's devkitPro or Go stay on the PC, the
+# platform-neutral rest goes to the Mac. "state" runs on the Mac's game
+# build, which the "mac" step makes first.
+STEP_HOSTS = {
+    "build": "pc", "test": "pc", "bits": "pc",   # the Win32 reference build
+    "pc64": "pc",                                # the Switch's C for 64-bit Windows
+    "state": "mac",                              # on build/ci-mac/gdl
+    "switch": "pc",                              # devkitPro is on the PC
+    "server": "pc",                              # Go is on the PC
+    "gen": "mac", "datarun": "mac",
+    "mac": "mac",                                # the arm64 game build and its app
+}
+
+
+def on_this_host(step):
+    return HOST is None or STEP_HOSTS.get(step, HOST) == HOST
 PATH_STEPS = [
     # The gate itself, and everything the builds or ctest read.
     ("tools/ci.py", ALL),
@@ -589,6 +1461,9 @@ PATH_STEPS = [
     ("*.md", frozenset()),
     ("tools/scripts/*", ALL),                     # generators, embed_files, switch_stubs
     ("tools/release.py", PC),                     # ctest release_selftest
+    ("tools/binid.py", PC),                       # read by release.py and symbolize.py
+    ("tools/symbolize.py", PC),                   # ctest symbolize_selftest
+    ("tools/hotfix.py", PC),                      # ctest hotfix_selftest
     ("tools/update_mock_server.py", PC),          # ctest launcher_update_e2e
     ("docs/*", frozenset()),
     # Tools no build reads: console tools (unit), hooks (guard).
@@ -603,6 +1478,7 @@ PATH_STEPS = [
     # src/game is built only for the Switch and pc64 (GDL_GAME_C), and its
     # patches and data overrides feed gen_game.py.
     ("src/game/win_crash.c", frozenset({"pc64"})),
+    ("src/game/mac_crash.c", frozenset({"mac"})),
     ("src/game/*", GAME),
     # Everything else (CMake, include/, src/platform, launcher/, which the
     # game's start screen also builds, src/recomp, src/update, the decomp
@@ -682,6 +1558,8 @@ def main():
                     help="skip the Switch build even when devkitPro is installed")
     ap.add_argument("--no-pc64", action="store_true",
                     help="skip the 64-bit Windows game build (GDL_GAME_C) and its run")
+    ap.add_argument("--no-mac", action="store_true",
+                    help="skip the arm64 macOS game build (GDL_GAME_C), its run and its app")
     ap.add_argument("--full", action="store_true",
                     help="run every step, not only those the changed paths need (PATH_STEPS)")
     args = ap.parse_args()
@@ -705,13 +1583,23 @@ def main():
             steps.append(("switch", step_switch))
         if WINDOWS and not args.no_pc64 and not args.functional_c:
             steps.append(("pc64", step_pc64))
+        if MAC and not args.no_mac and not args.functional_c:
+            steps.append(("mac", step_mac))
+        if not (args.no_pc64 if WINDOWS else args.no_mac) and not args.functional_c:
+            steps.append(("state", step_state))
     steps.append(("decomp", step_decomp_clean))
+    elsewhere = [n for n, _ in steps if not on_this_host(n)]
+    steps = [(n, fn) for n, fn in steps if on_this_host(n)]
+    if elsewhere:
+        print("host    %s: %s run on the %s" % (
+            HOST, " ".join(elsewhere), "Mac" if HOST == "pc" else "PC"), flush=True)
     want, why = select_steps(args.full)
     left = [n for n, _ in steps if n not in want]
     print("select  %s: %s" % (why, "every step" if not left else
                               "skipping " + " ".join(left) + " (--full runs them)"), flush=True)
     log("select: %s; running %s" % (why, " ".join(n for n, _ in steps if n in want)))
     ok = built = True
+    t0 = time.time()
     for name, fn in steps:
         if name not in want:
             print("%-7s skipped (not affected)" % name)
@@ -719,15 +1607,19 @@ def main():
         if name in ("test", "bits") and not built:
             print("%-7s skipped" % name)
             continue
+        t = time.time()
         err = fn()
+        took = "%5.0fs" % (time.time() - t)
         if err and err.startswith("skipped"):
-            print("%-7s %s" % (name, err), flush=True)
+            print("%-7s %s %s" % (name, took, err), flush=True)
             continue
-        print("%-7s %s" % (name, "ok" if err is None else "FAIL: " + err), flush=True)
+        print("%-7s %s %s" % (name, took, "ok" if err is None else "FAIL: " + err), flush=True)
         ok = ok and err is None
         if name == "build":
             built = err is None
-    print("PASS (%s)" % args.arch if ok else "FAIL (see build/ci.log)")
+    total = "%d min %d s" % divmod(int(time.time() - t0), 60)
+    print(("PASS (%s, %s, %s)" % (args.arch, HOST or "any", total)) if ok
+          else "FAIL (see build/ci.log; %s)" % total)
     # Only the reference configuration counts as a pass for merging: every
     # step its changes need (PATH_STEPS), or every step with --full.
     if ok and not args.skip_build and not args.functional_c and args.arch in ("Win32", "host"):

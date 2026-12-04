@@ -20,8 +20,21 @@ import subprocess
 import sys
 import time
 
+# No console window for any child on Windows (the runs are headless; a
+# console app started from a windowless parent would open one).
+if os.name == "nt":
+    _popen_init = subprocess.Popen.__init__
+
+    def _no_window(self, *args, **kwargs):
+        kwargs.setdefault("creationflags", 0x08000000)  # CREATE_NO_WINDOW
+        _popen_init(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = _no_window
+
 WT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCR = os.path.join(WT, "tools", "scripts")
+sys.path.insert(0, SCR)
+import netports  # noqa: E402
 
 
 def main():
@@ -31,22 +44,38 @@ def main():
     ap.add_argument("--joiners", type=int, default=1, choices=(1, 2, 3))
     ap.add_argument("--frames", type=int, default=6000)
     ap.add_argument("--proxy", default=None, metavar="BADNET_ARGS")
-    ap.add_argument("--port", type=int, default=47700, help="the host's (LAN) or the server's (online) port")
+    ap.add_argument("--port", type=int, default=0,
+                    help="the host's (LAN) or the server's (online) port, and the next for the proxy; "
+                         "0 (the default): free ones picked for this run")
     ap.add_argument("--delay", default=None, help="GDL_NET_DELAY for the host (default: auto)")
     ap.add_argument("--host-extra", default="", metavar="K=V,...")
     ap.add_argument("--join-extra", default="", metavar="K=V,...", help="for joiner 1")
     ap.add_argument("--join2-extra", default="", metavar="K=V,...")
     ap.add_argument("--join3-extra", default="", metavar="K=V,...")
+    ap.add_argument("--pad", action="append", default=[], metavar="SCRIPT",
+                    help="each console's pad script in turn (host, joiner 1, ...); default: the host and "
+                         "joiner 1 scripts, the other joiners idle")
     ap.add_argument("--no-ref", action="store_true")
+    ap.add_argument("--ref-leave", type=int, default=None, metavar="PORT",
+                    help="a player leaves mid-game (GDL_NET_LEAVE_AT): the reference unplugs this game port "
+                         "from the frame the host dropped it")
     ap.add_argument("--timeout", type=int, default=900, help="seconds for the whole run")
     ap.add_argument("--exe", default=os.path.join(WT, "build", "pc64", "RelWithDebInfo", "gdl.exe"))
     ap.add_argument("--relay", default=os.path.join(WT, "scratch", "gdl-relay.exe"))
+    ap.add_argument("--relay-log-every", default="5s", help="how often the relay logs its counts (relay.log)")
+    ap.add_argument("--server", default=None, metavar="HOST:PORT",
+                    help="online through this server (the public one, say) instead of a local relay")
     ap.add_argument("--disc", default=os.environ.get("GDL_DISC_DIR", r"C:\repos\gdl-port\assets\disc"))
     a = ap.parse_args()
+    if not a.port:
+        a.port = netports.free_udp_base(2)
+    run_id = netports.test_id()
+    print("netrun: port %d, test id %s" % (a.port, run_id), flush=True)
 
     out = os.path.join(WT, "scratch", "runs", a.name)
     os.makedirs(out, exist_ok=True)
-    pads = [os.path.join(SCR, "four_players_pad.txt"), os.path.join(SCR, "net_join_pad.txt")]
+    pads = [os.path.abspath(x) for x in a.pad] or [os.path.join(SCR, "four_players_pad.txt"),
+                                                   os.path.join(SCR, "net_join_pad.txt")]
 
     def env_for(role, extra):
         d = os.path.join(out, role)
@@ -59,7 +88,7 @@ def main():
             "GDL_HEADLESS": "1", "SDL_AUDIODRIVER": "dummy", "GDL_DISC_DIR": a.disc,
             "GDL_USER_DIR": os.path.join(d, "user"), "GDL_STUBS": "continue",
             "GDL_STATEHASH": os.path.join(d, "statehash.txt"), "GDL_FRAMES": str(a.frames),
-            "GDL_LOG": os.path.join(d, "gdl.log"), "GDL_NET_PACE": "0",
+            "GDL_LOG": os.path.join(d, "gdl.log"), "GDL_NET_PACE": "0", "GDL_NET_TEST_ID": run_id,
         })
         for kv in filter(None, extra.split(",")):
             k, v = kv.split("=", 1)
@@ -68,8 +97,10 @@ def main():
 
     helpers = []
     target = a.port
-    if a.online:
-        srv = subprocess.Popen([a.relay, "-listen", "127.0.0.1:%d" % a.port, "-log-every", "5s"],
+    if a.online and a.server:
+        pass
+    elif a.online:
+        srv = subprocess.Popen([a.relay, "-listen", "127.0.0.1:%d" % a.port, "-log-every", a.relay_log_every],
                                stdout=open(os.path.join(out, "relay.log"), "w"), stderr=subprocess.STDOUT)
         helpers.append(srv)
     if a.proxy is not None:
@@ -81,11 +112,14 @@ def main():
         helpers.append(px)
 
     hd, he = env_for("host", "")
-    he.update({"GDL_NET_BIND": "127.0.0.1", "GDL_NET_PLAYERS": str(a.joiners + 1), "GDL_PAD_SCRIPT": pads[0]})
+    he.update({"GDL_NET_PLAYERS": str(a.joiners + 1), "GDL_PAD_SCRIPT": pads[0]})
+    if not a.server:
+        he["GDL_NET_BIND"] = "127.0.0.1"
+    server = a.server or "127.0.0.1:%d" % target
     if a.delay:
         he["GDL_NET_DELAY"] = a.delay
     if a.online:
-        he.update({"GDL_NET": "host-online", "GDL_NET_SERVER": "127.0.0.1:%d" % target})
+        he.update({"GDL_NET": "host-online", "GDL_NET_SERVER": server})
     else:
         he.update({"GDL_NET": "host", "GDL_NET_PORT": str(a.port)})
     for kv in filter(None, a.host_extra.split(",")):
@@ -108,13 +142,14 @@ def main():
     extras = [a.join_extra, a.join2_extra, a.join3_extra]
     for j in range(a.joiners):
         jd, je = env_for("join%d" % (j + 1), "")
-        je["GDL_NET_BIND"] = "127.0.0.1"
-        if j == 0:
-            je["GDL_PAD_SCRIPT"] = pads[1]
+        if not a.server:
+            je["GDL_NET_BIND"] = "127.0.0.1"
+        if j + 1 < len(pads):
+            je["GDL_PAD_SCRIPT"] = pads[j + 1]
         else:
             je.pop("GDL_PAD_SCRIPT", None)
         if a.online:
-            je.update({"GDL_NET": "join-online", "GDL_NET_SERVER": "127.0.0.1:%d" % target,
+            je.update({"GDL_NET": "join-online", "GDL_NET_SERVER": server,
                        "GDL_NET_ROOM": code or "XXXXXX"})
         else:
             je.update({"GDL_NET": "join", "GDL_NET_ADDRESS": "127.0.0.1:%d" % target})
@@ -138,6 +173,15 @@ def main():
         except subprocess.TimeoutExpired:
             p.kill()
 
+    for n, _ in procs[1:]:
+        try:
+            jl = open(os.path.join(out, n, "gdl.log"), errors="replace").read()
+        except OSError:
+            jl = ""
+        if netports.refused_by_test_id(jl):
+            print("netrun: FAILED: %s reached another test run's host on port %d (a different GDL_NET_TEST_ID)"
+                  % (n, target), flush=True)
+            sys.exit(3)
     log = open(os.path.join(hd, "gdl.log"), errors="replace").read()
     m = re.search(r"net: delay (\d+) frames", log)
     delay = int(m.group(1)) if m else None
@@ -150,17 +194,55 @@ def main():
         with open(refpad, "w") as f:
             subprocess.run([sys.executable, os.path.join(SCR, "net_ref_pad.py"), "--delay", str(delay)] + pads,
                            stdout=f, check=True)
-        re_.update({"GDL_FRAME_US": "34000", "GDL_PAD_SCRIPT": refpad})
+        if a.ref_leave is not None:
+            # A player left mid-game: the reference's port is unplugged from
+            # the frame the host dropped it on, its lines from there gone.
+            m = re.search(r"player %d (?:left|dropped out)[^\n]*\(from frame (\d+) on\)" % (a.ref_leave + 1), log)
+            if m:
+                at = int(m.group(1))
+                with open(refpad) as f:
+                    rows = f.read().splitlines()
+                rows = [r for r in rows if not (r[:1].isdigit() and int(r.split()[1]) == a.ref_leave
+                                                and int(r.split()[0]) >= at)]
+                rows.append("%d %d UNPLUG" % (at, a.ref_leave))
+                head = [r for r in rows if not r[:1].isdigit()]
+                data = sorted((r for r in rows if r[:1].isdigit()), key=lambda r: int(r.split()[0]))
+                with open(refpad, "w") as f:
+                    f.write("\n".join(head + data) + "\n")
+                print("ref: port %d unplugged from frame %d (the host's drop)" % (a.ref_leave, at))
+        # The session's step on the fixed clock, and its waits: in a session
+        # the sound side's waits take no game time (timer.c, waits_free), so
+        # the reference's must not either, or a sound bank's load turns the
+        # mixer's timing into ticks, then into the next frame's srand seed.
+        re_.update({"GDL_FRAME_US": "34000", "GDL_PAD_SCRIPT": refpad, "GDL_WAITS_FREE": "1"})
         re_.pop("GDL_NET_PACE", None)
+        # The session's sim settings (net_sim.c), as the host logged them.
+        m = re.search(r"sim settings \(the session's, every console's\): (\S+)", log)
+        sim = dict(kv.split("=", 1) for kv in m.group(1).split(";") if "=" in kv) if m else {}
+        for key, env in (("movies", "GDL_MOVIES"), ("start_wave", "GDL_START_WAVE"),
+                         ("no_damage", "GDL_NO_DAMAGE"), ("video", "GDL_VIDEO_STANDARD")):
+            v = sim.get(key)
+            if v is None:
+                continue
+            if key == "movies" and v == "skip":
+                v = "0"
+            if key == "start_wave" and v == "off":
+                re_.pop(env, None)
+                continue
+            re_[env] = v
         subprocess.run([a.exe], cwd=rd, env=re_, timeout=600)
         names.append("ref")
     diff = os.path.join(SCR, "statehash_diff.py")
     for i, x in enumerate(names):
         for y in names[i + 1:]:
-            if a.joiners > 1 and "ref" in (x, y):
-                continue  # the reference has no third console's port
+            if len(pads) < a.joiners + 1 and "ref" in (x, y):
+                continue  # the reference has no pads for an idle console's port
+            # With rollback a console's last frames ran on predicted pads
+            # when it stopped (the run ends before they are put right), so
+            # the comparison leaves out the last 60 frames.
             r = subprocess.run([sys.executable, diff, os.path.join(out, x, "statehash.txt"),
-                                os.path.join(out, y, "statehash.txt")], capture_output=True, text=True)
+                                os.path.join(out, y, "statehash.txt"), "--upto", str(a.frames - 60)],
+                               capture_output=True, text=True)
             lines = (r.stdout + r.stderr).strip().splitlines()
             print("%s vs %s: %s" % (x, y, lines[-1] if lines else r.returncode))
     keys = re.compile(r"round trip|delay \d|lost|is back|introduc|direct path|relayed|dropped|left|GDL_NET_|woke|"

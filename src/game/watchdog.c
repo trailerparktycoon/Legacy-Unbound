@@ -21,6 +21,8 @@
  * logs pc, lr and its frame-pointer chain as NRO offsets. If the launcher
  * refuses those calls, the result codes say so, and the last MBEndFrame
  * caller (a --wrap breadcrumb) still narrows it down. */
+#include "gdl_run.h"
+
 #ifdef __SWITCH__
 #include <switch.h>
 
@@ -288,7 +290,7 @@ static void report(FILE *out, uint64_t frame, double idle)
 
 static void fire(uint64_t frame, double idle)
 {
-    FILE *f = fopen("fatal.txt", "w");
+    FILE *f = fopen(gdl_run_path("fatal.txt"), "w");
 
     report(stdout, frame, idle);
     fflush(stdout);
@@ -296,7 +298,7 @@ static void fire(uint64_t frame, double idle)
         report(f, frame, idle);
         fclose(f);
     }
-    f = fopen("exit-state.txt", "w");
+    f = fopen(gdl_run_path("exit-state.txt"), "w");
     if (f) {
         fputs("watchdog\n", f);
         fclose(f);
@@ -345,6 +347,156 @@ void gdl_watchdog_start(void)
         return;
     wd_thread = CreateThread(NULL, 0, wd_run, NULL, 0, NULL);
     if (!wd_thread) {
+        printf("gdl: watchdog: no thread; off\n");
+        return;
+    }
+    atexit(wd_stop_and_join);
+    printf("gdl: watchdog: on, %d s without a frame stops the game\n", wd_secs);
+    fflush(stdout);
+}
+#elif defined(__linux__) || defined(__APPLE__)
+/* 64-bit Linux (docs/linux.md): the Windows build's watchdog over
+ * pthreads, its files in the current folder. Off unless GDL_WATCHDOG is
+ * set. The MBEndFrame breadcrumb is there because the link wraps it, as
+ * on the Switch. arm64 macOS (docs/macos.md) has the same watchdog
+ * without the breadcrumb: Apple's linker has no --wrap. */
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "gdl_platform.h"
+
+int gdl_stub_recent(int k, const char **name, const void **caller); /* stub_log.c */
+unsigned long gdl_stub_calls(void);
+
+static pthread_t wd_thread;
+static volatile int wd_stop;
+static int wd_secs;
+static void *volatile wd_endframe_caller;
+static volatile unsigned long wd_endframes;
+#ifdef __linux__
+void __real_MBEndFrame(void);
+
+void __wrap_MBEndFrame(void)
+{
+    wd_endframe_caller = __builtin_return_address(0);
+    wd_endframes++;
+    __real_MBEndFrame();
+}
+#endif
+
+static double wd_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void put_log_tail(FILE *out)
+{
+    char buf[4096];
+    const char *path = getenv("GDL_LOG");
+    FILE *f = path && *path ? fopen(path, "rb") : NULL;
+    long size;
+    size_t n;
+    char *p;
+    int lines = 0;
+
+    if (!f) {
+        fprintf(out, "gdl: watchdog: no log file (the log is on the console; GDL_LOG names one)\n");
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, size > (long)sizeof(buf) - 1 ? size - (long)sizeof(buf) + 1 : 0, SEEK_SET);
+    n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    for (p = buf + n; p > buf && lines < 21; p--)
+        if (p[-1] == '\n')
+            lines++;
+    fprintf(out, "gdl: watchdog: the end of the log:\n%s", p);
+}
+
+static void report(FILE *out, uint64_t frame, double idle)
+{
+    const char *name;
+    const void *caller;
+    int k;
+
+    fprintf(out, "gdl: watchdog: no new frame for %.0f s (frame %llu, GDL_WATCHDOG=%d); "
+            "stopping the game (watchdog code 73)\n", idle, (unsigned long long)frame, wd_secs);
+    fprintf(out, "gdl: watchdog: MBEndFrame calls %lu, the last from %p\n", wd_endframes,
+            wd_endframe_caller);
+    fprintf(out, "gdl: watchdog: %lu stub calls so far; the last ones, newest first:\n",
+            gdl_stub_calls());
+    for (k = 0; gdl_stub_recent(k, &name, &caller); k++)
+        fprintf(out, "gdl: watchdog:   %s from %p\n", name, caller);
+    fflush(out);
+    put_log_tail(out);
+}
+
+static void fire(uint64_t frame, double idle)
+{
+    FILE *f = fopen(gdl_run_path("fatal.txt"), "w");
+
+    report(stdout, frame, idle);
+    fflush(stdout);
+    if (f) {
+        report(f, frame, idle);
+        fclose(f);
+    }
+    f = fopen(gdl_run_path("exit-state.txt"), "w");
+    if (f) {
+        fputs("watchdog\n", f);
+        fclose(f);
+    }
+    /* The main thread is stuck, so this thread ends the process, code 73. */
+    _exit(73);
+}
+
+static void *wd_run(void *arg)
+{
+    uint64_t last = gdl_clock_frame();
+    double since = wd_now();
+
+    (void)arg;
+    while (!wd_stop) {
+        uint64_t frame;
+        double idle;
+
+        usleep(250000);
+        frame = gdl_clock_frame();
+        if (frame != last) {
+            last = frame;
+            since = wd_now();
+            continue;
+        }
+        idle = wd_now() - since;
+        if (idle >= wd_secs)
+            fire(frame, idle);
+    }
+    return NULL;
+}
+
+static void wd_stop_and_join(void)
+{
+    __atomic_store_n(&wd_stop, 1, __ATOMIC_SEQ_CST);
+    pthread_join(wd_thread, NULL);
+}
+
+void gdl_watchdog_start(void)
+{
+    const char *e = getenv("GDL_WATCHDOG");
+
+    wd_secs = e ? atoi(e) : 0;
+    if (wd_secs <= 0)
+        return;
+    if (pthread_create(&wd_thread, NULL, wd_run, NULL) != 0) {
         printf("gdl: watchdog: no thread; off\n");
         return;
     }

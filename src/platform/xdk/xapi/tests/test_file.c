@@ -1,6 +1,8 @@
 /* file: path mapping and case folding, read/write/seek in the user
  * folder, and D:\ from an extracted folder ("dir") or from a tiny XDVDFS
  * image the test builds ("image"). */
+#include <ctype.h>
+
 #include "gdl_button_words.h"
 #include "xdk/xapi.h"
 
@@ -194,8 +196,11 @@ static void test_user_folder(void)
         CHECK(ReadFile(h, buf, 4, &n, NULL) && n == 4 && memcmp(buf, "new\xA3", 4) == 0);
         CHECK_EQ(GetFileSize(h, NULL), 37);
         CloseHandle(h);
-        /* Lost mid-commit: the backup (the "abc" version) comes back. */
+        /* Lost mid-commit: the backup (the "abc" version) comes back. The
+         * next run would find it so; this one has the file's bytes kept
+         * from the read above until a save changes (file.c, save_cache). */
         remove(want);
+        gdl_xapi_saves_changed();
         h = open_read("T:\\GameOptions.opt");
         CHECK(h != INVALID_HANDLE_VALUE);
         CHECK(ReadFile(h, buf, 3, &n, NULL) && n == 3 && memcmp(buf, "abc", 3) == 0);
@@ -343,7 +348,11 @@ static void test_platform_words(void)
     CHECK(memcmp(fake_save + 0x14, "SD Card\0", 8) == 0);
 #else
     CHECK_EQ(gdl_platform_words_xbe(save_at, NULL), 1);
+#ifdef __APPLE__
+    CHECK(memcmp(fake_save + 0x0C, "Mac\0\0\0\0\0", 8) == 0);
+#else
     CHECK(memcmp(fake_save + 0x0C, "PC\0\0\0\0\0\0", 8) == 0);
+#endif
     CHECK(memcmp(fake_save + 0x14, "HardDisk", 9) == 0);
 #endif
     CHECK_EQ(gdl_platform_words_xbe(save_at, NULL), 0);
@@ -381,6 +390,11 @@ static void test_words(int from_image)
         char p[GDL_PATH_MAX], got[64];
         FILE *f;
         snprintf(p, sizeof(p), "%s/disc/text.rom", test_root);
+        /* The name as the game asks for it (TEXT.ROM): the disc folder was
+         * listed and cached earlier in this test, so a lower-case file
+         * written now is found only where the file system ignores case. */
+        for (char *c = strrchr(p, '/') + 1; *c; c++)
+            *c = (char)toupper((unsigned char)*c);
         test_write(p, "Press START\0x", 13);
         gdl_button_words_set(0);
         f = gdl_fopen("D:\\TEXT.ROM", "rb");

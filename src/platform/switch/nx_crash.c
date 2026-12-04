@@ -10,7 +10,8 @@
  *   chain early);
  * - the module base and size and the NRO's build id, so each address
  *   maps back to the ELF: `aarch64-none-elf-addr2line -e gdl_smoke.elf
- *   <offset>` for the "+0x..." offsets.
+ *   <offset>` for the "+0x..." offsets;
+ * - the build's version, by which tools/symbolize.py finds its gdl.elf.
  *
  * Returning hands the fault on to the system (svcBreak), so Atmosphère
  * still writes its own report in sdmc:/atmosphere/crash_reports/ and
@@ -27,6 +28,10 @@
 #include <time.h>
 
 #define MAX_FRAMES 32
+
+/* src/update/update_version.c, in the game's NRO; weak, as the smoke NRO
+ * and the platform tests link this file without it. */
+extern const char *gdl_version(void) __attribute__((weak));
 
 alignas(16) u8 __nx_exception_stack[0x10000];
 u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
@@ -162,6 +167,7 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
     put("module base %016llX size %llX\n", (unsigned long long)module_base,
         (unsigned long long)module_size);
     build_id();
+    put("version %s\n", gdl_version ? gdl_version() : "unknown");
     put("\n");
     put_addr("pc", ctx->pc.x);
     put_addr("lr", ctx->lr.x);

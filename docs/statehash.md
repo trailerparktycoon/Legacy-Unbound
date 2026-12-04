@@ -14,6 +14,7 @@ first, and a dump of that frame names the field.
 | `GDL_STATEHASH=<file>` | On: one line every `GDL_STATEHASH_EVERY` frames to the file. |
 | `GDL_STATEHASH_EVERY=N` | Frames between lines; 30 (about a second at the game's rate). 1 narrows a divergence to its frame. |
 | `GDL_STATEHASH_DUMP=A[:B]` | Also writes every hashed field's value at the sampled frames A to B to `<file>.dump`. |
+| `GDL_STATEHASH_PSYS=1` | Adds ` psN=` to each line: the particle systems (N live) by their plain fields and the particle clock. The draw runs them, not the game, so `all=` and netplay's desync check leave them out; rollback's check compares them (docs/rollback.md). |
 
 On the PC they are environment variables. On the Switch they go in
 `env.txt` or, better for a test, after the NRO on nxlink's command line

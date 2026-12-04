@@ -1,0 +1,8 @@
+[Unit]
+Description=Gauntlet online server: health check (restart after 3 misses, post relay_up)
+After=gdl-relay.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/gdl-online/oci-venv/bin/python /opt/gdl-online/relay_health.py
+TimeoutStartSec=90

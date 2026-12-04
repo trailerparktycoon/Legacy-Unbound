@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: The game won't start, or something on this list
+    url: https://github.com/trailerparktycoon/Legacy-Unbound#troubleshooting
+    about: The README's Troubleshooting answers the common ones.
+  - name: A security problem
+    url: https://github.com/trailerparktycoon/Legacy-Unbound/security/advisories/new
+    about: Report it privately, not as an issue (SECURITY.md).

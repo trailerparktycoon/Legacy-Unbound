@@ -77,6 +77,10 @@ GdlTexPack *gdl_texpack_open(const char *path)
         return NULL;
     }
     p->f = f;
+    /* Unbuffered: each texture is one seek and one read of exactly its
+     * bytes. Through newlib's 1 KB buffer a 70 KB texture was some 70 SD
+     * card reads on the Switch (docs/load-speed.md). */
+    setvbuf(f, NULL, _IONBF, 0);
     if (fread(&p->h, sizeof p->h, 1, f) != 1 || memcmp(p->h.magic, GDL_TEXPACK_MAGIC, 8) != 0 ||
         p->h.version != GDL_TEXPACK_VERSION || p->h.count == 0 || p->h.count > (1u << 24))
         goto fail;

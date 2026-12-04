@@ -121,6 +121,7 @@ typedef unsigned long long GLuint64;
 #define GL_STENCIL_BUFFER_BIT 0x00000400
 #define GL_READ_FRAMEBUFFER 0x8CA8
 #define GL_READ_FRAMEBUFFER_BINDING 0x8CAA
+#define GL_DRAW_FRAMEBUFFER_BINDING 0x8CA6
 #define GL_MAX_TEXTURE_SIZE 0x0D33
 #define GL_MAX_RENDERBUFFER_SIZE 0x84E8
 #define GL_RGB 0x1907
@@ -211,6 +212,7 @@ typedef unsigned long long GLuint64;
     X(void, UseProgram, (GLuint p))                                                              \
     X(GLint, GetUniformLocation, (GLuint p, const GLchar *name))                                 \
     X(void, Uniform1i, (GLint loc, GLint v))                                                     \
+    X(void, Uniform1iv, (GLint loc, GLsizei n, const GLint *v))                                  \
     X(void, Uniform1f, (GLint loc, GLfloat v))                                                   \
     X(void, Uniform3fv, (GLint loc, GLsizei n, const GLfloat *v))                                \
     X(void, Uniform4fv, (GLint loc, GLsizei n, const GLfloat *v))                                \

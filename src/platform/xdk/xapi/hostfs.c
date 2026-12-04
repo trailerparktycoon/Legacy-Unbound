@@ -1,6 +1,7 @@
 /* Host file system helpers for the file and save modules, on the C
  * library plus the POSIX or MSVC directory calls. No <windows.h>. */
 #define _FILE_OFFSET_BITS 64
+#include "gdl_loadstats.h"
 #include "xapi_internal.h"
 
 #include <ctype.h>
@@ -149,11 +150,120 @@ int gdl_host_join_ci(char *out, size_t n, const char *dir, const char *name)
         return 1;
     memset(&f, 0, sizeof(f));
     f.want = name;
-    gdl_host_list(dir, ci_visit, &f);
+    {
+        uint64_t t0 = gdl_ls_t0();
+        gdl_host_list(dir, ci_visit, &f);
+        gdl_ls_add(GDL_LS_LIST, t0, 0);
+    }
     if (!f.hit)
         return 0;
     snprintf(out, n, "%s/%s", dir, f.found);
     return 1;
+}
+
+/* Read-only folders, listed once (gdl_host_join_ro). */
+typedef struct RoDir {
+    struct RoDir *next;
+    char *path;
+    char **names;
+    int n, cap;
+} RoDir;
+
+#define RO_BUCKETS 256
+static RoDir *ro_dirs[RO_BUCKETS];
+
+static unsigned ro_hash(const char *s)
+{
+    unsigned h = 2166136261u;
+    for (; *s; s++)
+        h = (h ^ (unsigned char)*s) * 16777619u;
+    return h;
+}
+
+static int ro_add(const char *name, int is_dir, void *ctx)
+{
+    RoDir *d = ctx;
+    size_t len = strlen(name) + 1;
+    char *copy;
+
+    (void)is_dir;
+    if (d->n == d->cap) {
+        int cap = d->cap ? d->cap * 2 : 16;
+        char **nn = realloc(d->names, (size_t)cap * sizeof(*nn));
+        if (!nn)
+            return 1;
+        d->names = nn;
+        d->cap = cap;
+    }
+    if (!(copy = malloc(len)))
+        return 1;
+    memcpy(copy, name, len);
+    d->names[d->n++] = copy;
+    return 0;
+}
+
+/* The names in dir: no stat per entry, which gdl_host_list does off
+ * Windows for is_dir. */
+static void ro_list(RoDir *d)
+{
+#ifdef _WIN32
+    gdl_host_list(d->path, ro_add, d);
+#else
+    DIR *dd = opendir(d->path);
+    struct dirent *e;
+
+    if (!dd)
+        return;
+    while ((e = readdir(dd)) != NULL)
+        if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0 && ro_add(e->d_name, 0, d))
+            break;
+    closedir(dd);
+#endif
+}
+
+static RoDir *ro_dir(const char *path)
+{
+    unsigned b = ro_hash(path) % RO_BUCKETS;
+    RoDir *d;
+    size_t len;
+
+    for (d = ro_dirs[b]; d; d = d->next)
+        if (strcmp(d->path, path) == 0)
+            return d;
+    d = calloc(1, sizeof(*d));
+    len = strlen(path) + 1;
+    if (!d || !(d->path = malloc(len))) {
+        free(d);
+        return NULL;
+    }
+    memcpy(d->path, path, len);
+    {
+        uint64_t t0 = gdl_ls_t0();
+        ro_list(d); /* a folder that isn't there lists as empty */
+        gdl_ls_add(GDL_LS_LIST, t0, 0);
+    }
+    d->next = ro_dirs[b];
+    ro_dirs[b] = d;
+    return d;
+}
+
+int gdl_host_join_ro(char *out, size_t n, const char *dir, const char *name)
+{
+    RoDir *d = ro_dir(dir);
+    const char *hit = NULL;
+
+    if (!d)
+        return gdl_host_join_ci(out, n, dir, name);
+    /* The name as written, else one that differs only in case, as
+     * gdl_host_join_ci's stat and listing find them. */
+    for (int i = 0; i < d->n && !hit; i++)
+        if (strcmp(d->names[i], name) == 0)
+            hit = d->names[i];
+    for (int i = 0; i < d->n && !hit; i++)
+        if (ci_equal(d->names[i], name))
+            hit = d->names[i];
+    snprintf(out, n, "%s/%s", dir, hit ? hit : name);
+    return hit != NULL;
 }
 
 typedef struct RmCtx {

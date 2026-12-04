@@ -1,5 +1,6 @@
 /* XAPI timer: timeSetEvent, timeKillEvent and GetTickCount on the frame
  * clock (docs/xapi.md). */
+#include "gdl_net.h"
 #include "gdl_platform.h"
 #include "xdk/xapi.h"
 
@@ -187,6 +188,19 @@ uint64_t gdl_vsync_next_vblank(uint64_t now_us, uint64_t vblank_us, uint64_t int
     return vblank_us + ((now_us - vblank_us) / interval_us + 1) * interval_us;
 }
 
+/* The clock skipped us (a freeze, platform.c): the frame's times move back
+ * with it. Left as they were, the next frame starts a skip's length in the
+ * future and its tick count holds that long; the game's wait for it then
+ * reads as another freeze, and so on: on the Switch with the render thread,
+ * after the first load, about a second a frame. */
+void gdl_timer_clock_skipped(uint64_t us)
+{
+    vsync_start_us = vsync_start_us > us ? vsync_start_us - us : 0;
+    deadline_us = deadline_us > us ? deadline_us - us : 0;
+    mid_due_us = mid_due_us > us ? mid_due_us - us : 0;
+    wait_end_us = wait_end_us > us ? wait_end_us - us : 0;
+}
+
 uint64_t gdl_vsync_lead_us(void)
 {
     return vblank_paced ? vsync_lead_us : 0;
@@ -224,8 +238,13 @@ static int vblank_frame(uint64_t now, uint64_t period)
         /* How long the frame took past its wait: the lead to keep, the
          * worst lately, easing off 0.05 ms a frame. At most, the wait
          * ends a millisecond after the held frame is due, as the held
-         * frame goes out during the wait. */
-        if (wait_end_us && now > wait_end_us && now - wait_end_us < period) {
+         * frame goes out during the wait. Only where a swap returns at
+         * once: on a Mac the frame end's swap waits for its vblank, so
+         * with GDL_RENDER_THREAD the tail took in the wait for that swap,
+         * the lead went to its most (31 ms) and frames ran short (30.4 ms
+         * on average over 600 in A1); without it the game's wait ends
+         * short of the deadline and no tail is seen. */
+        if (SWAP_NO_VBLANK && wait_end_us && now > wait_end_us && now - wait_end_us < period) {
             uint64_t tail = now - wait_end_us, most = period - MID_AFTER_US - VSYNC_MIN_RAMP_US;
             tail_us = tail > tail_us ? tail : tail_us > 50u ? tail_us - 50u : 0;
             vsync_lead_us = tail_us + VSYNC_LEAD_MARGIN_US;
@@ -235,10 +254,22 @@ static int vblank_frame(uint64_t now, uint64_t period)
                 vsync_lead_us = most;
         }
     }
-    /* The display's own refresh, half the period under GDL_INTERPOLATE
-     * and with it off alike (the period is two of them). */
-    display = period / 2;
+    /* The display's own refresh where the host knows it (a Mac: four a
+     * period at 120 Hz), else half the period under GDL_INTERPOLATE and
+     * with it off alike (the period is two of them). */
+    display = gdl_clock_vblank_interval_us();
+    if (!display || display > period / 2)
+        display = period / 2;
+#if SWAP_NO_VBLANK
     vsync_start_us = gdl_vsync_next_vblank(now + VSYNC_GRACE_US, vblank, display);
+#else
+    /* A swap that waits for its vblank returns just after the one that
+     * shows the picture: that vblank, the nearest, starts the frame. The
+     * next one on, as on the Switch, started every frame a refresh or two
+     * late (50 ms frames at 120 Hz on a Mac). */
+    vsync_start_us = gdl_vsync_next_vblank(now + VSYNC_GRACE_US > display / 2 ? now + VSYNC_GRACE_US - display / 2 : 0,
+                                           vblank, display);
+#endif
     deadline_us = vsync_start_us + period - vsync_lead_us;
     wait_end_us = 0;
     mid_due_us = vsync_start_us + MID_AFTER_US;
@@ -319,8 +350,10 @@ static DWORD mid_frame(DWORD ticks)
             mid_wait = 0;
             gdl_platform_mid_frame();
             /* Past the vblank after: the in-between frame missed its
-             * vblank, so the held frame's swap waited for it. */
-            if (gdl_clock_us() - mid_due_us > HELD_LATE_US)
+             * vblank, so the held frame's swap waited for it. Where swaps
+             * wait for their vblank (a Mac) the held frame's always does,
+             * so this says nothing there. */
+            if (SWAP_NO_VBLANK && gdl_clock_us() - mid_due_us > HELD_LATE_US)
                 held_late++;
         }
         return ticks;
@@ -333,6 +366,14 @@ static DWORD mid_frame(DWORD ticks)
         gdl_platform_mid_frame();
     }
     return ticks;
+}
+
+void gdl_timer_mid_frame_now(void)
+{
+    if (gdl_config.interpolate && mid_wait) {
+        mid_wait = 0;
+        gdl_platform_mid_frame();
+    }
 }
 
 static DWORD tick_count(void);
@@ -361,12 +402,18 @@ DWORD WINAPI GetTickCount(void)
         spin_last_us = now;
     }
 
-    return gdl_config.interpolate && mid_wait ? mid_frame(t) : t;
+    /* A netplay session runs the fixed clock, whose ticks race through the
+     * wait: its frame hold shows the held frame instead, in real time. */
+    return gdl_config.interpolate && mid_wait && !gdl_net_active() ? mid_frame(t) : t;
 }
+
+/* tick_count's fixed-clock state: the frame it last counted in and the
+ * count it gave. File statics so a rollback snapshot can hold them
+ * (gdl_timer_sim_state). */
+static uint64_t tick_last_frame = (uint64_t)-1, tick_last_ms;
 
 static DWORD tick_count(void)
 {
-    static uint64_t last_frame = (uint64_t)-1, last_ms;
     uint64_t now = gdl_clock_us() / 1000u;
 
     if (!gdl_config.fixed_clock) {
@@ -385,10 +432,93 @@ static DWORD tick_count(void)
      * on the tick count (the pad manager polls for 1000 ms at start). Each
      * further call in the same frame moves on 1 ms; the count never goes
      * back, and holds until the clock catches up. */
-    if (gdl_clock_frame() == last_frame)
-        last_ms = now > last_ms + 1 ? now : last_ms + 1;
+    if (gdl_clock_frame() == tick_last_frame)
+        tick_last_ms = now > tick_last_ms + 1 ? now : tick_last_ms + 1;
     else
-        last_ms = now > last_ms ? now : last_ms;
-    last_frame = gdl_clock_frame();
-    return (DWORD)last_ms;
+        tick_last_ms = now > tick_last_ms ? now : tick_last_ms;
+    tick_last_frame = gdl_clock_frame();
+    return (DWORD)tick_last_ms;
+}
+
+/* Waits on the sound side take no game time, in a netplay session or with
+ * GDL_WAITS_FREE=1. The game spins on the tick count while a sound bank
+ * loads or the music stream stops; on the fixed clock each call moves the
+ * count on 1 ms, so how long the sound side took became game time, and the
+ * sound side runs on each console's own mixer: two consoles in lockstep
+ * could end a load with different clocks, then different seeds, a desync.
+ * src/game/patches.txt brackets those loops; at the end the tick count goes
+ * back to where it was, and the game reads it again at the next frame.
+ *
+ * GDL_WAIT_SPIN=N (tests): each such wait first spins N more times, as a
+ * slower sound side would; with waits free the run must not change. */
+static int waits_env = -1, wait_spin, hold_depth;
+static uint64_t hold_frame, hold_ms;
+
+static int waits_free(void)
+{
+    if (waits_env < 0) {
+        /* One at a time: SDL_getenv may hand back the same buffer. */
+        const char *e = SDL_getenv("GDL_WAITS_FREE");
+        waits_env = e && SDL_atoi(e) > 0;
+        e = SDL_getenv("GDL_WAIT_SPIN");
+        wait_spin = e ? SDL_atoi(e) : 0;
+    }
+    return (waits_env || gdl_config.net) && gdl_config.fixed_clock;
+}
+
+void gdl_timer_wait_begin(void)
+{
+    int free_now = waits_free();
+    if (free_now && hold_depth++ == 0) {
+        hold_frame = tick_last_frame;
+        hold_ms = tick_last_ms;
+    }
+    for (int i = 0; i < wait_spin; i++)
+        tick_count();
+}
+
+/* Rollback (src/game/rollback.c): a jump back to the main loop's top may
+ * leave from inside a wait; none is open after it. */
+void gdl_timer_wait_reset(void)
+{
+    hold_depth = 0;
+}
+
+void gdl_timer_wait_end(void)
+{
+    if (!waits_free() || !hold_depth)
+        return;
+    if (--hold_depth == 0) {
+        tick_last_frame = hold_frame;
+        tick_last_ms = hold_ms;
+    }
+}
+
+/* Rollback (src/game/netstate.c): what the game sees of the timers and the
+ * tick count on the fixed clock, copied out (restore 0) or back (1). In one
+ * process only: the timers hold the game's callback pointers. Returns the
+ * bytes it takes, or 0 when cap is too small. */
+static void sim_copy(unsigned char **p, void *x, size_t n, int restore)
+{
+    if (restore)
+        memcpy(x, *p, n);
+    else
+        memcpy(*p, x, n);
+    *p += n;
+}
+
+size_t gdl_timer_sim_state(void *buf, size_t cap, int restore)
+{
+    size_t need = sizeof(timers) + sizeof(next_id) + sizeof(tick_last_frame) + sizeof(tick_last_ms);
+    unsigned char *p = (unsigned char *)buf;
+
+    if (cap < need)
+        return 0;
+    SDL_AtomicLock(&timer_lock);
+    sim_copy(&p, timers, sizeof(timers), restore);
+    sim_copy(&p, &next_id, sizeof(next_id), restore);
+    SDL_AtomicUnlock(&timer_lock);
+    sim_copy(&p, &tick_last_frame, sizeof(tick_last_frame), restore);
+    sim_copy(&p, &tick_last_ms, sizeof(tick_last_ms), restore);
+    return need;
 }

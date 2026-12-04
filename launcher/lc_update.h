@@ -20,6 +20,11 @@ typedef struct LcUpdate {
     GdlRelease rel;
 } LcUpdate;
 
+/* macOS (docs/macos.md): the release's one asset for the Mac, the app zipped
+ * with ditto, and the app's name in it and on disk. */
+#define LC_MAC_ASSET "legacy-unbound-macos-arm64.zip"
+#define LC_MAC_APP "Legacy Unbound.app"
+
 /* The release files the PC install may take, and nothing else. */
 extern const char *const lc_update_files[];
 

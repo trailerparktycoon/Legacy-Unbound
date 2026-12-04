@@ -90,6 +90,15 @@ typedef int (*GdlHttpProgress)(void *user, long long got, long long total);
  * in err. */
 int gdl_http_get(const char *url, const char *accept, const char *token, const char *save_path, char **body,
                  size_t *len, GdlHttpProgress progress, void *user, char *err, int errsz);
+/* One request to url with no redirects followed and no token: a POST of
+ * data (n bytes) when data is given, else a GET. headers are more header
+ * lines ("Name: value\r\n" each; may be NULL). *status is the HTTP status
+ * (0 when there was no answer) and *body (malloc'd, NUL-terminated, at
+ * most 64 KB) the answer whatever its status, so an error's own text can
+ * be read. 0 when an answer came, else why in err. The problem reports
+ * (src/report) send with it. */
+int gdl_http_post(const char *url, const char *headers, const void *data, size_t n, int *status, char **body,
+                  size_t *len, char *err, int errsz);
 /* Whether a token may go to url: https and the host api.github.com. */
 int gdl_http_token_allowed(const char *url);
 /* Whether this build has HTTP at all (the Switch without switch-curl
@@ -133,6 +142,19 @@ int gdl_update_self_download(const GdlRelease *r, const char *name, const char *
  * file is removed on its next start). Puts target back if the move fails.
  * 0 on success. */
 int gdl_update_replace(const char *target, const char *newfile, char *err, int errsz);
+
+/* The Linux folder build (src/update/update_linux.c; Linux only): the
+ * release's tarball downloaded into install_dir/update/, checked against
+ * SHA256SUMS, unpacked with the system's tar and its entries checked; then
+ * gdl, gdl-launcher, lib/ and the licence texts it has are swapped in,
+ * everything put back if one fails. Nothing else in install_dir (the
+ * disc, gdl.iso, saves, settings) is touched. applied lists the names
+ * installed. 0 on success. */
+#define GDL_UPDATE_LINUX_ASSET "legacy-unbound-linux-x86_64.tar.gz"
+int gdl_update_linux_apply(const GdlRelease *r, const char *install_dir, const char *token,
+                           GdlHttpProgress progress, void *user, char *applied, int appliedsz, char *err, int errsz);
+/* What an earlier update left: install_dir/update/ and the .old names. */
+void gdl_update_linux_cleanup(const char *install_dir);
 
 #ifdef __cplusplus
 }

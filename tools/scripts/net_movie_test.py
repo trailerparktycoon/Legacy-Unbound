@@ -20,6 +20,17 @@ import re
 import subprocess
 import sys
 
+# No console window for any child on Windows (the runs are headless; a
+# console app started from a windowless parent would open one).
+if os.name == "nt":
+    _popen_init = subprocess.Popen.__init__
+
+    def _no_window(self, *args, **kwargs):
+        kwargs.setdefault("creationflags", 0x08000000)  # CREATE_NO_WINDOW
+        _popen_init(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = _no_window
+
 WT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCR = os.path.join(WT, "tools", "scripts")
 

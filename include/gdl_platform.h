@@ -51,10 +51,18 @@ const char *gdl_setting_default(const char *env);
 /* gdl_setting, or the default when neither the environment nor the file
  * sets it (a new or unwritable gdl.ini, a setting the file predates). */
 const char *gdl_setting_or_default(const char *env);
+/* The online server: GDL_NET_SERVER, else [net] server, else the build's
+ * own (GDL_DEFAULT_SERVER in gdl_server.h, when the file has none or there
+ * is no file). NULL when online play is off: the value is off or empty. */
+const char *gdl_net_server(void);
 /* The settings file in use, or "" when none (headless runs). */
 const char *gdl_config_path(void);
 /* 1 if the last gdl_config_load found no file and wrote a new one. */
 int gdl_config_is_new(void);
+/* 1 in the Switch build: its gdl.ini files before version 4 had the old
+ * default interpolate = 0 written out, which a load turns into 1. Tests
+ * set it to check that migration on any host. */
+extern int gdl_config_old_interp_off;
 
 /* The settings table, for the launcher (launcher/), which edits the same
  * file and so can never offer a setting the game doesn't read. */
@@ -84,6 +92,10 @@ void gdl_platform_shutdown(void);
 /* Pumps events; returns 0 once the window is closed. Alt+Enter and F11
  * toggle fullscreen here and never reach the pad layer. */
 int gdl_platform_poll(void);
+/* Sees each event gdl_platform_poll pumps (an SDL_Event pointer) before
+ * anything else; nonzero keeps it from the pads. The start screen's text
+ * box takes typed text this way (src/game/net_screen.c). NULL: none. */
+extern int (*gdl_event_hook)(const void *ev);
 
 /* Desktop fullscreen on or off. The game image keeps its aspect either way,
  * letterboxed in the window (gdl_d3d_present). Headless runs only resize
@@ -99,6 +111,10 @@ void gdl_platform_end_frame(void);
 /* GDL_INTERPOLATE: shows the game's frame held back at the last frame end,
  * if any; GetTickCount calls it half a frame on. */
 void gdl_platform_mid_frame(void);
+/* GDL_FRAME_STATS: pictures sent to the window since the last call, with
+ * the sum and the worst of the times between them (us) and how many of
+ * those were over 25 ms (a picture missed at 60 fps); clears them. */
+unsigned gdl_platform_picture_stats(uint64_t *sum_us, uint64_t *worst_us, unsigned *over);
 extern void (*gdl_frame_hook)(void);
 /* Set by the game builds (src/game/entry.c), whose own loop never calls
  * gdl_platform_poll: the frame end pumps the events then, so pads, the
@@ -135,6 +151,18 @@ int gdl_gl_ready(void);
 void gdl_gl_begin_frame(int width, int height);
 /* The window's framebuffer as last drawn, to a binary PPM. 0 on success. */
 int gdl_gl_save_window(const char *path, int width, int height);
+/* The same as RGB bytes, bottom row first. 0 on success. */
+int gdl_gl_read_window(void *rgb, int width, int height);
+/* Around SDL_GL_SwapWindow: the window's framebuffer bound for drawing,
+ * then the one that was. Apple's GL shows black for a swap made with a
+ * framebuffer object bound for drawing. */
+unsigned gdl_gl_swap_begin(void);
+void gdl_gl_swap_end(unsigned was);
+/* GDL_CAPTURE (src/platform/sdl/capture.c): each picture shown, read
+ * before its swap; mid is 1 for GDL_INTERPOLATE's held game frame. */
+void gdl_capture_picture(int width, int height, int mid);
+/* GDL_CAPTURE_WAV: one frame's mix as it is made (S16 stereo, 48 kHz). */
+void gdl_capture_audio(const int16_t *frames, unsigned count);
 /* The D3D back buffer's size in GL pixels: the game's 640x480 times the
  * internal scale. Returns 0 when there is no device. */
 int gdl_gl_back_buffer_size(int *w, int *h);
@@ -161,15 +189,24 @@ void gdl_clock_resume(void);
 /* Takes time the process spent frozen, found afterwards, out of the real
  * clock. */
 void gdl_clock_skip_us(uint64_t us);
+/* After a skip: the frame timing's own times move back with the clock
+ * (src/platform/xdk/xapi/timer.c). */
+void gdl_timer_clock_skipped(uint64_t us);
 /* The display's frame period under vsync (gdl_platform_set_vsync), or 0. */
 void gdl_clock_set_vsync(uint64_t period_us);
 uint64_t gdl_clock_vsync_us(void);
 /* The display's vblanks, where the host can see them (the Switch,
- * nx_vsync.c, from its own thread): gdl_clock_note_vblank at each one,
- * gdl_clock_forget_vblank when they stop. gdl_clock_last_vblank_us gives
+ * nx_vsync.c, and a Mac, mac_vsync.c, from their own threads):
+ * gdl_clock_note_vblank at each one, or gdl_clock_note_vblank_at with the
+ * vblank's own time as a performance count, gdl_clock_forget_vblank when
+ * they stop. gdl_clock_vblank_interval_us is the display's refresh where
+ * the host knows it, else 0 (half the frame period is assumed). gdl_clock_last_vblank_us gives
  * the last one on gdl_clock_us's scale and returns 1, or returns 0 with
  * none known. */
 void gdl_clock_note_vblank(void);
+void gdl_clock_note_vblank_at(uint64_t count);
+void gdl_clock_set_vblank_interval_us(uint64_t us);
+uint64_t gdl_clock_vblank_interval_us(void);
 void gdl_clock_forget_vblank(void);
 int gdl_clock_last_vblank_us(uint64_t *us);
 
@@ -194,10 +231,43 @@ void gdl_audio_mix(void *stream, int len);
 void gdl_audio_frame(void);
 /* audio: times the device ran dry since the start (a gap heard). */
 unsigned long gdl_audio_dry_count(void);
+/* pad: a bot's say over a port's state (src/game/trailer_bot.c, GDL_BOT).
+ * Called on every XInputGetState outside netplay, after the script or the
+ * controller; returns 1 when it set the state. Null when no bot runs. */
+typedef int (*GdlPadBotFn)(int port, unsigned long long frame, uint16_t *buttons, uint8_t analog[8],
+                           int16_t *lx, int16_t *ly, int16_t *rx, int16_t *ry);
+extern GdlPadBotFn gdl_pad_bot_hook;
+/* pad: rollback's say over a port's state (src/game/rollback.c), after the
+ * bot's: a remote player's predicted or known pad. */
+extern GdlPadBotFn gdl_pad_rollback_hook;
+/* pad: rollback's say over whether a port has a player at `frame` (the
+ * session's answer, or the pad script's, in `connected`): returns the
+ * presence the frame runs with. A frame not final yet keeps the presence of
+ * the last frame known, as its pads are predicted; rollback.c compares it
+ * with the final one. Null outside rollback. */
+typedef int (*GdlPadPresenceFn)(int port, unsigned long long frame, int connected);
+extern GdlPadPresenceFn gdl_pad_presence_hook;
+
 /* pad: every SDL event gdl_platform_poll sees (an SDL_Event pointer). */
 void gdl_pad_event(const void *sdl_event);
+
+/* GDL_VPAD (src/platform/sdl/vpad.c): virtual controllers and keys for
+ * tests. gdl_vpad_keys is the keyboard state for player 1 while it runs
+ * (NULL otherwise). */
+void gdl_vpad_init(void);
+void gdl_vpad_frame(void);
+int gdl_vpad_on(void);
+const uint8_t *gdl_vpad_keys(int *nkeys);
+/* timer: a wait on the sound side (src/game/patches.txt) begins and ends;
+ * in a netplay session or with GDL_WAITS_FREE=1 it takes no game time. */
+void gdl_timer_wait_begin(void);
+void gdl_timer_wait_end(void);
 /* timer: once per frame before the clock advances (timeSetEvent). */
 void gdl_timer_frame(void);
+/* timer: GDL_INTERPOLATE's held frame to the window now, if it is still
+ * held. In a netplay session the frame's hold (net.c) calls this half way,
+ * in real time, in place of the tick count's half way. */
+void gdl_timer_mid_frame_now(void);
 /* timer: the game time that has passed elapsed_us into a frame under
  * vsync with this period. The game's 34 ms wait ends 3 ms before the
  * vblank the frame is due at, then the count holds at 34 ms so the swap

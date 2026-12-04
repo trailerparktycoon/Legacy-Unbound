@@ -44,7 +44,17 @@ samples or emulator code. The findings below came from the player's
   resource's release). Both 3,000-frame replays stay pixel-identical. On
   the owner's Switch it halved the pad replay (392 s to 192 s uncapped),
   and on the PC it went from 31.8 s to 18.1 s. `GDL_GFX_BATCH=0` turns
-  batching off. Quad lists and quad strips become indexed
+  batching off. About half of what still broke a batch was stage 0's
+  texture (or palette) alone, so a batch now also takes draws that differ
+  only there: up to 8 textures, each on its own unit (slot 0 on unit 0,
+  the others after the four stages'), in up to 16 runs of draws. Its key
+  has `tex0_slots` set; the vertex shader finds its run from
+  `gl_VertexID` against the runs' first vertices, and the fragment shader
+  samples that slot's texture with `textureGrad` (derivatives taken
+  before the branch). A texture already in the batch under another
+  palette ends it, since a texture has one upload at a time. On A1 with
+  `GDL_INTERPOLATE` it took the GL submits from about 430 a frame to 230,
+  pictures unchanged; `GDL_GFX_BATCH_TEX=0` turns it off. Quad lists and quad strips become indexed
   triangles (`gdl_prim_expand`), polygons become fans. Pretransformed
   (`XYZRHW`) vertices are mapped from pixels to clip space in the shader.
   The common Xbox set is there: DrawVertices, DrawIndexedVertices,

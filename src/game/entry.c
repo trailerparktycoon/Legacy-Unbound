@@ -25,7 +25,11 @@
 
 #include "datafill.h"
 #include "gdl_net.h"
+#include "gdl_netstate.h"
 #include "gdl_platform.h"
+#include "gdl_update.h"
+#include "gdl_rt.h"
+#include "gdl_run.h"
 #ifdef __SWITCH__
 void gdl_nx_memory(uint64_t *used, uint64_t *total); /* nx_init.c */
 #endif
@@ -33,7 +37,10 @@ void gdl_nx_memory(uint64_t *used, uint64_t *total); /* nx_init.c */
 int gdl_xbox_main(void);
 void gdl_watchdog_start(void); /* watchdog.c: GDL_WATCHDOG */
 void gdl_player_watch(unsigned long long frame); /* player_watch.c: GDL_PLAYERS */
+void gdl_trailer_bot_init(void);                 /* trailer_bot.c: GDL_BOT */
 void gdl_statehash_frame(uint64_t frame); /* statehash.c: GDL_STATEHASH */
+void gdl_rollback_frame(uint64_t frame); /* rollback.c: GDL_ROLLBACK_SIM */
+void gdl_rollback_init(void);
 uint64_t gdl_statehash_now(void);         /* statehash.c: netplay's desync check */
 void gdl_statehash_write_dump(const char *path, uint64_t frame); /* statehash.c */
 
@@ -64,6 +71,7 @@ static void shot(uint64_t f)
             want = 1;
     if (!want || !gdl_gl_ready() || !gdl_gl_back_buffer_size(&w, &h))
         return;
+    gdl_rt_release(); /* read here, on this thread */
     if (!read_pixels)
         read_pixels = (ReadPixels)SDL_GL_GetProcAddress("glReadPixels");
     px = malloc((size_t)w * h * 3 * 2);
@@ -160,6 +168,15 @@ static void frame_stats(uint64_t f)
                    "new picture, %u held late; GPU wait %.2f ms a frame\n",
                    (unsigned long long)f, shown_sum / 1000.0 / shown_n, shown_worst / 1000.0, shown_over, shown_n,
                    shown_rep + (late - late_last), late - late_last, (gdl_gpu_wait_us - gpu_last) / 1000.0 / shown_n);
+        {
+            uint64_t psum, pworst;
+            unsigned pover, pn = gdl_platform_picture_stats(&psum, &pworst, &pover);
+            if (pn && psum)
+                printf("gdl: pictures to the window to %llu: %u, mean %.2f ms (%.1f fps), worst %.2f ms, %u over "
+                       "25 ms\n",
+                       (unsigned long long)f, pn, psum / 1000.0 / pn, 1e6 * pn / (double)psum, pworst / 1000.0,
+                       pover);
+        }
         late_last = late;
         gpu_last = gdl_gpu_wait_us;
         shown_sum = shown_worst = 0;
@@ -181,7 +198,10 @@ static void on_frame(void)
         *(volatile int *)(uintptr_t)8 = 0;
     }
     gdl_player_watch(f);
+    gdl_trailer_bot_init();
     shot(f);
+    gdl_netstate_frame(f);
+    gdl_rollback_frame(f);
     gdl_statehash_frame(f);
     if (f % 600 == 0) {
         printf("gdl: frame %llu (%.1f s wall)\n", (unsigned long long)f,
@@ -205,20 +225,33 @@ static void on_frame(void)
 
 int gdl_game_main(int argc, char **argv)
 {
+    extern const char *gdl_fatal_version; /* fatal_log.c's fatal.txt */
     int rc;
 
+    gdl_fatal_version = gdl_version();
     (void)argc;
     (void)argv; /* the Xbox main builds GauntletMain's arguments itself */
 #ifdef _WIN32
     {
         void gdl_win_reserve_low(void); /* win_crash.c: the 64-bit Windows build */
+        void gdl_win_profile_start(void); /* win_profile.c: GDL_PROFILE */
         gdl_win_reserve_low();
+        gdl_win_profile_start();
     }
+#elif defined(__linux__)
+    {
+        void gdl_linux_reserve_low(void); /* linux_crash.c: the 64-bit Linux build */
+        gdl_linux_reserve_low();
+    }
+#elif defined(__SWITCH__)
+    gdl_run_prune(); /* the newest crash and desync reports (gdl_run.h) */
 #endif
     gdl_watchdog_start();
     start_ms = SDL_GetTicks64();
     crash_frame = getenv("GDL_CRASH_TEST") ? strtoull(getenv("GDL_CRASH_TEST"), NULL, 0) : 0;
     gdl_frame_hook = on_frame;
+    gdl_netstate_init(); /* GDL_NETSTATE_BENCH (netstate.c) */
+    gdl_rollback_init(); /* GDL_ROLLBACK (rollback.c), before a session's lobby */
     /* The game's loop never calls gdl_platform_poll; the frame end does. */
     gdl_platform_end_frame_polls = 1;
     gdl_net_hash = gdl_statehash_now;

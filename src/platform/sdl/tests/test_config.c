@@ -4,6 +4,7 @@
  *
  *     platform_config <scratch folder> */
 #include "gdl_platform.h"
+#include "gdl_server.h"
 #include "gdl_video_options.h"
 
 #include <stdio.h>
@@ -37,7 +38,7 @@ static void set_env(const char *name, const char *value)
 
 static int file_has(const char *path, const char *text)
 {
-    char buf[4096];
+    static char buf[65536];
     size_t n;
     FILE *f = fopen(path, "r");
 
@@ -119,6 +120,15 @@ int main(int argc, char **argv)
     CHECK(gdl_config.scale == 1);
     CHECK(gdl_config.volume == 100);
     CHECK(!gdl_config.aspect_auto && gdl_config.aspect == 0.0f); /* the game's own 4:3 */
+    /* The online server: the build's own when nothing names one, off
+     * turning it off. */
+    set_env("GDL_NET_SERVER", "");
+    CHECK(gdl_net_server() && strcmp(gdl_net_server(), GDL_DEFAULT_SERVER) == 0);
+    set_env("GDL_NET_SERVER", "localhost:47475");
+    CHECK(gdl_net_server() && strcmp(gdl_net_server(), "localhost:47475") == 0);
+    set_env("GDL_NET_SERVER", "off");
+    CHECK(gdl_net_server() == NULL);
+    set_env("GDL_NET_SERVER", "");
     CHECK((f = fopen(path, "r")) == NULL);
     if (f)
         fclose(f);
@@ -128,30 +138,48 @@ int main(int argc, char **argv)
     gdl_config_load();
     CHECK(strcmp(gdl_config_path(), path) == 0);
     CHECK(file_has(path, "[video]"));
-    CHECK(file_has(path, "scale = 0"));
+#ifdef __APPLE__
+#define SCALE_DEFAULT "3"
+#else
+#define SCALE_DEFAULT "0"
+#endif
+    CHECK(file_has(path, "scale = " SCALE_DEFAULT));
     CHECK(file_has(path, "aspect = auto"));
     CHECK(file_has(path, "[settings]"));
-    CHECK(file_has(path, "version = 3"));
+    CHECK(file_has(path, "version = 7"));
     CHECK(file_has(path, "delay = auto"));
     CHECK(file_has(path, "[audio]"));
     CHECK(file_has(path, "volume = 100"));
-    CHECK(gdl_config.scale == 0 && gdl_config.width == 0 && gdl_config.aspect_auto);
+    CHECK(gdl_config.scale == atoi(SCALE_DEFAULT) && gdl_config.width == 0 && gdl_config.aspect_auto);
     CHECK(gdl_config_is_new());
+#ifdef __APPLE__
+    /* A Mac draws on a render thread by default. */
+    CHECK(file_has(path, "render_thread = 1"));
+    CHECK(strcmp(gdl_setting_or_default("GDL_RENDER_THREAD"), "1") == 0);
+#endif
 
-    /* The launcher's edits: one setting saved, the rest kept. */
-    CHECK(strcmp(gdl_setting_saved("GDL_VSYNC"), "0") == 0);
-    CHECK(gdl_setting_save("GDL_VSYNC", "1") == 0);
+    /* The launcher's edits: one setting saved, the rest kept. Vsync is
+     * on by default on a Mac, off on the PC. */
+#ifdef __APPLE__
+#define VSYNC_DEFAULT "1"
+#define VSYNC_OTHER "0"
+#else
+#define VSYNC_DEFAULT "0"
+#define VSYNC_OTHER "1"
+#endif
+    CHECK(strcmp(gdl_setting_saved("GDL_VSYNC"), VSYNC_DEFAULT) == 0);
+    CHECK(gdl_setting_save("GDL_VSYNC", VSYNC_OTHER) == 0);
     CHECK(gdl_setting_save("GDL_NO_SUCH", "1") != 0);
-    CHECK(file_has(path, "vsync = 1"));
+    CHECK(file_has(path, "vsync = " VSYNC_OTHER));
     CHECK(file_has(path, "aspect = auto"));
     gdl_config_load();
     CHECK(!gdl_config_is_new());
-    CHECK(gdl_config.vsync == 1);
+    CHECK(gdl_config.vsync == (VSYNC_OTHER[0] == '1'));
     CHECK(gdl_setting_count() > 0 && strcmp(gdl_setting_at(1)->env, "GDL_FULLSCREEN") == 0);
-    CHECK(gdl_config.scale == 0 && gdl_config.width == 0 && gdl_config.aspect_auto);
+    CHECK(gdl_config.scale == atoi(SCALE_DEFAULT) && gdl_config.width == 0 && gdl_config.aspect_auto);
 
     /* A version 1 file wrote the old default, 4:3, out: that becomes auto,
-     * and the file says version 3. In a version 2 file 4:3 is a choice. */
+     * and the file says version 7. In a version 2 file 4:3 is a choice. */
     f = fopen(path, "w");
     CHECK(f != NULL);
     if (f) {
@@ -162,7 +190,7 @@ int main(int argc, char **argv)
     CHECK(gdl_config.aspect_auto && gdl_config.scale == 2);
     CHECK(file_has(path, "aspect = auto"));
     CHECK(file_has(path, "delay = auto"));
-    CHECK(file_has(path, "version = 3"));
+    CHECK(file_has(path, "version = 7"));
     /* A version 2 file: its 4:3 is a choice, its delay of 2 the old
      * default (version 3 made auto the default). */
     f = fopen(path, "w");
@@ -175,7 +203,7 @@ int main(int argc, char **argv)
     CHECK(!gdl_config.aspect_auto && gdl_config.aspect == 0.0f);
     CHECK(file_has(path, "aspect = 4:3"));
     CHECK(file_has(path, "delay = auto"));
-    CHECK(file_has(path, "version = 3"));
+    CHECK(file_has(path, "version = 7"));
     /* In a version 3 file a delay of 2 is a choice. */
     f = fopen(path, "w");
     CHECK(f != NULL);
@@ -186,6 +214,91 @@ int main(int argc, char **argv)
     gdl_config_load();
     CHECK(strcmp(gdl_setting("GDL_NET_DELAY"), "2") == 0);
     CHECK(file_has(path, "delay = 2"));
+    /* Version 3 and older: a Switch build's interpolate = 0 was its old
+     * default written out and becomes 1, once; on other hosts it was a
+     * choice (their default was 1) and stays. */
+    for (int sw = 0; sw < 2; sw++) {
+        gdl_config_old_interp_off = sw;
+        f = fopen(path, "w");
+        CHECK(f != NULL);
+        if (f) {
+            fprintf(f, "[settings]\nversion = 3\n[video]\ninterpolate = 0\n");
+            fclose(f);
+        }
+        gdl_config_load();
+        CHECK(gdl_config.interpolate == sw);
+        CHECK(file_has(path, sw ? "interpolate = 1" : "interpolate = 0"));
+        CHECK(file_has(path, "version = 7"));
+        /* At version 4 a 0 is the player's choice: kept. */
+        CHECK(gdl_setting_save("GDL_INTERPOLATE", "0") == 0);
+        gdl_config_load();
+        CHECK(gdl_config.interpolate == 0);
+        CHECK(file_has(path, "interpolate = 0"));
+    }
+    /* Before version 6 a Mac build wrote its old default vsync = 0 out:
+     * it becomes 1 there, once; elsewhere 0 is still the default. At
+     * version 6 a 0 is the player's choice. */
+    f = fopen(path, "w");
+    CHECK(f != NULL);
+    if (f) {
+        fprintf(f, "[settings]\nversion = 5\n[video]\nvsync = 0\n");
+        fclose(f);
+    }
+    gdl_config_load();
+    CHECK(file_has(path, "vsync = " VSYNC_DEFAULT));
+    CHECK(file_has(path, "version = 7"));
+    CHECK(gdl_setting_save("GDL_VSYNC", "0") == 0);
+    gdl_config_load();
+    CHECK(file_has(path, "vsync = 0"));
+    /* Before version 7 a Mac build wrote its old default scale = 0 out:
+     * it becomes 3 there, once; elsewhere 0 is still the default. At
+     * version 7 a 0 is the player's choice. */
+    f = fopen(path, "w");
+    CHECK(f != NULL);
+    if (f) {
+        fprintf(f, "[settings]\nversion = 6\n[video]\nscale = 0\n");
+        fclose(f);
+    }
+    gdl_config_load();
+    CHECK(file_has(path, "scale = " SCALE_DEFAULT));
+    CHECK(gdl_config.scale == atoi(SCALE_DEFAULT));
+    CHECK(gdl_setting_save("GDL_SCALE", "0") == 0);
+    gdl_config_load();
+    CHECK(file_has(path, "scale = 0"));
+    CHECK(gdl_config.scale == 0);
+    /* Before version 5 the server was written out empty, the old default
+     * (none): it becomes the project's server, once. From 5 on, empty or
+     * off is the player's choice (online play off); a name is used as it
+     * is (looked up when online play starts). */
+    f = fopen(path, "w");
+    CHECK(f != NULL);
+    if (f) {
+        fprintf(f, "[settings]\nversion = 4\n[net]\nserver =\n");
+        fclose(f);
+    }
+    gdl_config_load();
+    CHECK(gdl_net_server() && strcmp(gdl_net_server(), GDL_DEFAULT_SERVER) == 0);
+    CHECK(file_has(path, "server = " GDL_DEFAULT_SERVER "\n"));
+    CHECK(file_has(path, "version = 7"));
+    CHECK(gdl_setting_save("GDL_NET_SERVER", "") == 0);
+    gdl_config_load();
+    CHECK(gdl_net_server() == NULL);
+    CHECK(file_has(path, "server = \n"));
+    CHECK(gdl_setting_save("GDL_NET_SERVER", "OFF") == 0);
+    gdl_config_load();
+    CHECK(gdl_net_server() == NULL);
+    CHECK(gdl_setting_save("GDL_NET_SERVER", "relay.example.test") == 0);
+    gdl_config_load();
+    CHECK(gdl_net_server() && strcmp(gdl_net_server(), "relay.example.test") == 0);
+    set_env("GDL_NET_SERVER", "localhost:47475"); /* the environment wins */
+    CHECK(gdl_net_server() && strcmp(gdl_net_server(), "localhost:47475") == 0);
+    set_env("GDL_NET_SERVER", "");
+    CHECK(gdl_setting_save("GDL_NET_SERVER", "") == 0);
+#ifdef __SWITCH__
+    gdl_config_old_interp_off = 1;
+#else
+    gdl_config_old_interp_off = 0;
+#endif
     f = fopen(path, "w");
     CHECK(f != NULL);
     if (f) {

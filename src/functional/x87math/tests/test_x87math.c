@@ -32,7 +32,10 @@ int main(void)
     CHECK(is(xcrt_acos_x87(1.5), 0xFFFF, 0xC000000000000000ull));      /* indefinite */
     CHECK(xcrt_fmod_d(5.5, 2.0) == 1.5 && xcrt_fmod_d(-5.5, 2.0) == -1.5);
     CHECK(xcrt_fmod_d(1e300, 3.0) == fmod(1e300, 3.0));
-    CHECK(fabs(xcrt_sin_d(0.5) - sin(0.5)) < 1e-16 && fabs(xcrt_acos_d(0.3) - acos(0.3)) < 1e-16);
+    /* Against the host's libm, which may round differently: within 1 ulp
+     * (Apple's acos(0.3) is 1 ulp from glibc's and the x87's). */
+    CHECK(fabs(xcrt_sin_d(0.5) - sin(0.5)) < 1e-16 &&
+          fabs(xcrt_acos_d(0.3) - acos(0.3)) <= nextafter(acos(0.3), 2.0) - acos(0.3));
     printf("test_x87math: %s\n", failed ? "FAIL" : "PASS");
     return failed != 0;
 }

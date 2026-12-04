@@ -13,6 +13,7 @@
 #include "ui_draw.h"
 #include "ui_font.h"
 #include "ui_icon.h"
+#include "ui_report.h"
 #include "ui_scene.h"
 
 #include <SDL.h>
@@ -22,6 +23,25 @@
 #include <string.h>
 #include "gdl_texpack.h"
 #include "third_party/stb_image_write.h"
+
+/* What the launcher calls the machine it runs on ("this PC" reads right
+ * on a Linux machine or a Steam Deck too), and the port it is. */
+#ifdef __APPLE__
+#define LC_HERE "Mac"
+#define LC_HERE_CAPS "MAC"
+#define LC_PORT "Mac"
+#define LC_PORT_CAPS "MAC"
+#elif defined(__linux__)
+#define LC_HERE "PC"
+#define LC_HERE_CAPS "PC"
+#define LC_PORT "Linux"
+#define LC_PORT_CAPS "LINUX"
+#else
+#define LC_HERE "PC"
+#define LC_HERE_CAPS "PC"
+#define LC_PORT "PC"
+#define LC_PORT_CAPS "PC"
+#endif
 
 #define LW 960.0f
 #define LH 600.0f
@@ -70,6 +90,7 @@ enum {
     ID_MODAL_YES,
     ID_MODAL_NO,
     ID_SIDE_TITLE,
+    ID_REPORT,
     ID_HD_MODEL,
     ID_HD_USE,
     ID_HD_FETCH,
@@ -226,7 +247,11 @@ static struct {
     int rv_folder, rv_tex, rv_thumb0;
     float rv_cx, rv_cy;
     int rv_picking, rv_group, rv_pick_page, rv_pick_first;
+    /* "Report a problem" (docs/report.md): its pages over the window. */
+    int report_on, report_opened;
 } st;
+
+static UiReport report;
 
 static Hit hits[MAX_HITS], last_hits[MAX_HITS];
 static int nhits, nlast_hits;
@@ -349,7 +374,11 @@ static int row_recommended(int r)
     case ROW_SIZE: return 0;   /* the largest 640x480 multiple that fits */
     case ROW_ASPECT: return 0; /* auto: as wide as the window or screen */
     case ROW_VSYNC: return lc_vsync_fps(st.hw.hz) > 0.0 ? 1 : 0;
+#ifdef __APPLE__
+    case ROW_SCALE: return 3; /* 3x: a Mac's GL has no time for 4x (docs/macos.md) */
+#else
     case ROW_SCALE: return 0;
+#endif
     case ROW_FILTER: return 0;
     case ROW_ANISO: return 4;  /* 16x */
     case ROW_MSAA: return 2;   /* 4x */
@@ -443,6 +472,17 @@ static void upd_poll(void)
     if (s == upd_seen)
         return;
     upd_seen = s;
+    if (s == LU_AVAILABLE && getenv("GDL_UPDATE_TEST_APPLY") && !lc_update_notify_only()) {
+        /* Tests (update_e2e_mac.py --gui): as if Update were clicked, once;
+         * the launcher it starts again doesn't. */
+#ifdef _WIN32
+        _putenv("GDL_UPDATE_TEST_APPLY=");
+#else
+        unsetenv("GDL_UPDATE_TEST_APPLY");
+#endif
+        upd_start();
+        return;
+    }
     if (s == LU_DONE) {
         if (lc_update_restart(err, sizeof err) == 0)
             st.quit = 1;
@@ -539,7 +579,8 @@ static void open_folder(void)
     n = strlen(dir);
     while (n > 0 && dir[n - 1] != '/' && dir[n - 1] != '\\')
         dir[--n] = 0;
-    snprintf(url, sizeof url, "file:///%s", dir);
+    /* file:///C:/... on Windows; a POSIX path already starts with its /. */
+    snprintf(url, sizeof url, dir[0] == '/' ? "file://%s" : "file:///%s", dir);
     if (!dir[0] || SDL_OpenURL(url) != 0)
         modal_open("Something went wrong", "The settings folder couldn't be opened.", NULL, NULL);
 }
@@ -664,7 +705,7 @@ static void sidebar(UiCanvas *c)
     ui_rect(c, 0, 0, SIDE_W, LH, SIDE);
     ui_rect(c, SIDE_W - 1, 0, 1, LH, LINE);
     ui_text(c, UI_DISPLAY, 21, 24, 46, ACCENT, "Legacy Unbound");
-    ui_text(c, UI_REGULAR, 12, 24, 66, MUTED, "Fan-made PC port");
+    ui_text(c, UI_REGULAR, 12, 24, 66, MUTED, "Fan-made " LC_PORT " port");
     hit(ID_SIDE_TITLE, 14, 20, SIDE_W - 28, 56);
     for (i = 0; i < NPAGES; i++) {
         float y = 90 + 48 * i;
@@ -685,7 +726,7 @@ static void sidebar(UiCanvas *c)
 static void hero_title(UiCanvas *c)
 {
     /* Home's title is short, so the party on the road stays in view. */
-    static const char *const eyebrows[] = {"PC PORT", "SETTINGS", "SETTINGS", "FROM YOUR DISC"};
+    static const char *const eyebrows[] = {LC_PORT_CAPS " PORT", "SETTINGS", "SETTINGS", "FROM YOUR DISC"};
     static const char *const titles[] = {"Legacy Unbound", "Graphics", "Controls", "HD textures"};
     float k = (st.hero - HERO_PAGE) / (HERO_HOME - HERO_PAGE);
 
@@ -742,6 +783,104 @@ static void page_home(UiCanvas *c)
          exe[0] ? 1 : -1);
     snprintf(line, sizeof line, "%s", gdl_config_path()[0] ? gdl_config_path() : "No settings folder");
     card(c, ID_CARD + 2, x + 2 * (cw + 12), y, cw, "Settings", line, 0);
+    /* For when the game won't start, or went wrong: the same steps as the
+     * game's own (launcher/ui_report.c). */
+    y += 62 + 16;
+    w = button_w(c, "Report a problem", 13, 32);
+    button(c, ID_REPORT, x, y, w, 34, "Report a problem", 0, 13);
+}
+
+/* ---- reporting a problem (docs/report.md) ---- */
+
+static void report_open(void)
+{
+    const char *dirs[2];
+    LcHardware hw;
+
+    memset(&hw, 0, sizeof hw);
+    lc_hardware(&hw, !st.typical, st.typical);
+    /* Screenshots read nothing of this PC's. */
+    dirs[0] = st.typical ? NULL : lc_user_dir();
+    dirs[1] = NULL;
+    report.switch_buttons = 0;
+    report.keyboard = 1;
+    report.deck = strcmp(gdl_report_platform(), "steamdeck") == 0;
+    report.launcher = 1;
+    ui_report_open(&report, dirs, NULL, hw.renderer[0] ? hw.renderer : NULL, lc_user_dir(),
+                   gdl_report_url(gdl_setting("GDL_REPORT_URL")), 0);
+    printf("launcher: report: %d files\n", gdl_report_count(&report.rep));
+    st.report_on = 1;
+    st.report_opened = 0;
+    drop_close();
+    if (!st.typical)
+        SDL_StartTextInput();
+}
+
+static void report_end(void)
+{
+    ui_report_close(&report);
+    st.report_on = 0;
+    if (SDL_IsTextInputActive())
+        SDL_StopTextInput();
+}
+
+/* What a press on the report's pages led to. */
+static void report_after(int r)
+{
+    if (r == UI_REP_CLOSE)
+        report_end();
+    else if (r == UI_REP_OPEN_URL && SDL_OpenURL(report.url_full) != 0)
+        toast("No browser opened. The link is on the page.");
+}
+
+static void report_poll(void)
+{
+    if (!st.report_on)
+        return;
+    report.t = st.t;
+    ui_report_poll(&report);
+    /* Sent with the issue form: it opens in the browser, filled in, once. */
+    if (report.step == UI_REP_SENT && report.github && !st.report_opened) {
+        st.report_opened = 1;
+        if (!st.typical && SDL_OpenURL(report.url_full) != 0)
+            toast("No browser opened. The link is on the page.");
+    }
+    if (report.step != UI_REP_TYPE && SDL_IsTextInputActive())
+        SDL_StopTextInput();
+}
+
+/* The report's keys: typing on its first page; arrows, Enter and Escape. */
+static void report_key(const SDL_KeyboardEvent *k)
+{
+    SDL_Keycode sym = k->keysym.sym;
+    unsigned b = 0;
+
+    if (report.step == UI_REP_TYPE) {
+        if (sym == SDLK_BACKSPACE) {
+            ui_report_backspace(&report);
+            return;
+        }
+        if ((sym == SDLK_RETURN || sym == SDLK_KP_ENTER) && (k->keysym.mod & KMOD_SHIFT)) {
+            ui_report_type(&report, "\n");
+            return;
+        }
+    }
+    if (k->repeat)
+        return;
+    if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER)
+        b = report.step == UI_REP_TYPE ? UI_REP_B_START : UI_REP_B_OK;
+    else if (sym == SDLK_ESCAPE)
+        b = UI_REP_B_BACK;
+    else if (sym == SDLK_UP)
+        b = UI_REP_B_UP;
+    else if (sym == SDLK_DOWN)
+        b = UI_REP_B_DOWN;
+    else if (sym == SDLK_LEFT && report.step != UI_REP_TYPE)
+        b = UI_REP_B_LEFT;
+    else if (sym == SDLK_RIGHT && report.step != UI_REP_TYPE)
+        b = UI_REP_B_RIGHT;
+    if (b)
+        report_after(ui_report_input(&report, b));
 }
 
 static void page_header(UiCanvas *c, const char *title, const char *note)
@@ -786,15 +925,15 @@ static void page_graphics(UiCanvas *c)
     for (r = 0; r < nnotes; r++, ny += 18)
         ui_text(c, UI_REGULAR, 12, x0, ny, MUTED, notes[r]);
     if (st.hw.hz > 0)
-        snprintf(note, sizeof note, "For this PC: %s, on a %dx%d %d Hz screen.",
+        snprintf(note, sizeof note, "For this " LC_HERE ": %s, on a %dx%d %d Hz screen.",
                  st.hw.renderer[0] ? st.hw.renderer : "your graphics card", st.hw.screen_w, st.hw.screen_h,
                  st.hw.hz);
     else
-        snprintf(note, sizeof note, "For this PC: %s.", st.hw.renderer[0] ? st.hw.renderer : "unknown");
+        snprintf(note, sizeof note, "For this " LC_HERE ": %s.", st.hw.renderer[0] ? st.hw.renderer : "unknown");
     ui_text(c, UI_REGULAR, 12, x0, ny, MUTED,
             ui_fit_end(c, UI_REGULAR, 12, LW - x0 - 32, note, why[0], sizeof why[0]));
-    w = button_w(c, "Use the settings for this PC", 14, 44);
-    button(c, ID_RECOMMEND, x0, LH - 22 - 46, w, 46, "Use the settings for this PC", 1, 14);
+    w = button_w(c, "Use the settings for this " LC_HERE, 14, 44);
+    button(c, ID_RECOMMEND, x0, LH - 22 - 46, w, 46, "Use the settings for this " LC_HERE, 1, 14);
     button(c, ID_OPEN_FOLDER, x0 + w + 12, LH - 22 - 46, button_w(c, "Open the settings folder", 14, 44), 46,
            "Open the settings folder", 0, 14);
 }
@@ -962,7 +1101,11 @@ static void hd_start(int nx)
         if (lc_has_disc())
             modal_open("HD textures",
                        "HD textures are made from the files extracted from your disc, not from the disc "
+#ifdef __APPLE__
+                       "image. Extract them into a folder named disc next to Legacy Unbound.",
+#else
                        "image. Extract them into a folder named disc next to gdl-launcher.exe.",
+#endif
                        NULL, NULL);
         else
             card_help(0);
@@ -1073,7 +1216,8 @@ static void hd_click(int id)
         while (n > 0 && dir[n - 1] != '/' && dir[n - 1] != '\\')
             dir[--n] = 0;
         tp_mkdirs(dir);
-        snprintf(url, sizeof url, "file:///%s", dir);
+        /* file:///C:/... on Windows; a POSIX path already starts with its /. */
+    snprintf(url, sizeof url, dir[0] == '/' ? "file://%s" : "file:///%s", dir);
         if (SDL_OpenURL(url) != 0)
             modal_open("Something went wrong", "The folder couldn't be opened.", NULL, NULL);
         break;
@@ -1155,7 +1299,7 @@ static void hd_card(UiCanvas *c, int nx, float x, float y, float w, float h)
 
     ui_round_rect(c, x, y, w, h, 12, CARD);
     ui_round_frame(c, x, y, w, h, 12, 1, LINE);
-    ui_text_tracked(c, UI_BOLD, 12, 2, x + 18, y + 28, EYEBROW, nx ? "NINTENDO SWITCH" : "THIS PC");
+    ui_text_tracked(c, UI_BOLD, 12, 2, x + 18, y + 28, EYEBROW, nx ? "NINTENDO SWITCH" : "THIS " LC_HERE_CAPS);
     if (st.hd_count[nx] > 0) {
         hd_size(st.hd_bytes[nx], size, sizeof size);
         snprintf(line, sizeof line, "%d textures at %dx, %s", st.hd_count[nx], st.hd_scale[nx], size);
@@ -1167,7 +1311,7 @@ static void hd_card(UiCanvas *c, int nx, float x, float y, float w, float h)
     }
     if (nx)
         ui_text_wrap(c, UI_REGULAR, 12, x + 18, y + 76, w - 36, 17, MUTED,
-                     "2x, to fit the Switch's memory; cut from this PC's pack in seconds when there is one. "
+                     "2x, to fit the Switch's memory; cut from this " LC_HERE "'s pack in seconds when there is one. "
                      "Then copy the switch folder inside switch-sd to the root of the SD card: the game "
                      "finds switch/gdl/hd-textures.gtp there by itself.");
     else
@@ -1201,8 +1345,8 @@ static void hd_card(UiCanvas *c, int nx, float x, float y, float w, float h)
                    "Open the folder", 0, 13);
         }
     } else {
-        button(c, other ? ID_BLOCK : ID_HD_BUILD_PC, x + 18, by, button_w(c, "Build for this PC", 13, 32), 40,
-               "Build for this PC", !other, 13);
+        button(c, other ? ID_BLOCK : ID_HD_BUILD_PC, x + 18, by, button_w(c, "Build for this " LC_HERE, 13, 32), 40,
+               "Build for this " LC_HERE, !other, 13);
     }
 }
 
@@ -1809,7 +1953,7 @@ static void dropdown(UiCanvas *c)
     for (i = 0; i < n; i++) {
         float tw = ui_text_width(c, UI_BOLD, 13, ch[i].label) + 56;
         if (i == rec)
-            tw += ui_text_width_tracked(c, UI_BOLD, 11, 0.4f, "FOR THIS PC") + 26;
+            tw += ui_text_width_tracked(c, UI_BOLD, 11, 0.4f, "FOR THIS " LC_HERE_CAPS) + 26;
         if (tw > w)
             w = tw;
     }
@@ -1843,10 +1987,10 @@ static void dropdown(UiCanvas *c)
         }
         ui_text(c, i == cur ? UI_BOLD : UI_REGULAR, 13, ix + 34, iy + 21, TEXT, ch[i].label);
         if (i == rec) {
-            float tw = ui_text_width_tracked(c, UI_BOLD, 11, 0.4f, "FOR THIS PC");
+            float tw = ui_text_width_tracked(c, UI_BOLD, 11, 0.4f, "FOR THIS " LC_HERE_CAPS);
             float px = ix + iw - tw - 22;
             ui_round_rect(c, px, iy + 7, tw + 16, 18, 9, ui_alpha(ACCENT, 40.0f / 255));
-            ui_text_tracked(c, UI_BOLD, 11, 0.4f, px + 8, iy + 20, ACCENT, "FOR THIS PC");
+            ui_text_tracked(c, UI_BOLD, 11, 0.4f, px + 8, iy + 20, ACCENT, "FOR THIS " LC_HERE_CAPS);
         }
         hit(ID_OPTION + i, ix, iy, iw, rowh);
     }
@@ -1882,6 +2026,42 @@ static void modal(UiCanvas *c)
     }
 }
 
+#ifdef __APPLE__
+/* A Mac's window controls (docs/macos.md): close, minimise and zoom as the
+ * three lights at the top left, their glyphs shown while the pointer is
+ * over any of them, as the system's own title bar does. */
+#define MAC_LIGHTS_W 72.0f
+static void caption_buttons(UiCanvas *c)
+{
+    static const int ids[3] = {ID_CLOSE, ID_MIN, ID_MAX};
+    static const uint32_t fill[3] = {UI_RGB(255, 95, 87), UI_RGB(254, 188, 46), UI_RGB(40, 200, 64)};
+    static const uint32_t edge[3] = {UI_RGB(224, 68, 62), UI_RGB(222, 161, 35), UI_RGB(29, 173, 43)};
+    int over = st.hover == ID_CLOSE || st.hover == ID_MIN || st.hover == ID_MAX, i;
+
+    for (i = 0; i < 3; i++) {
+        float cx = 20 + 20 * i, cy = 14;
+        ui_circle(c, cx, cy, 6.5f, edge[i]);
+        ui_circle(c, cx, cy, 5.8f, fill[i]);
+        if (over) {
+            uint32_t g = UI_RGBA(0, 0, 0, 150);
+            if (i == 0) {
+                float p[] = {cx - 2.6f, cy - 2.6f, cx + 2.6f, cy + 2.6f};
+                float q[] = {cx + 2.6f, cy - 2.6f, cx - 2.6f, cy + 2.6f};
+                ui_polyline(c, p, 2, 1.2f, g);
+                ui_polyline(c, q, 2, 1.2f, g);
+            } else {
+                float p[] = {cx - 3.2f, cy, cx + 3.2f, cy};
+                ui_polyline(c, p, 2, 1.2f, g);
+                if (i == 2) {
+                    float q[] = {cx, cy - 3.2f, cx, cy + 3.2f};
+                    ui_polyline(c, q, 2, 1.2f, g);
+                }
+            }
+        }
+        hit(ids[i], cx - 10, 4, 20, 20);
+    }
+}
+#else
 static void caption_buttons(UiCanvas *c)
 {
     float x = LW - 3 * 46;
@@ -1912,6 +2092,7 @@ static void caption_buttons(UiCanvas *c)
         hit(id, bx, 0, 46, CAPTION_H);
     }
 }
+#endif
 
 static void draw(UiCanvas *c)
 {
@@ -1938,6 +2119,8 @@ static void draw(UiCanvas *c)
     }
     dropdown(c);
     modal(c);
+    if (st.report_on)
+        ui_report_draw(c, &report, LW, LH);
     caption_buttons(c);
     memcpy(last_hits, hits, sizeof(Hit) * (size_t)nhits);
     nlast_hits = nhits;
@@ -1964,8 +2147,13 @@ static void card_help(int i)
         modal_open("Game files", text, NULL, NULL);
     } else if (i == 1)
         modal_open("Game build",
+#ifdef __APPLE__
+                   "The game isn't in the app. Download Legacy Unbound again from the same release, or "
+                   "build the game yourself (docs/macos.md).",
+#else
                    "Download gdl.exe from the same release into the launcher's folder, or build the "
                    "game yourself (docs/build.md).",
+#endif
                    NULL, NULL);
     else
         go(PAGE_GRAPHICS);
@@ -1973,6 +2161,10 @@ static void card_help(int i)
 
 static void click(int id)
 {
+    if (id == ID_REPORT && !st.modal) {
+        report_open();
+        return;
+    }
     if (st.drop_row >= 0 || st.drop_bind >= 0 || st.drop_ch) {
         if (id >= ID_OPTION && id < ID_BIND) {
             int i = id - ID_OPTION;
@@ -2030,7 +2222,7 @@ static void click(int id)
         case ID_TO_GRAPHICS: go(PAGE_GRAPHICS); break;
         case ID_RECOMMEND:
             apply_recommended();
-            toast("Graphics are set for this PC.");
+            toast("Graphics are set for this " LC_HERE ".");
             break;
         case ID_OPEN_FOLDER: open_folder(); break;
         case ID_TAB_KEYS: st.pad_tab = 0; break;
@@ -2116,7 +2308,11 @@ static SDL_HitTestResult SDLCALL hit_test(SDL_Window *w, const SDL_Point *pt, vo
         if (l) return SDL_HITTEST_RESIZE_LEFT;
         if (r) return SDL_HITTEST_RESIZE_RIGHT;
         if (b) return SDL_HITTEST_RESIZE_BOTTOM;
+#ifdef __APPLE__
+        if (t && pt->x > MAC_LIGHTS_W * fit) return SDL_HITTEST_RESIZE_TOP;
+#else
         if (t && pt->x < ww - 3 * 46 * fit) return SDL_HITTEST_RESIZE_TOP;
+#endif
     }
     to_layout(pt->x, pt->y, &x, &y);
     id = hit_at(x, y);
@@ -2171,8 +2367,19 @@ int launcher_gui_run(void)
     state_init(0);
     if (first_run) {
         apply_recommended();
-        toast("Graphics are set for this PC. Change them in Graphics.");
+        toast("Graphics are set for this " LC_HERE ". Change them in Graphics.");
     }
+#ifdef __APPLE__
+    /* A quarantined app the Finder hasn't moved runs from a read-only copy
+     * in a random folder (App Translocation): no disc beside it, and no
+     * updates. GDL_FAKE_TRANSLOCATED shows the message for checking it. */
+    if (strstr(lc_app_bundle(), "/AppTranslocation/") || getenv("GDL_FAKE_TRANSLOCATED"))
+        modal_open("Move the app first",
+                   "macOS is running Legacy Unbound from a temporary copy, where it can't see your disc or "
+                   "update itself. Quit, drag Legacy Unbound.app into the folder that holds your disc folder "
+                   "in the Finder, and open it from there.",
+                   NULL, NULL);
+#endif
     {
         /* A newer release, looked for once at start (release builds). */
         const char *off = lc_update_off();
@@ -2228,11 +2435,20 @@ int launcher_gui_run(void)
                     st.pressed = hit_at(x, y);
                 }
                 break;
+            case SDL_TEXTINPUT:
+                if (st.report_on && report.step == UI_REP_TYPE)
+                    ui_report_type(&report, ev.text.text);
+                break;
             case SDL_MOUSEBUTTONUP:
                 if (ev.button.button == SDL_BUTTON_LEFT) {
                     int id;
                     to_layout(ev.button.x, ev.button.y, &x, &y);
                     id = hit_at(x, y);
+                    if (st.report_on && id != ID_MIN && id != ID_MAX && id != ID_CLOSE) {
+                        report_after(ui_report_click(&report, x, y));
+                        st.pressed = ID_NONE;
+                        break;
+                    }
                     if (id == ID_MIN)
                         SDL_MinimizeWindow(win);
                     else if (id == ID_MAX && st.pressed == ID_MAX)
@@ -2245,7 +2461,20 @@ int launcher_gui_run(void)
                 }
                 break;
             case SDL_KEYDOWN:
-                if (!ev.key.repeat)
+#ifdef __APPLE__
+                /* The Mac's own keys for the window: Cmd+Q and Cmd+W quit,
+                 * Cmd+M minimises. */
+                if (ev.key.keysym.mod & KMOD_GUI) {
+                    if (ev.key.keysym.sym == SDLK_q || ev.key.keysym.sym == SDLK_w)
+                        st.quit = 1;
+                    else if (ev.key.keysym.sym == SDLK_m)
+                        SDL_MinimizeWindow(win);
+                    break;
+                }
+#endif
+                if (st.report_on)
+                    report_key(&ev.key);
+                else if (!ev.key.repeat)
                     key(ev.key.keysym.sym);
                 break;
             default: break;
@@ -2257,6 +2486,7 @@ int launcher_gui_run(void)
         st.dt = (double)(now - last) / SDL_GetPerformanceFrequency();
         last = now;
         upd_poll();
+        report_poll();
         target = hero_target();
         st.hero += (target - st.hero) * fminf(1.0f, (float)st.dt * 12.0f);
         if (fabsf(st.hero - target) < 0.5f)
@@ -2295,6 +2525,8 @@ int launcher_gui_run(void)
             SDL_RenderPresent(ren);
         }
     }
+    if (st.report_on)
+        report_end();
     if (tex)
         SDL_DestroyTexture(tex);
     free(px);
@@ -2307,10 +2539,11 @@ int launcher_gui_run(void)
 /* ---- headless screenshots ---- */
 
 const char *const launcher_gui_states[] = {"home",         "home-modal",       "home-update", "home-updating",
-                                           "home-update-notify",
+                                           "home-update-notify", "home-caption",
                                            "graphics",
                                            "graphics-open", "controls",         "controls-capture",
-                                           "controls-pad", "controls-pad-open", "hd", "hd-building", "review", NULL};
+                                           "controls-pad", "controls-pad-open", "hd", "hd-building", "review",
+                                           "report-type", "report-confirm", "report-sent", "report-saved", NULL};
 
 int launcher_gui_screenshot(const char *state, const char *png, float scale, double seconds)
 {
@@ -2331,7 +2564,10 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
         go(PAGE_HD);
     else if (!strcmp(state, "review"))
         go(PAGE_REVIEW);
-    else if (strcmp(state, "home") != 0 && strcmp(state, "home-modal") != 0 && strncmp(state, "home-updat", 10) != 0)
+    else if (!strncmp(state, "report-", 7))
+        go(PAGE_HOME);
+    else if (strcmp(state, "home") != 0 && strcmp(state, "home-modal") != 0 && strncmp(state, "home-updat", 10) != 0 &&
+             strcmp(state, "home-caption") != 0)
         return -1;
     /* The update banner, as a release build shows it. */
     memset(&upd, 0, sizeof upd);
@@ -2369,6 +2605,34 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
         click(ID_BIND + 0);
     if (!strcmp(state, "graphics-open"))
         st.hover = ID_OPTION + 0;
+    if (!strncmp(state, "report-", 7)) {
+        /* The report's pages with a made-up report: nothing read or sent. */
+        report_open();
+        gdl_report_free(&report.rep);
+        gdl_report_add(&report.rep, "report.txt", "Legacy Unbound problem report\n", 30);
+        gdl_report_add(&report.rep, "last-run.log", "gdl: start\n", 11);
+        gdl_report_add(&report.rep, "crash-20261128-210000.txt", "gdl: crash\n", 11);
+        ui_report_set_text(&report, "The game closed when I opened the map in the second level.");
+        report.t = seconds;
+        if (!strcmp(state, "report-confirm")) {
+            report.step = UI_REP_CONFIRM;
+        } else if (!strcmp(state, "report-sent")) {
+            report.step = UI_REP_SENT;
+            report.github = 1;
+            snprintf(report.code, sizeof report.code, "LU-7K3FQ-9M2XA");
+            gdl_report_issue_url(report.url_qr, sizeof report.url_qr, report.code, report.rep.platform, "1.0.0",
+                                 NULL, 0);
+            report.qr_size = gdl_report_qr(report.url_qr, report.qr);
+        } else if (!strcmp(state, "report-saved")) {
+            report.step = UI_REP_SAVED;
+            snprintf(report.err, sizeof report.err, "The report service isn't taking reports right now.");
+            snprintf(report.saved, sizeof report.saved, "<settings>/legacy-unbound-report-20261128-210000.lur");
+        }
+    }
+    /* The window controls with the pointer on close (the Mac's lights show
+     * their glyphs, the PC's close button turns red). */
+    if (!strcmp(state, "home-caption"))
+        st.hover = ID_CLOSE;
     if (!strcmp(state, "hd-building")) {
         /* A build part way through, as the page shows it. */
         st.hd_building = 1;
@@ -2386,6 +2650,8 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
     ok = stbi_write_png(png, w, h, 3, rgb, w * 3);
     free(px);
     free(rgb);
+    if (st.report_on)
+        report_end();
     return ok ? 0 : -1;
 }
 

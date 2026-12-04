@@ -460,8 +460,67 @@ static void yuv(int y, int u, int v, unsigned char *o)
 
 /* ---- decode ----------------------------------------------------------- */
 
+static int decode(uint32_t fmt, const void *src, int w, int h, int pitch, const uint32_t *palette_argb,
+                  uint32_t *rgba_out, int fast);
+
 int gdl_texfmt_decode(uint32_t fmt, const void *src, int w, int h, int pitch,
                       const uint32_t *palette_argb, uint32_t *rgba_out)
+{
+    return decode(fmt, src, w, h, pitch, palette_argb, rgba_out, 1);
+}
+
+int gdl_texfmt_decode_reference(uint32_t fmt, const void *src, int w, int h, int pitch,
+                                const uint32_t *palette_argb, uint32_t *rgba_out)
+{
+    return decode(fmt, src, w, h, pitch, palette_argb, rgba_out, 0);
+}
+
+/* The game's P8 and A8R8G8B8 textures, a texel at a time without the
+ * per-texel switch: P8 through its palette as output words, A8R8G8B8 as
+ * texel() swaps it. Byte for byte what texel() writes
+ * (gdl_texfmt_decode_reference; texfmt_test.c compares the two). */
+static void fast_texels(int kind, const unsigned char *s, int w, int h, int pitch, int swizzled, uint32_t mx,
+                        uint32_t my, const uint32_t *pal, unsigned char *out)
+{
+    uint32_t lut[256];
+    const int bpt = kind == K_P8 ? 1 : 4;
+    uint32_t sy = 0, sx;
+    int x, y;
+
+    if (kind == K_P8)
+        for (x = 0; x < 256; x++) {
+            unsigned char o[4];
+            uint32_t c = pal[x];
+            put(o, (c >> 16) & 255, (c >> 8) & 255, c & 255, c >> 24);
+            memcpy(&lut[x], o, 4);
+        }
+    for (y = 0; y < h; y++) {
+        unsigned char *o = out + (size_t)y * w * 4;
+        const unsigned char *row = s + (size_t)y * pitch;
+        sx = 0;
+        for (x = 0; x < w; x++, o += 4) {
+            const unsigned char *p;
+            if (swizzled) {
+                p = s + (size_t)(sx | sy) * bpt;
+                sx = ((sx | ~mx) + 1) & mx;
+            } else {
+                p = row + (size_t)x * bpt;
+            }
+            if (kind == K_P8) {
+                memcpy(o, &lut[p[0]], 4);
+            } else {
+                o[0] = p[2];
+                o[1] = p[1];
+                o[2] = p[0];
+                o[3] = p[3];
+            }
+        }
+        sy = ((sy | ~my) + 1) & my;
+    }
+}
+
+static int decode(uint32_t fmt, const void *src, int w, int h, int pitch, const uint32_t *palette_argb,
+                  uint32_t *rgba_out, int fast)
 {
     const struct fmtinfo *f = find(fmt);
     const unsigned char *s = (const unsigned char *)src;
@@ -522,6 +581,10 @@ int gdl_texfmt_decode(uint32_t fmt, const void *src, int w, int h, int pitch,
             swizzle_masks((uint32_t)w, (uint32_t)h, &mx, &my);
         } else if (pitch <= 0) {
             pitch = w * bpt;
+        }
+        if (fast && (kind == K_P8 || kind == K_ARGB8)) {
+            fast_texels(kind, s, w, h, pitch, f->swizzled, mx, my, palette_argb, out);
+            return 0;
         }
         for (y = 0; y < h; y++) {
             sx = 0;

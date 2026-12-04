@@ -3,13 +3,34 @@
  * and texture uploads. Every entry point does nothing without a context. */
 #include "gdl_gl.h"
 #include "gdl_platform.h"
+#include "gdl_loadstats.h"
 #include "../xdk/gfx/d3d_internal.h"
 #include "gdl_texpack.h"
+#include "gdl_rt.h"
+
+/* GDL_RENDER_THREAD: the viewport the render thread was last sent; the
+ * device's own is the main thread's. */
+static D3DVIEWPORT8 rt_vp;
+
+static const D3DVIEWPORT8 *cur_vp(void);
+
 
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* GDL_RENDER_THREAD: GL from the wrong thread while the render thread
+ * holds the context (a debugging check). */
+static void rt_check(const char *fn)
+{
+    if (gdl_rt_posting()) {
+        fprintf(stderr, "gdl: render thread: GL from another thread in %s\n", fn);
+        fflush(stderr);
+        *(volatile int *)0 = 0;
+    }
+}
+#define RT_CHECK() rt_check(__func__)
 
 #define RING_BYTES (16u << 20)
 
@@ -18,6 +39,7 @@ typedef struct Prog {
     GLint mvp, mv, rhw, rhwz, fog, fogcolor, tfactor, alpharef;
     GLint mat_d, mat_a, mat_s, mat_e, ambient, power;
     GLint lpos, ldir, ldif, lspc, lamb, latt, lspot;
+    GLint vbase, rstart, rslot; /* GdlShaderKey.tex0_slots */
     int have_u;       /* last is what the program's uniforms hold */
     int last_nlights;
     GdlUniforms last;
@@ -33,7 +55,7 @@ typedef struct GlCache {
     int color_mask;
     GLuint prog;
     int unit;
-    GLuint tex[GDL_MAX_STAGES];
+    GLuint tex[GDL_MAX_STAGES + GDL_TEX0_SLOTS - 1];
 } GlCache;
 
 static struct {
@@ -329,11 +351,11 @@ static void alloc_storage(void)
         gdl_interp_reset(); /* recorded at the old size */
     }
     /* That moved the active unit's binding behind the cache's back. */
-    if (B.gc.unit >= 0 && B.gc.unit < GDL_MAX_STAGES)
+    if (B.gc.unit >= 0 && B.gc.unit < GDL_MAX_STAGES + GDL_TEX0_SLOTS - 1)
         B.gc.tex[B.gc.unit] = (GLuint)-1;
 }
 
-int gdl_glb_device_init(int width, int height)
+static int glb_device_init_body(int width, int height)
 {
     if (!gdl_gl_ready() || !gdl_gl_loaded())
         return 0;
@@ -396,7 +418,7 @@ static void destroy_prog(void *p, void *user)
 
 static void overlay_free(void);
 
-void gdl_glb_device_shutdown(void)
+static void glb_device_shutdown_body(void)
 {
     if (!B.ready)
         return;
@@ -452,7 +474,7 @@ fail:
     return -1;
 }
 
-int gdl_glb_set_target(int interp)
+static int glb_set_target_body(int interp)
 {
     GLuint t = B.fbo;
 
@@ -494,7 +516,7 @@ static void overlay_free(void)
     memset(&OV, 0, sizeof(OV));
 }
 
-void gdl_glb_overlay(const GdlTexture *t, const RECT *src, const RECT *dst)
+static void glb_overlay_body(const GdlTexture *t, const RECT *src, const RECT *dst)
 {
     int w, h;
 
@@ -616,13 +638,13 @@ static int show(GLuint fbo, int width, int height)
 
 /* GDL_INTERPOLATE: the game's frame held back at the last frame end, to
  * the window. 0 when there is none (shown already, or none held). */
-int gdl_d3d_present_held(int width, int height)
+static int d3d_present_held_body(int width, int height)
 {
     if (!B.ready || !B.held)
         return 0;
     B.held = 0;
     show(B.hfbo, width, height);
-    gdl_glb_viewport(&gdl_d3d_device()->viewport);
+    gdl_glb_viewport(cur_vp());
     return 1;
 }
 
@@ -631,7 +653,7 @@ int gdl_d3d_present_held(int width, int height)
  * a band of rgba (bw x bh, first row the top, R G B A bytes) over its
  * lower middle. The GL state the renderer keeps track of stays right. 0
  * when there is no frame to show. */
-int gdl_d3d_show_notice(int width, int height, const uint32_t *rgba, int bw, int bh)
+static int d3d_show_notice_body(int width, int height, const uint32_t *rgba, int bw, int bh)
 {
     static GLuint tex, fbo;
     int dh, dw, dx, dy;
@@ -667,7 +689,7 @@ int gdl_d3d_show_notice(int width, int height, const uint32_t *rgba, int bw, int
     GLF(BlitFramebuffer)(0, 0, bw, bh, dx, dy + dh, dx + dw, dy, GL_COLOR_BUFFER_BIT, GL_LINEAR);
     GLF(BindFramebuffer)(GL_FRAMEBUFFER, B.fbo);
     B.bound = 0;
-    gdl_glb_viewport(&gdl_d3d_device()->viewport);
+    gdl_glb_viewport(cur_vp());
     return 1;
 }
 
@@ -675,7 +697,40 @@ int gdl_d3d_show_notice(int width, int height, const uint32_t *rgba, int bw, int
  * window, letterboxed to its aspect. With GDL_INTERPOLATE the in-between
  * frame (d3d_interp.c) goes to the window instead, if one could be made,
  * and the back buffer is copied aside to be shown half a frame later. */
-int gdl_d3d_present(int width, int height)
+static int present_body(int width, int height);
+
+static int d3d_present_body(int width, int height)
+{
+    static int first = 1;
+    uint64_t t0 = first ? gdl_ls_t0() : 0;
+    int r = present_body(width, height);
+
+    /* The GL driver's own start-up lands on the first frame's first sync. */
+    if (first && r) {
+        first = 0;
+        gdl_ls_step("first present (GL driver start-up)", t0);
+    }
+    return r;
+}
+
+/* GDL_RT_STATS: the render thread's frame ends: how many, their gaps in all
+ * (us), and the gaps over 42 ms (a vblank late), for gdl_rt_report. */
+uint64_t gdl_frame_gaps[3];
+
+static void frame_gap(void)
+{
+    static uint64_t last;
+    uint64_t now = SDL_GetPerformanceCounter();
+    double ms = last ? (double)(now - last) * 1000.0 / (double)SDL_GetPerformanceFrequency() : 0.0;
+    last = now;
+    if (ms > 0.0 && ms < 1000.0) {
+        gdl_frame_gaps[0]++;
+        gdl_frame_gaps[1] += (uint64_t)(ms * 1000.0);
+        gdl_frame_gaps[2] += ms > 42.0;
+    }
+}
+
+static int present_body(int width, int height)
 {
     int dh, s;
     GLuint src = B.fbo;
@@ -683,12 +738,14 @@ int gdl_d3d_present(int width, int height)
     if (!B.ready)
         return 0;
     gdl_glb_flush();
+    if (gdl_rt_here())
+        frame_gap();
     if (gdl_interp_on()) {
         /* A frame held at the last frame end and never shown means the
          * game didn't wait for this one (a load): no frame in between. */
         int ok = !B.held;
         B.held = 0;
-        if (gdl_interp_frame_end(ok)) {
+        if (gdl_interp_frame_end(ok, cur_vp())) {
             int w = B.vw * B.scale, h = B.h * B.scale;
             GLF(BindFramebuffer)(GL_READ_FRAMEBUFFER, B.fbo);
             GLF(BindFramebuffer)(GL_DRAW_FRAMEBUFFER, B.hfbo);
@@ -725,11 +782,11 @@ int gdl_d3d_present(int width, int height)
         alloc_storage();
         fprintf(stderr, "gdl: internal resolution %dx%d (%dx)\n", B.vw * s, B.h * s, s);
     }
-    gdl_glb_viewport(&gdl_d3d_device()->viewport);
+    gdl_glb_viewport(cur_vp());
     return 1;
 }
 
-void gdl_glb_viewport(const D3DVIEWPORT8 *vp)
+static void glb_viewport_body(const D3DVIEWPORT8 *vp)
 {
     if (!B.ready)
         return;
@@ -777,9 +834,9 @@ static void set_stencil_wmask(GLuint m)
     B.gc.st_wmask = m;
 }
 
-void gdl_glb_clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
+static void glb_clear_body(const D3DVIEWPORT8 *vp, DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color,
+                           float z, DWORD stencil)
 {
-    const D3DVIEWPORT8 *vp = &gdl_d3d_device()->viewport;
     GLbitfield mask = 0;
     float c[4];
     DWORD i, n;
@@ -844,7 +901,18 @@ static GLuint compile(GLenum type, const char *src)
     return s;
 }
 
+static void *make_prog_body(const GdlShaderKey *key, void *user);
+
 static void *make_prog(const GdlShaderKey *key, void *user)
+{
+    uint64_t t0 = gdl_ls_t0();
+    void *pr = make_prog_body(key, user);
+
+    gdl_ls_add(GDL_LS_PROG, t0, 0);
+    return pr;
+}
+
+static void *make_prog_body(const GdlShaderKey *key, void *user)
 {
     static char vs[16384], fs[16384];
     GLuint v, f, p;
@@ -853,6 +921,7 @@ static void *make_prog(const GdlShaderKey *key, void *user)
     int s;
 
     (void)user;
+    RT_CHECK();
     if (gdl_gen_glsl(key, vs, sizeof(vs), fs, sizeof(fs)) != 0)
         return NULL;
     v = compile(GL_VERTEX_SHADER, vs);
@@ -881,6 +950,7 @@ static void *make_prog(const GdlShaderKey *key, void *user)
     LOC(mvp); LOC(mv); LOC(rhw); LOC(rhwz); LOC(fog); LOC(fogcolor); LOC(tfactor); LOC(alpharef);
     LOC(mat_d); LOC(mat_a); LOC(mat_s); LOC(mat_e); LOC(ambient); LOC(power);
     LOC(lpos); LOC(ldir); LOC(ldif); LOC(lspc); LOC(lamb); LOC(latt); LOC(lspot);
+    LOC(vbase); LOC(rstart); LOC(rslot);
 #undef LOC
     GLF(UseProgram)(p);
     B.gc.prog = p;
@@ -891,6 +961,14 @@ static void *make_prog(const GdlShaderKey *key, void *user)
         loc = GLF(GetUniformLocation)(p, name);
         if (loc >= 0)
             GLF(Uniform1i)(loc, s);
+    }
+    for (s = 1; s < GDL_TEX0_SLOTS; s++) {
+        char name[16];
+        GLint loc;
+        snprintf(name, sizeof(name), "u_tex0s%d", s);
+        loc = GLF(GetUniformLocation)(p, name);
+        if (loc >= 0)
+            GLF(Uniform1i)(loc, GDL_MAX_STAGES + s - 1);
     }
     gdl_glb_program_count++;
     return pr;
@@ -1155,11 +1233,22 @@ static int hd_upload(GdlTexture *t, const uint32_t *rgba)
     return 1;
 }
 
+static void upload_texture_body(GdlTexture *t, const GdlPalette *pal);
+
 static void upload_texture(GdlTexture *t, const GdlPalette *pal)
+{
+    uint64_t t0 = gdl_ls_t0();
+
+    upload_texture_body(t, pal);
+    gdl_ls_add(GDL_LS_TEX, t0, (uint64_t)t->width * (uint64_t)t->height);
+}
+
+static void upload_texture_body(GdlTexture *t, const GdlPalette *pal)
 {
     uint32_t palette[256];
     int l, glyph = -1, piece = -1, face;
 
+    RT_CHECK();
     tex_uploads++;
     tex_upload_pixels += (uint64_t)t->width * (uint64_t)t->height;
     size_t need = (size_t)t->width * (size_t)t->height;
@@ -1189,8 +1278,11 @@ static void upload_texture(GdlTexture *t, const GdlPalette *pal)
         } else if (piece >= 0) {
             gdl_controller_piece_level(piece, l, w, h, B.decode);
         } else {
-            if (gdl_texfmt_decode(t->fmt, t->mem + t->level_off[l], w, h, t->level_pitch[l],
-                                  t->paletted ? palette : NULL, B.decode) != 0)
+            uint64_t t0 = gdl_ls_t0();
+            int bad = gdl_texfmt_decode(t->fmt, t->mem + t->level_off[l], w, h, t->level_pitch[l],
+                                        t->paletted ? palette : NULL, B.decode) != 0;
+            gdl_ls_add(GDL_LS_DECODE, t0, (uint64_t)w * (uint64_t)h);
+            if (bad)
                 memset(B.decode, 0xFF, (size_t)w * (size_t)h * 4);
             /* The game's face-button pictures, as the Switch's or as the
              * remapped buttons (button_glyphs.c), before an HD pack's copy,
@@ -1236,12 +1328,16 @@ static void bind_stage(int s, GdlTexture *t, const GdlPalette *pal, const DWORD 
         GLF(ActiveTexture)(GL_TEXTURE0 + (GLenum)s);
         B.gc.unit = s;
     }
-    /* A face-button picture whose button was remapped since its upload. */
-    if (t->glyph_face && t->glyph_sig != gdl_button_glyph_sig(t->glyph_face - 1))
-        t->dirty = 1;
-    if (t->dirty || (t->paletted && (t->upload_pal != pal || (pal && t->upload_pal_ver != pal->version)))) {
-        upload_texture(t, pal);
-        B.gc.tex[s] = t->gl_tex;
+    /* On the render thread the main thread decides on uploads and posts
+     * them with a copy of the bits (rt_upload). */
+    if (!gdl_rt_here()) {
+        /* A face-button picture whose button was remapped since its upload. */
+        if (t->glyph_face && t->glyph_sig != gdl_button_glyph_sig(t->glyph_face - 1))
+            t->dirty = 1;
+        if (t->dirty || (t->paletted && (t->upload_pal != pal || (pal && t->upload_pal_ver != pal->version)))) {
+            upload_texture(t, pal);
+            B.gc.tex[s] = t->gl_tex;
+        }
     }
     if (B.gc.tex[s] != t->gl_tex) {
         GLF(BindTexture)(GL_TEXTURE_2D, t->gl_tex);
@@ -1293,7 +1389,7 @@ static void bind_stage(int s, GdlTexture *t, const GdlPalette *pal, const DWORD 
     }
 }
 
-void gdl_glb_texture_free(GdlTexture *t)
+static void glb_texture_free_body(GdlTexture *t)
 {
     int s;
 
@@ -1305,7 +1401,7 @@ void gdl_glb_texture_free(GdlTexture *t)
     if (!B.ready || !t->gl_tex)
         return;
     gdl_glb_flush();
-    for (s = 0; s < GDL_MAX_STAGES; s++)
+    for (s = 0; s < GDL_MAX_STAGES + GDL_TEX0_SLOTS - 1; s++)
         if (B.gc.tex[s] == t->gl_tex)
             B.gc.tex[s] = (GLuint)-1;
     GLF(DeleteTextures)(1, &t->gl_tex);
@@ -1410,9 +1506,13 @@ static GLintptr stream(GLenum target, GLintptr *off, const void *data, size_t n,
     }
     if (!stream_mode) {
         /* GDL_GFX_STREAM=map or subdata. Mapping is cheap on Mesa (the
-         * Switch) and costly on desktop drivers, where BufferSubData is. */
+         * Switch) and costly on desktop drivers, where BufferSubData is.
+         * Apple's GL (4.1 over Metal, no buffer storage) waits in each
+         * BufferSubData for the GPU: A1 took 19 ms of draws a frame that
+         * way and 0.6 ms mapped, so the game kept no time for the frame
+         * in between (29.2 pictures a second, 54 mapped). */
         const char *e = getenv("GDL_GFX_STREAM");
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__APPLE__)
         stream_mode = e && strcmp(e, "subdata") == 0 ? 1 : 2;
 #else
         stream_mode = e && strcmp(e, "map") == 0 ? 2 : 1;
@@ -1472,11 +1572,34 @@ static void submit_gl(const GdlShaderKey *key, const GdlFvfLayout *layout, const
                       unsigned gl_mode, const uint8_t *verts, size_t vbytes, const uint32_t *idx, int nidx,
                       int count);
 
+static void post_submit(const GdlShaderKey *key, const GdlFvfLayout *layout, const GdlUniforms *u, const DWORD *rs,
+                        const DWORD (*ts)[D3DTSS_MAX], GdlTexture *const *tex, const GdlPalette *const *pal,
+                        unsigned gl_mode, const uint8_t *verts, size_t vbytes, const uint32_t *idx, int nidx,
+                        int count);
+
+/* A batch across stage 0 texture changes (key->tex0_slots), for submit_gl:
+ * its textures and palettes by slot, and where each run of draws starts
+ * (in vertices from the batch's first) with its slot. */
+typedef struct Tex0Slots {
+    int nslot, nrun;
+    GdlTexture *tex[GDL_TEX0_SLOTS];
+    const GdlPalette *pal[GDL_TEX0_SLOTS];
+    GLint rstart[GDL_TEX0_RUNS], rslot[GDL_TEX0_RUNS];
+} Tex0Slots;
+static const Tex0Slots *submit_slots;
+static uint64_t tex0_batches, tex0_runs; /* gdl_glb_report */
+
 static void submit(const GdlShaderKey *key, const GdlFvfLayout *layout, const GdlUniforms *u, const DWORD *rs,
                    const DWORD (*ts)[D3DTSS_MAX], GdlTexture *const *tex, const GdlPalette *const *pal,
                    unsigned gl_mode, const uint8_t *verts, size_t vbytes, const uint32_t *idx, int nidx, int count)
 {
-    uint64_t t0 = SDL_GetPerformanceCounter();
+    uint64_t t0;
+
+    if (gdl_rt_posting()) {
+        post_submit(key, layout, u, rs, ts, tex, pal, gl_mode, verts, vbytes, idx, nidx, count);
+        return;
+    }
+    t0 = SDL_GetPerformanceCounter();
     submit_gl(key, layout, u, rs, ts, tex, pal, gl_mode, verts, vbytes, idx, nidx, count);
     gl_ticks += SDL_GetPerformanceCounter() - t0;
     gl_draws++;
@@ -1502,9 +1625,47 @@ void gdl_glb_report(void)
                 (unsigned long long)why_n[5], (unsigned long long)why_n[6]);
     fprintf(stderr, "gdl: gfx: %llu texture uploads, %llu pixels\n", (unsigned long long)tex_uploads,
             (unsigned long long)tex_upload_pixels);
+    if (tex0_batches)
+        fprintf(stderr, "gdl: gfx: %llu batches across stage 0 texture changes, %.1f runs each\n",
+                (unsigned long long)tex0_batches, (double)tex0_runs / (double)tex0_batches);
     fprintf(stderr, "gdl: gfx: %llu draws from the game, %llu to GL (%.1f each), %.2f s in GL submits\n",
             (unsigned long long)game_draws, (unsigned long long)gl_draws, (double)game_draws / (gl_draws ? gl_draws : 1),
             (double)gl_ticks / (double)SDL_GetPerformanceFrequency());
+}
+
+/* GDL_RT_STATS=1: submit_gl's time by part, ticks (gdl_glb_prof_report). */
+static int gp_on = -1;
+static uint64_t gp_t[6], gp_n, gp_last;
+#define GP_MARK(i)                                                                                     \
+    do {                                                                                               \
+        if (gp_on > 0) {                                                                               \
+            uint64_t now_ = SDL_GetPerformanceCounter();                                               \
+            gp_t[i] += now_ - gp_last;                                                                 \
+            gp_last = now_;                                                                            \
+        }                                                                                              \
+    } while (0)
+
+void gdl_glb_prof_report(void)
+{
+    double f = (double)SDL_GetPerformanceFrequency() / 1000.0;
+    if (gp_on < 0) {
+        const char *e = getenv("GDL_RT_STATS");
+        gp_on = e && e[0] == '1';
+    }
+    if (gp_on <= 0)
+        return;
+    if (why_n[7])
+        printf("gdl: gfx: of %llu breaks: key %llu, mvp %llu, other uniforms %llu, texture %llu, palette %llu, "
+               "render state %llu, texture state %llu\n",
+               (unsigned long long)why_n[7], (unsigned long long)why_n[0], (unsigned long long)why_n[1],
+               (unsigned long long)why_n[2], (unsigned long long)why_n[3], (unsigned long long)why_n[4],
+               (unsigned long long)why_n[5], (unsigned long long)why_n[6]);
+    printf("gdl: gl submit: per frame %.1f submits; ms: program+state %.2f, uniforms %.2f, textures %.2f, "
+           "vertices+indices %.2f, layout, run uniforms and indices %.2f, draw call %.2f\n",
+           gp_n / 300.0, gp_t[0] / f / 300, gp_t[1] / f / 300, gp_t[2] / f / 300, gp_t[3] / f / 300,
+           gp_t[4] / f / 300, gp_t[5] / f / 300);
+    memset(gp_t, 0, sizeof(gp_t));
+    gp_n = 0;
 }
 
 static void submit_gl(const GdlShaderKey *key, const GdlFvfLayout *layout, const GdlUniforms *u, const DWORD *rs,
@@ -1517,6 +1678,10 @@ static void submit_gl(const GdlShaderKey *key, const GdlFvfLayout *layout, const
     Prog *p;
     int s;
 
+    if (gp_on > 0) {
+        gp_last = SDL_GetPerformanceCounter();
+        gp_n++;
+    }
     p = (Prog *)gdl_prog_cache_get(&B.cache, key, make_prog, NULL);
     if (!p)
         return;
@@ -1533,14 +1698,37 @@ static void submit_gl(const GdlShaderKey *key, const GdlFvfLayout *layout, const
         GLF(UseProgram)(p->id);
         B.gc.prog = p->id;
     }
+    GP_MARK(0);
     set_uniforms(p, u, key->nlights);
+    GP_MARK(1);
     for (s = 0; s < GDL_MAX_STAGES; s++)
         if (key->stage[s].has_tex && tex[s])
-            bind_stage(s, tex[s], pal[s], ts[s]);
+            bind_stage(s, key->tex0_slots && s == 0 ? submit_slots->tex[0] : tex[s],
+                       key->tex0_slots && s == 0 ? submit_slots->pal[0] : pal[s], ts[s]);
+    if (key->tex0_slots)
+        for (s = 1; s < submit_slots->nslot; s++)
+            bind_stage(GDL_MAX_STAGES + s - 1, submit_slots->tex[s], submit_slots->pal[s], ts[0]);
+    GP_MARK(2);
 
     vo = stream(GL_ARRAY_BUFFER, &B.voff, verts, vbytes, stride);
+    GP_MARK(3);
     if (vo < 0)
         return;
+    if (key->tex0_slots) {
+        /* runs past the batch's: never reached */
+        GLint rs_[GDL_TEX0_RUNS], rl_[GDL_TEX0_RUNS];
+        int r;
+        for (r = 0; r < GDL_TEX0_RUNS; r++) {
+            rs_[r] = r < submit_slots->nrun ? submit_slots->rstart[r] : 0x7FFFFFFF;
+            rl_[r] = r < submit_slots->nrun ? submit_slots->rslot[r] : 0;
+        }
+        if (p->vbase >= 0)
+            GLF(Uniform1i)(p->vbase, (GLint)(vo / (GLintptr)stride));
+        if (p->rstart >= 0)
+            GLF(Uniform1iv)(p->rstart, GDL_TEX0_RUNS, rs_);
+        if (p->rslot >= 0)
+            GLF(Uniform1iv)(p->rslot, GDL_TEX0_RUNS, rl_);
+    }
     /* The pointers start at the ring's start; each draw's vertices sit at a
      * whole number of strides from it. */
     if (!B.have_layout || memcmp(&B.layout, layout, sizeof(B.layout)) != 0) {
@@ -1552,10 +1740,13 @@ static void submit_gl(const GdlShaderKey *key, const GdlFvfLayout *layout, const
         io = stream(GL_ELEMENT_ARRAY_BUFFER, &B.ioff, idx, (size_t)nidx * 4, 4);
         if (io < 0)
             return;
+        GP_MARK(4);
         GLF(DrawElementsBaseVertex)(gl_mode, nidx, GL_UNSIGNED_INT, (const void *)io, (GLint)(vo / (GLintptr)stride));
     } else {
+        GP_MARK(4);
         GLF(DrawArrays)(gl_mode, (GLint)(vo / (GLintptr)stride), count);
     }
+    GP_MARK(5);
 }
 
 /* Batching. The game draws a few vertices at a time (about 4,800 draws a
@@ -1581,45 +1772,82 @@ static struct {
     uint32_t nverts;
     uint32_t *idx;
     size_t ilen, icap;
+    /* Stage 0's textures so far (Q.tex[0] and Q.pal[0] are the current
+     * run's): a draw that differs from the batch only there joins it, on
+     * a slot of its own (GDL_GFX_BATCH_TEX=0 turns that off) */
+    Tex0Slots slots;
+    int tex_on;
 } Q;
 
-void gdl_glb_flush(void)
+static void glb_flush_body(void)
 {
     if (!Q.n)
         return;
     Q.n = 0;
     if (!B.ready)
         return;
+    if (Q.slots.nslot > 1) {
+        GdlShaderKey k = Q.key;
+        k.tex0_slots = 1;
+        submit_slots = &Q.slots;
+        tex0_batches++;
+        tex0_runs += (uint64_t)Q.slots.nrun;
+        submit(&k, &Q.layout, &Q.u, Q.rs, (const DWORD(*)[D3DTSS_MAX])Q.ts, Q.tex, Q.pal, GL_TRIANGLES, Q.v,
+               Q.vlen, Q.idx, (int)Q.ilen, 0);
+        submit_slots = NULL;
+        return;
+    }
     submit(&Q.key, &Q.layout, &Q.u, Q.rs, (const DWORD(*)[D3DTSS_MAX])Q.ts, Q.tex, Q.pal, GL_TRIANGLES, Q.v,
            Q.vlen, Q.idx, (int)Q.ilen, 0);
 }
 
+/* The state a draw is batched under: the device's own on the main thread,
+ * the render thread's copy of it there (rt_draw). */
+typedef struct DrawCtx {
+    const DWORD *rs;                 /* D3DRS_MAX */
+    const DWORD *ts;                 /* GDL_MAX_STAGES * D3DTSS_MAX */
+    GdlTexture *const *tex;          /* GDL_MAX_STAGES */
+    const GdlPalette *const *pal;    /* GDL_MAX_STAGES */
+} DrawCtx;
+
+/* The slot for stage 0's texture now, a new one if there is room; -1 if
+ * the batch can't take it (full, or the texture is in it already under
+ * another palette: a texture has one upload at a time). */
+static int tex0_slot(GdlTexture *t, const GdlPalette *pal)
+{
+    int i;
+    for (i = 0; i < Q.slots.nslot; i++)
+        if (Q.slots.tex[i] == t)
+            return Q.slots.pal[i] == pal || !t->paletted ? i : -1;
+    return Q.slots.nslot < GDL_TEX0_SLOTS ? Q.slots.nslot : -1;
+}
+
 /* GDL_GFX_WHY=1: which state broke each batch, for the report. */
 static int why_on = -1;
-static void why(const GdlDraw *d, const struct D3DDevice *dev)
+static void why(const GdlDraw *d, const DrawCtx *x)
 {
     int s, t = 0, p = 0;
     for (s = 0; s < GDL_MAX_STAGES; s++)
-        t |= Q.tex[s] != dev->texture[s], p |= Q.pal[s] != dev->palette[s];
+        t |= Q.tex[s] != x->tex[s], p |= Q.pal[s] != x->pal[s];
     why_n[0] += memcmp(&Q.key, d->key, sizeof(Q.key)) != 0;
     why_n[1] += memcmp(Q.u.mvp, d->u->mvp, sizeof(Q.u.mvp)) != 0;
     why_n[2] += memcmp(&Q.u, d->u, sizeof(Q.u)) != 0 && memcmp(Q.u.mvp, d->u->mvp, sizeof(Q.u.mvp)) == 0;
     why_n[3] += t;
     why_n[4] += p;
-    why_n[5] += memcmp(Q.rs, D3D__RenderState, sizeof(Q.rs)) != 0;
-    why_n[6] += memcmp(Q.ts, D3D__TextureState, sizeof(Q.ts)) != 0;
+    why_n[5] += memcmp(Q.rs, x->rs, sizeof(Q.rs)) != 0;
+    why_n[6] += memcmp(Q.ts, x->ts, sizeof(Q.ts)) != 0;
     why_n[7]++;
     {
         /* Breaks where only stage 0's texture or palette differs, and how
          * many of those swap for a texture of the same size and format. */
         static uint64_t only, dims, sizes[10][10];
         int other = memcmp(&Q.key, d->key, sizeof(Q.key)) != 0 || memcmp(&Q.u, d->u, sizeof(Q.u)) != 0 ||
-                    memcmp(Q.ts, D3D__TextureState, sizeof(Q.ts)) != 0 ||
-                    memcmp(Q.rs, D3D__RenderState, D3DRS_CULLMODE * sizeof(DWORD)) != 0;
+                    memcmp(Q.ts, x->ts, sizeof(Q.ts)) != 0 ||
+                    memcmp(Q.rs, x->rs, D3DRS_CULLMODE * sizeof(DWORD)) != 0;
         for (s = 1; s < GDL_MAX_STAGES; s++)
-            other |= Q.tex[s] != dev->texture[s] || Q.pal[s] != dev->palette[s];
-        if (!other && (t || p) && Q.tex[0] && dev->texture[0]) {
-            const GdlTexture *a = Q.tex[0], *b = dev->texture[0];
+            other |= Q.tex[s] != x->tex[s] || Q.pal[s] != x->pal[s];
+        if (!other && (t || p) && Q.tex[0] && x->tex[0]) {
+            const GdlTexture *a = Q.tex[0], *b = x->tex[0];
             int lw = 0, lh = 0;
             only++;
             dims += a->width == b->width && a->height == b->height && a->fmt == b->fmt && a->levels == b->levels;
@@ -1640,32 +1868,40 @@ static void why(const GdlDraw *d, const struct D3DDevice *dev)
     }
 }
 
-static int same_state(const GdlDraw *d, const struct D3DDevice *dev)
+/* 1: the batch's state; 2: the same but for stage 0's texture or palette,
+ * which the batch can take on a slot of its own; 0: neither. */
+static int same_state(const GdlDraw *d, const DrawCtx *x)
 {
-    int s;
+    int s, other0 = 0;
     if (why_on < 0) {
         const char *e = getenv("GDL_GFX_WHY");
         why_on = e && *e == '1';
     }
-    if (why_on)
-        why(d, dev);
     if (memcmp(&Q.key, d->key, sizeof(Q.key)) != 0 || memcmp(&Q.layout, d->layout, sizeof(Q.layout)) != 0 ||
         memcmp(&Q.u, d->u, sizeof(Q.u)) != 0)
         return 0;
     for (s = 0; s < GDL_MAX_STAGES; s++)
-        if (Q.tex[s] != dev->texture[s] || Q.pal[s] != dev->palette[s])
+        if (Q.tex[s] != x->tex[s] || Q.pal[s] != x->pal[s]) {
+            if (s == 0 && Q.tex_on > 0 && Q.key.stage[0].has_tex && Q.tex[0] && x->tex[0] &&
+                Q.slots.nrun < GDL_TEX0_RUNS && tex0_slot(x->tex[0], x->pal[0]) >= 0) {
+                other0 = 1;
+                continue;
+            }
             return 0;
+        }
     /* The game flips CULLMODE between CW and CCW from one draw to the next
      * (about half of all draws); a draw culled the other way joins the
      * batch with its triangles reversed (batch_append). The shaders don't
      * read the facing, so only the culling sees the winding. */
-    if (Q.rs[D3DRS_CULLMODE] != D3D__RenderState[D3DRS_CULLMODE] &&
-        (Q.rs[D3DRS_CULLMODE] == D3DCULL_NONE || D3D__RenderState[D3DRS_CULLMODE] == D3DCULL_NONE))
+    if (Q.rs[D3DRS_CULLMODE] != x->rs[D3DRS_CULLMODE] &&
+        (Q.rs[D3DRS_CULLMODE] == D3DCULL_NONE || x->rs[D3DRS_CULLMODE] == D3DCULL_NONE))
         return 0;
-    return memcmp(Q.rs, D3D__RenderState, D3DRS_CULLMODE * sizeof(DWORD)) == 0 &&
-           memcmp(Q.rs + D3DRS_CULLMODE + 1, D3D__RenderState + D3DRS_CULLMODE + 1,
-                  (D3DRS_MAX - D3DRS_CULLMODE - 1) * sizeof(DWORD)) == 0 &&
-           memcmp(Q.ts, D3D__TextureState, sizeof(Q.ts)) == 0;
+    if (memcmp(Q.rs, x->rs, D3DRS_CULLMODE * sizeof(DWORD)) != 0 ||
+        memcmp(Q.rs + D3DRS_CULLMODE + 1, x->rs + D3DRS_CULLMODE + 1,
+               (D3DRS_MAX - D3DRS_CULLMODE - 1) * sizeof(DWORD)) != 0 ||
+        memcmp(Q.ts, x->ts, sizeof(Q.ts)) != 0)
+        return 0;
+    return other0 ? 2 : 1;
 }
 
 static int grow(void **buf, size_t *cap, size_t need)
@@ -1685,12 +1921,12 @@ static int grow(void **buf, size_t *cap, size_t need)
 }
 
 /* Appends a non-indexed list, strip or fan as triangles; 0 if it can't. */
-static int batch_append(const GdlDraw *d)
+static int batch_append(const GdlDraw *d, const DrawCtx *x)
 {
     size_t stride = (size_t)d->layout->stride, vb = stride * (size_t)d->count;
     int ntri = d->gl_mode == GL_TRIANGLES ? d->count / 3 : d->count - 2, i;
     uint32_t base = Q.nverts, *o;
-    int flip = D3D__RenderState[D3DRS_CULLMODE] != Q.rs[D3DRS_CULLMODE];
+    int flip = x->rs[D3DRS_CULLMODE] != Q.rs[D3DRS_CULLMODE];
 
     if (ntri <= 0)
         return 1;
@@ -1720,11 +1956,8 @@ static int batch_append(const GdlDraw *d)
     return 1;
 }
 
-void gdl_glb_draw(const GdlDraw *d)
+static void glb_draw_body(const GdlDraw *d, const DrawCtx *x)
 {
-    struct D3DDevice *dev = gdl_d3d_device();
-    GdlTexture *tex[GDL_MAX_STAGES];
-    const GdlPalette *pal[GDL_MAX_STAGES];
     size_t stride;
     int s;
 
@@ -1741,40 +1974,67 @@ void gdl_glb_draw(const GdlDraw *d)
          * may need a look (same_state allows CW against CCW). */
         int like = d->same_as_last ||
                    (d->same_but_cull && Q.rs[D3DRS_CULLMODE] != D3DCULL_NONE &&
-                    D3D__RenderState[D3DRS_CULLMODE] != D3DCULL_NONE);
-        if (Q.n && ((!like && !same_state(d, dev)) || Q.nverts + (uint32_t)d->count > BATCH_VERTS))
-            gdl_glb_flush();
+                    x->rs[D3DRS_CULLMODE] != D3DCULL_NONE);
+        int same = 1;
+        if (!Q.tex_on) {
+            const char *e = getenv("GDL_GFX_BATCH_TEX");
+            Q.tex_on = e && *e == '0' ? -1 : 1;
+        }
+        if (Q.n && !like)
+            same = same_state(d, x);
+        if (Q.n && !same && why_on > 0)
+            why(d, x); /* what broke the batch */
+        if (Q.n && (!same || Q.nverts + (uint32_t)d->count > BATCH_VERTS)) {
+            glb_flush_body();
+        } else if (Q.n && same == 2) {
+            /* a new run, on stage 0's texture's slot */
+            int sl = tex0_slot(x->tex[0], x->pal[0]);
+            if (sl == Q.slots.nslot) {
+                Q.slots.tex[sl] = x->tex[0];
+                Q.slots.pal[sl] = x->pal[0];
+                Q.slots.nslot++;
+            }
+            Q.slots.rstart[Q.slots.nrun] = (GLint)Q.nverts;
+            Q.slots.rslot[Q.slots.nrun] = sl;
+            Q.slots.nrun++;
+            Q.tex[0] = x->tex[0];
+            Q.pal[0] = x->pal[0];
+        }
         if (!Q.n) {
             Q.key = *d->key;
             Q.layout = *d->layout;
             Q.u = *d->u;
-            memcpy(Q.rs, D3D__RenderState, sizeof(Q.rs));
-            memcpy(Q.ts, D3D__TextureState, sizeof(Q.ts));
+            memcpy(Q.rs, x->rs, sizeof(Q.rs));
+            memcpy(Q.ts, x->ts, sizeof(Q.ts));
             for (s = 0; s < GDL_MAX_STAGES; s++)
-                Q.tex[s] = dev->texture[s], Q.pal[s] = dev->palette[s];
+                Q.tex[s] = x->tex[s], Q.pal[s] = x->pal[s];
             Q.vlen = Q.ilen = 0;
             Q.nverts = 0;
+            Q.slots.nslot = 1;
+            Q.slots.nrun = 1;
+            Q.slots.tex[0] = Q.tex[0];
+            Q.slots.pal[0] = Q.pal[0];
+            Q.slots.rstart[0] = 0;
+            Q.slots.rslot[0] = 0;
         }
-        if (batch_append(d)) {
+        if (batch_append(d, x)) {
             Q.n++;
             return;
         }
     }
-    gdl_glb_flush();
+    glb_flush_body();
     stride = (size_t)d->layout->stride;
-    for (s = 0; s < GDL_MAX_STAGES; s++)
-        tex[s] = dev->texture[s], pal[s] = dev->palette[s];
     if (d->indices)
-        submit(d->key, d->layout, d->u, D3D__RenderState, (const DWORD(*)[D3DTSS_MAX])D3D__TextureState, tex, pal,
-               d->gl_mode, d->vertices, d->vertex_bytes, d->indices, d->nindices, 0);
+        submit(d->key, d->layout, d->u, x->rs, (const DWORD(*)[D3DTSS_MAX])x->ts, x->tex, x->pal, d->gl_mode,
+               d->vertices, d->vertex_bytes, d->indices, d->nindices, 0);
     else
-        submit(d->key, d->layout, d->u, D3D__RenderState, (const DWORD(*)[D3DTSS_MAX])D3D__TextureState, tex, pal,
-               d->gl_mode, d->vertices + stride * (size_t)d->first, stride * (size_t)d->count, NULL, 0, d->count);
+        submit(d->key, d->layout, d->u, x->rs, (const DWORD(*)[D3DTSS_MAX])x->ts, x->tex, x->pal, d->gl_mode,
+               d->vertices + stride * (size_t)d->first, stride * (size_t)d->count, NULL, 0, d->count);
 }
 
 /* In game pixels: above 1x or widened, each takes the GL pixel at its
  * top-left corner. */
-int gdl_glb_read_back(int x, int y, int w, int h, uint8_t *rgba)
+static int glb_read_back_body(int x, int y, int w, int h, uint8_t *rgba)
 {
     uint32_t *big, *out = (uint32_t *)rgba;
     int s = B.scale, bw, i, j;
@@ -1810,4 +2070,616 @@ int gdl_gl_back_buffer_size(int *w, int *h)
     *w = B.vw * B.scale;
     *h = B.h * B.scale;
     return 1;
+}
+
+/* GDL_DRAW_STATS=1: where a frame's drawing goes, for the render-thread
+ * study (docs/render-thread.md). Every 300 frames: the draw window (the
+ * frame's first draw to the end of its present, the swap not in it), the
+ * time in the GL backend's entry points (draw, clear, viewport, flush and
+ * present, each counted once however they nest), the GL submits within
+ * that, the swap and the GPU wait after the present (platform.c), and the
+ * texture uploads. What the window holds beyond the backend is the game's
+ * own drawing code and the D3D layer above the backend. */
+extern uint64_t gdl_swap_ticks[4]; /* platform.c */
+extern uint64_t gdl_gpu_wait_us;   /* platform.c */
+extern uint64_t gdl_ds_locks[3];   /* d3d_resource.c */
+static struct {
+    int on, depth;
+    uint64_t t_in, backend, window, first, d3d;
+    uint64_t gl0, up0, px0, sw0, gpu0, subs0, lk0[3];
+    unsigned frames;
+} DS = {-1};
+
+static int ds_on(void)
+{
+    if (DS.on < 0) {
+        const char *e = getenv("GDL_DRAW_STATS");
+        DS.on = e && *e == '1';
+    }
+    return DS.on;
+}
+
+static void ds_in(void)
+{
+    if (DS.depth++ == 0) {
+        DS.t_in = SDL_GetPerformanceCounter();
+    }
+}
+
+static void ds_out(void)
+{
+    if (--DS.depth == 0)
+        DS.backend += SDL_GetPerformanceCounter() - DS.t_in;
+}
+
+/* The D3D layer's draw and clear entry points (d3d_device.c), backend in. */
+void gdl_draw_stats_d3d(uint64_t ticks)
+{
+    DS.d3d += ticks;
+}
+
+int gdl_draw_stats_on(void)
+{
+    return ds_on();
+}
+
+static void ds_frame(void)
+{
+    double f = (double)SDL_GetPerformanceFrequency() / 1000.0, n;
+    uint64_t now = SDL_GetPerformanceCounter();
+
+    if (DS.first)
+        DS.window += now - DS.first;
+    DS.first = 0;
+    if (++DS.frames < 300)
+        return;
+    n = DS.frames;
+    printf("gdl: draw stats: per frame %.2f ms draw window, %.2f in D3D draw/clear calls, %.2f in the GL backend "
+           "(%.2f of it GL submits, %.1f submits), swap %.2f, GPU wait %.2f; %.1f texture uploads (%.0f pixels); "
+           "%.2f texture locks, %.2f palette locks, %.2f resources freed\n",
+           DS.window / f / n, DS.d3d / f / n, DS.backend / f / n, (gl_ticks - DS.gl0) / f / n,
+           (double)(gl_draws - DS.subs0) / n, (gdl_swap_ticks[0] - DS.sw0) / f / n,
+           (double)(gdl_gpu_wait_us - DS.gpu0) / 1000.0 / n, (double)(tex_uploads - DS.up0) / n,
+           (double)(tex_upload_pixels - DS.px0) / n, (double)(gdl_ds_locks[0] - DS.lk0[0]) / n,
+           (double)(gdl_ds_locks[1] - DS.lk0[1]) / n, (double)(gdl_ds_locks[2] - DS.lk0[2]) / n);
+    fflush(stdout);
+    DS.frames = 0;
+    DS.window = DS.backend = DS.d3d = 0;
+    DS.gl0 = gl_ticks;
+    DS.subs0 = gl_draws;
+    DS.up0 = tex_uploads;
+    DS.px0 = tex_upload_pixels;
+    DS.sw0 = gdl_swap_ticks[0];
+    DS.gpu0 = gdl_gpu_wait_us;
+    memcpy(DS.lk0, gdl_ds_locks, sizeof(DS.lk0));
+}
+
+#define DS_WRAP(call)                                                                                  \
+    do {                                                                                               \
+        if (ds_on()) {                                                                                 \
+            ds_in();                                                                                   \
+            call;                                                                                      \
+            ds_out();                                                                                  \
+        } else {                                                                                       \
+            call;                                                                                      \
+        }                                                                                              \
+    } while (0)
+
+static const D3DVIEWPORT8 *cur_vp(void)
+{
+    return gdl_rt_here() ? &rt_vp : &gdl_d3d_device()->viewport;
+}
+
+static void rt_viewport(void *p)
+{
+    rt_vp = *(const D3DVIEWPORT8 *)p;
+    glb_viewport_body(&rt_vp);
+}
+
+/* The main thread: the render thread gets the device's viewport before
+ * anything else after it takes the context. */
+static int rt_seeded;
+
+static void rt_seed(void)
+{
+    if (!rt_seeded) {
+        rt_seeded = 1;
+        gdl_rt_post(rt_viewport, &gdl_d3d_device()->viewport, sizeof(D3DVIEWPORT8));
+    }
+}
+
+void gdl_glb_viewport(const D3DVIEWPORT8 *vp)
+{
+    if (gdl_rt_posting()) {
+        rt_seeded = 1;
+        gdl_glb_flush();
+        gdl_rt_post(rt_viewport, vp, sizeof(*vp));
+        return;
+    }
+    rt_seeded = 0;
+    DS_WRAP(glb_viewport_body(vp));
+}
+
+#define RT_CLEAR_RECTS 32
+typedef struct RtClear {
+    D3DVIEWPORT8 vp;
+    DWORD count, flags, stencil;
+    D3DCOLOR color;
+    float z;
+    int have_rects;
+    D3DRECT rects[RT_CLEAR_RECTS];
+} RtClear;
+
+static void rt_clear(void *p)
+{
+    RtClear *c = (RtClear *)p;
+    glb_clear_body(&c->vp, c->count, c->have_rects ? c->rects : NULL, c->flags, c->color, c->z, c->stencil);
+    gdl_interp_record_clear(&c->vp, c->count, c->have_rects ? c->rects : NULL, c->flags, c->color, c->z,
+                            c->stencil);
+}
+
+void gdl_glb_clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
+{
+    if (gdl_rt_posting()) {
+        RtClear c;
+        memset(&c, 0, sizeof(c));
+        rt_seed();
+        gdl_glb_flush();
+        if (rects && count > RT_CLEAR_RECTS) {
+            fprintf(stderr, "gdl: render thread: a clear of %u rects; the first %d kept\n", (unsigned)count,
+                    RT_CLEAR_RECTS);
+            count = RT_CLEAR_RECTS;
+        }
+        c.vp = gdl_d3d_device()->viewport;
+        c.count = count;
+        c.flags = flags;
+        c.stencil = stencil;
+        c.color = color;
+        c.z = z;
+        c.have_rects = rects != NULL;
+        if (rects && count)
+            memcpy(c.rects, rects, count * sizeof(*rects));
+        gdl_rt_post(rt_clear, &c, sizeof(c));
+        return;
+    }
+    DS_WRAP(glb_clear_body(&gdl_d3d_device()->viewport, count, rects, flags, color, z, stencil));
+}
+
+void gdl_glb_clear_in(const D3DVIEWPORT8 *vp, DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color,
+                      float z, DWORD stencil)
+{
+    DS_WRAP(glb_clear_body(vp, count, rects, flags, color, z, stencil));
+}
+
+static void rt_flush(void *p);
+
+void gdl_glb_flush(void)
+{
+    /* With the render thread the batch is its own: a flush goes there. */
+    if (gdl_rt_posting()) {
+        gdl_rt_post(rt_flush, NULL, 0);
+        return;
+    }
+    DS_WRAP(glb_flush_body());
+}
+
+static void post_draw(const GdlDraw *d);
+static int rs_sent;
+
+void gdl_glb_draw(const GdlDraw *d)
+{
+    struct D3DDevice *dev = gdl_d3d_device();
+    DrawCtx x;
+
+    /* The window opens at the first draw: the frame's first clear comes
+     * before the game's wait for its tick (MBEndFrame). */
+    if (DS.on > 0 && !DS.first)
+        DS.first = SDL_GetPerformanceCounter();
+    if (gdl_rt_posting()) {
+        post_draw(d);
+        return;
+    }
+    rs_sent = 0;
+    rt_seeded = 0;
+    x.rs = D3D__RenderState;
+    x.ts = (const DWORD *)D3D__TextureState;
+    x.tex = dev->texture;
+    x.pal = (const GdlPalette *const *)dev->palette;
+    DS_WRAP(glb_draw_body(d, &x));
+}
+
+int gdl_d3d_present(int width, int height)
+{
+    int r;
+    DS_WRAP(r = d3d_present_body(width, height));
+    if (DS.on > 0 && r)
+        ds_frame();
+    return r;
+}
+
+/* ---- GDL_RENDER_THREAD (src/platform/gl/rt.c) ----
+ * A submit's copy: its state, then its vertices and indices. */
+typedef struct RtSubmit {
+    GdlShaderKey key;
+    GdlFvfLayout layout;
+    GdlUniforms u;
+    DWORD rs[D3DRS_MAX];
+    DWORD ts[GDL_MAX_STAGES][D3DTSS_MAX];
+    GdlTexture *tex[GDL_MAX_STAGES];
+    const GdlPalette *pal[GDL_MAX_STAGES];
+    unsigned gl_mode;
+    uint32_t vbytes;
+    int nidx, count;
+} RtSubmit;
+
+static void rt_submit(void *p)
+{
+    RtSubmit *c = (RtSubmit *)p;
+    const uint8_t *v = (const uint8_t *)(c + 1);
+    const uint32_t *idx = c->nidx ? (const uint32_t *)(v + ((c->vbytes + 15u) & ~15u)) : NULL;
+    uint64_t t0 = SDL_GetPerformanceCounter();
+
+    submit_gl(&c->key, &c->layout, &c->u, c->rs, (const DWORD(*)[D3DTSS_MAX])c->ts, c->tex, c->pal, c->gl_mode, v,
+              c->vbytes, idx, c->nidx, c->count);
+    gl_ticks += SDL_GetPerformanceCounter() - t0;
+    gl_draws++;
+}
+
+/* A texture upload with a copy of its bits and palette as they are now,
+ * so the game may write them again at once (no drain at a lock). The main
+ * thread owns dirty, upload_pal and upload_pal_ver; the render thread the GL
+ * side (gl_tex, the sampler state, hd, glyph_face, glyph_sig). */
+typedef struct RtUpload {
+    GdlTexture *t;
+    int have_pal;
+    GdlPalette pal;
+    uint32_t bytes;
+} RtUpload;
+
+static void rt_upload(void *p)
+{
+    RtUpload *c = (RtUpload *)p;
+    GdlTexture tc = *c->t, *t = c->t;
+    int s;
+
+    /* A batch still to be drawn that samples this texture draws first, with
+     * what it was batched with (the main thread's batching flushed at the
+     * draw that changed the texture's palette, before uploading it). */
+    for (s = 0; s < GDL_MAX_STAGES && Q.n; s++)
+        if (Q.tex[s] == t)
+            glb_flush_body();
+    for (s = 0; s < Q.slots.nslot && Q.n; s++)
+        if (Q.slots.tex[s] == t)
+            glb_flush_body();
+    tc.mem = (uint8_t *)(c + 1);
+    upload_texture(&tc, c->have_pal ? &c->pal : NULL);
+    t->gl_tex = tc.gl_tex;
+    t->samp_wrap_s = tc.samp_wrap_s, t->samp_wrap_t = tc.samp_wrap_t;
+    t->samp_min = tc.samp_min, t->samp_mag = tc.samp_mag, t->samp_aniso = tc.samp_aniso;
+    t->hd = tc.hd;
+    t->hd_bytes = tc.hd_bytes;
+    t->glyph_face = tc.glyph_face;
+    t->glyph_sig = tc.glyph_sig;
+    /* The upload bound it to the active unit behind the cache's back. */
+    if (B.gc.unit >= 0 && B.gc.unit < GDL_MAX_STAGES)
+        B.gc.tex[B.gc.unit] = (GLuint)-1;
+}
+
+static void maybe_post_upload(GdlTexture *t, const GdlPalette *pal)
+{
+    RtUpload *c;
+    uint32_t bytes, size;
+
+    if (t->glyph_face && t->glyph_sig != gdl_button_glyph_sig(t->glyph_face - 1))
+        t->dirty = 1;
+    if (!t->dirty && !(t->paletted && (t->upload_pal != pal || (pal && t->upload_pal_ver != pal->version))))
+        return;
+    bytes = t->levels > 0 ? t->level_off[t->levels - 1] + t->level_size[t->levels - 1] : 0;
+    c = (RtUpload *)gdl_rt_alloc((uint32_t)sizeof(RtUpload) + bytes, &size);
+    c->t = t;
+    c->have_pal = pal != NULL;
+    if (pal)
+        c->pal = *pal;
+    c->bytes = bytes;
+    memcpy(c + 1, t->mem, bytes);
+    gdl_rt_commit(c, size, rt_upload);
+    t->dirty = 0;
+    t->upload_pal = pal;
+    t->upload_pal_ver = pal ? pal->version : 0;
+}
+
+static void post_submit(const GdlShaderKey *key, const GdlFvfLayout *layout, const GdlUniforms *u, const DWORD *rs,
+                        const DWORD (*ts)[D3DTSS_MAX], GdlTexture *const *tex, const GdlPalette *const *pal,
+                        unsigned gl_mode, const uint8_t *verts, size_t vbytes, const uint32_t *idx, int nidx,
+                        int count)
+{
+    uint32_t vb = (uint32_t)((vbytes + 15u) & ~(size_t)15u), size;
+    uint32_t ni = idx ? (uint32_t)nidx : 0;
+    RtSubmit *c;
+    int s;
+
+    for (s = 0; s < GDL_MAX_STAGES; s++)
+        if (key->stage[s].has_tex && tex[s])
+            maybe_post_upload(tex[s], pal[s]);
+    c = (RtSubmit *)gdl_rt_alloc((uint32_t)sizeof(RtSubmit) + vb + ni * 4u, &size);
+
+    c->key = *key;
+    c->layout = *layout;
+    c->u = *u;
+    memcpy(c->rs, rs, sizeof(c->rs));
+    memcpy(c->ts, ts, sizeof(c->ts));
+    for (s = 0; s < GDL_MAX_STAGES; s++)
+        c->tex[s] = tex[s], c->pal[s] = pal[s];
+    c->gl_mode = gl_mode;
+    c->vbytes = (uint32_t)vbytes;
+    c->nidx = (int)ni;
+    c->count = count;
+    memcpy(c + 1, verts, vbytes);
+    if (ni)
+        memcpy((uint8_t *)(c + 1) + vb, idx, (size_t)ni * 4);
+    gdl_rt_commit(c, size, rt_submit);
+}
+
+/* Everything else runs there while the caller waits. */
+typedef struct RtArgs {
+    int i[5];
+    const void *p[3];
+    int r;
+} RtArgs;
+
+static void rt_device_init(void *p)
+{
+    RtArgs *a = (RtArgs *)p;
+    a->r = glb_device_init_body(a->i[0], a->i[1]);
+}
+
+int gdl_glb_device_init(int width, int height)
+{
+    RtArgs a = {{width, height}};
+    gdl_glb_flush();
+    gdl_rt_call(rt_device_init, &a);
+    return a.r;
+}
+
+static void rt_device_shutdown(void *p)
+{
+    (void)p;
+    glb_device_shutdown_body();
+}
+
+void gdl_glb_device_shutdown(void)
+{
+    gdl_glb_flush();
+    gdl_rt_call(rt_device_shutdown, NULL);
+}
+
+static void rt_set_target(void *p)
+{
+    RtArgs *a = (RtArgs *)p;
+    a->r = glb_set_target_body(a->i[0]);
+}
+
+int gdl_glb_set_target(int interp)
+{
+    RtArgs a = {{interp}};
+    gdl_glb_flush();
+    gdl_rt_call(rt_set_target, &a);
+    return a.r;
+}
+
+static void rt_overlay(void *p)
+{
+    RtArgs *a = (RtArgs *)p;
+    glb_overlay_body((const GdlTexture *)a->p[0], (const RECT *)a->p[1], (const RECT *)a->p[2]);
+}
+
+void gdl_glb_overlay(const GdlTexture *t, const RECT *src, const RECT *dst)
+{
+    RtArgs a = {{0}, {t, src, dst}};
+    gdl_glb_flush();
+    gdl_rt_call(rt_overlay, &a);
+}
+
+static void rt_present_held(void *p)
+{
+    RtArgs *a = (RtArgs *)p;
+    a->r = d3d_present_held_body(a->i[0], a->i[1]);
+}
+
+int gdl_d3d_present_held(int width, int height)
+{
+    RtArgs a = {{width, height}};
+    if (gdl_rt_here())
+        return d3d_present_held_body(width, height);
+    gdl_glb_flush();
+    gdl_rt_call(rt_present_held, &a);
+    return a.r;
+}
+
+static void rt_show_notice(void *p)
+{
+    RtArgs *a = (RtArgs *)p;
+    a->r = d3d_show_notice_body(a->i[0], a->i[1], (const uint32_t *)a->p[0], a->i[2], a->i[3]);
+}
+
+int gdl_d3d_show_notice(int width, int height, const uint32_t *rgba, int bw, int bh)
+{
+    RtArgs a = {{width, height, bw, bh}, {rgba}};
+    gdl_glb_flush();
+    gdl_rt_call(rt_show_notice, &a);
+    return a.r;
+}
+
+static void rt_texture_free(void *p)
+{
+    glb_texture_free_body((GdlTexture *)p);
+}
+
+void gdl_glb_texture_free(GdlTexture *t)
+{
+    gdl_glb_flush();
+    gdl_rt_call(rt_texture_free, t);
+}
+
+static void rt_read_back(void *p)
+{
+    RtArgs *a = (RtArgs *)p;
+    a->r = glb_read_back_body(a->i[0], a->i[1], a->i[2], a->i[3], (uint8_t *)a->p[0]);
+}
+
+int gdl_glb_read_back(int x, int y, int w, int h, uint8_t *rgba)
+{
+    RtArgs a = {{x, y, w, h}, {rgba}};
+    gdl_glb_flush();
+    gdl_rt_call(rt_read_back, &a);
+    return a.r;
+}
+
+/* ---- GDL_RENDER_THREAD: draws, batched there ----
+ * A draw's copy: its counts, its vertices and indices, and the state it
+ * was made under when that differs from the draw before (the D3D layer's
+ * same_but_cull); else only the culling. The render thread keeps the
+ * state it was last sent (RS) and batches as the main thread would. */
+static struct {
+    int valid;
+    GdlShaderKey key;
+    GdlFvfLayout layout;
+    GdlUniforms u;
+    DWORD rs[D3DRS_MAX];
+    DWORD ts[GDL_MAX_STAGES][D3DTSS_MAX];
+    GdlTexture *tex[GDL_MAX_STAGES];
+    const GdlPalette *pal[GDL_MAX_STAGES];
+} RS;
+
+typedef struct RtDrawState {
+    GdlShaderKey key;
+    GdlFvfLayout layout;
+    GdlUniforms u;
+    DWORD rs[D3DRS_MAX];
+    DWORD ts[GDL_MAX_STAGES][D3DTSS_MAX];
+    GdlTexture *tex[GDL_MAX_STAGES];
+    const GdlPalette *pal[GDL_MAX_STAGES];
+} RtDrawState;
+
+typedef struct RtDraw {
+    unsigned gl_mode;
+    int count, nindices, same_as_last, same_but_cull, has_state;
+    uint32_t vbytes;
+    DWORD cull;
+} RtDraw;
+
+static void rt_draw(void *p)
+{
+    static int named;
+    RtDraw *c = (RtDraw *)p;
+    uint8_t *q = (uint8_t *)(c + 1);
+    GdlDraw d;
+    DrawCtx x;
+
+    if (!named) {
+        named = 1;
+        gdl_rt_stats_skip(rt_draw);
+    }
+    if (c->has_state) {
+        const RtDrawState *st = (const RtDrawState *)q;
+        RS.key = st->key;
+        RS.layout = st->layout;
+        RS.u = st->u;
+        memcpy(RS.rs, st->rs, sizeof(RS.rs));
+        memcpy(RS.ts, st->ts, sizeof(RS.ts));
+        memcpy(RS.tex, st->tex, sizeof(RS.tex));
+        memcpy((void *)RS.pal, st->pal, sizeof(RS.pal));
+        q += (sizeof(RtDrawState) + 15u) & ~(size_t)15u;
+    }
+    RS.rs[D3DRS_CULLMODE] = c->cull;
+    memset(&d, 0, sizeof(d));
+    d.key = &RS.key;
+    d.layout = &RS.layout;
+    d.u = &RS.u;
+    d.vertices = q;
+    d.vertex_bytes = c->vbytes;
+    d.gl_mode = c->gl_mode;
+    d.count = c->count;
+    d.same_as_last = c->same_as_last;
+    d.same_but_cull = c->same_but_cull;
+    if (c->nindices) {
+        d.indices = (const uint32_t *)(q + ((c->vbytes + 15u) & ~15u));
+        d.nindices = c->nindices;
+    }
+    x.rs = RS.rs;
+    x.ts = &RS.ts[0][0];
+    x.tex = RS.tex;
+    x.pal = RS.pal;
+    glb_draw_body(&d, &x);
+    {
+        GdlStateView sv;
+        sv.rs = RS.rs;
+        sv.ts = &RS.ts[0][0];
+        sv.tex = RS.tex;
+        sv.pal = (GdlPalette *const *)RS.pal;
+        sv.vp = &rt_vp;
+        gdl_interp_record_draw(&d, c->same_but_cull, &sv);
+    }
+}
+
+void gdl_glb_draw_in(const GdlDraw *d, const GdlStateView *sv)
+{
+    DrawCtx x;
+    x.rs = sv->rs;
+    x.ts = sv->ts;
+    x.tex = sv->tex;
+    x.pal = (const GdlPalette *const *)sv->pal;
+    DS_WRAP(glb_draw_body(d, &x));
+}
+
+static void post_draw(const GdlDraw *d)
+{
+    struct D3DDevice *dev = gdl_d3d_device();
+    size_t stride = (size_t)d->layout->stride;
+    const uint8_t *v = d->indices ? d->vertices : d->vertices + stride * (size_t)d->first;
+    uint32_t vbytes = d->indices ? d->vertex_bytes : (uint32_t)(stride * (size_t)d->count);
+    int state = !d->same_but_cull || !rs_sent;
+    uint32_t n = (uint32_t)sizeof(RtDraw) + (state ? (uint32_t)((sizeof(RtDrawState) + 15u) & ~(size_t)15u) : 0) +
+                 ((vbytes + 15u) & ~15u) + (d->indices ? (uint32_t)d->nindices * 4u : 0), size;
+    RtDraw *c;
+    uint8_t *q;
+    int s;
+
+    rt_seed();
+    /* Uploads first, with a copy of the bits as they are now. */
+    for (s = 0; s < GDL_MAX_STAGES; s++)
+        if (d->key->stage[s].has_tex && dev->texture[s])
+            maybe_post_upload(dev->texture[s], dev->palette[s]);
+    c = (RtDraw *)gdl_rt_alloc(n, &size);
+    q = (uint8_t *)(c + 1);
+    c->gl_mode = d->gl_mode;
+    c->count = d->count;
+    c->nindices = d->indices ? d->nindices : 0;
+    c->same_as_last = d->same_as_last && rs_sent;
+    c->same_but_cull = d->same_but_cull && rs_sent;
+    c->has_state = state;
+    c->vbytes = vbytes;
+    c->cull = D3D__RenderState[D3DRS_CULLMODE];
+    if (state) {
+        RtDrawState *st = (RtDrawState *)q;
+        st->key = *d->key;
+        st->layout = *d->layout;
+        st->u = *d->u;
+        memcpy(st->rs, D3D__RenderState, sizeof(st->rs));
+        memcpy(st->ts, D3D__TextureState, sizeof(st->ts));
+        for (s = 0; s < GDL_MAX_STAGES; s++)
+            st->tex[s] = dev->texture[s], st->pal[s] = dev->palette[s];
+        q += (sizeof(RtDrawState) + 15u) & ~(size_t)15u;
+    }
+    memcpy(q, v, vbytes);
+    if (d->indices)
+        memcpy(q + ((vbytes + 15u) & ~15u), d->indices, (size_t)d->nindices * 4);
+    gdl_rt_commit(c, size, rt_draw);
+    rs_sent = 1;
+}
+
+static void rt_flush(void *p)
+{
+    (void)p;
+    glb_flush_body();
 }

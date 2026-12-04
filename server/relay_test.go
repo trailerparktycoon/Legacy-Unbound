@@ -310,7 +310,7 @@ func TestServeUDP(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
-	go func() { Serve(conn, 0, stop); close(done) }()
+	go func() { Serve(conn, DefaultConfig(), 0, stop); close(done) }()
 	defer func() { close(stop); <-done; conn.Close() }()
 	srv := conn.LocalAddr().(*net.UDPAddr).AddrPort()
 	dial := func() *net.UDPConn {
@@ -462,8 +462,8 @@ func TestReintro(t *testing.T) {
 	if got := s.Handle(reintroPkt(r.handle, 1, 0, r.key+1, true), j1, t0); errOf(got) != ErrNotMember {
 		t.Fatalf("wrong key: %v", got)
 	}
-	if got := s.Handle(reintroPkt(r.handle, 1, 2, r.key, true), j1, t0); len(got) != 0 {
-		t.Fatalf("two joiners: %v", got)
+	if got := s.Handle(v1(reintroPkt(r.handle, 1, 2, r.key, true)), j1, t0); len(got) != 0 {
+		t.Fatalf("two joiners in version 1: %v", got)
 	}
 
 	// A joiner whose link to the host went quiet, from a new port (its
@@ -530,8 +530,10 @@ func TestCookie(t *testing.T) {
 			t.Fatalf("no cookie: %v", out)
 		}
 	}
-	if s.Rooms() != 0 || len(s.perIP) != 0 {
-		t.Fatalf("state made without a cookie: %d rooms, %d limit entries", s.Rooms(), len(s.perIP))
+	// (The address's packet rate counts them; a player's own place has its
+	// own, TestPacketRate.)
+	if l := s.perIP[victim.Addr()]; s.Rooms() != 0 || l != nil && (len(l.creates) != 0 || len(l.joins) != 0) {
+		t.Fatalf("state made without a cookie: %d rooms, %+v", s.Rooms(), l)
 	}
 	c := s.Handle(req, victim, t0)[0].Data[6:14]
 	// Another address's cookie, or a changed one, gets a cookie again.

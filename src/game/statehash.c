@@ -22,7 +22,10 @@
 #include "shared/enemy.h"
 #include "shared/item.h"
 #include "shared/player.h"
+#include "mb/mb_particle.h"
 
+extern PSYSINFO lbl_0012D078; /* mb_particle.cpp's psi: the particle systems */
+#define psi_state lbl_0012D078
 extern unsigned int sRandomSeed; /* the game's rand (mb/pb_utils.2.c) */
 extern int NumEnemies;
 
@@ -34,6 +37,7 @@ static FILE *out, *dump;
 static unsigned every = 30;
 static uint64_t dump_from = UINT64_MAX, dump_to;
 static int started;
+static int with_psys; /* GDL_STATEHASH_PSYS (hash_psys) */
 
 typedef struct {
     uint64_t h;
@@ -218,7 +222,9 @@ static uint64_t hash_item(const struct item *it, int i, int dumping)
     I(&s, it->health);
     I(&s, type);
     for (int k = 0; k < 5; k++)
-        if (!(ptr_words(type) & (1u << k)))
+        if (type == 13 && k == 3) /* musicarea, not active: the mixer's track (netstate.c) */
+            hi(&s, "data", k, it->data.sound.musicarea);
+        else if (!(ptr_words(type) & (1u << k)))
             hi(&s, "data", k, it->data.raw[k]);
     return s.h;
 }
@@ -239,6 +245,8 @@ static void setup(void)
     }
     if (e && atoi(e) > 0)
         every = (unsigned)atoi(e);
+    e = getenv("GDL_STATEHASH_PSYS");
+    with_psys = e && atoi(e) > 0;
     if (d && *d) {
         char dpath[1024];
         char *colon;
@@ -250,6 +258,35 @@ static void setup(void)
     fprintf(out, "# gdl statehash v1, every %u frames, %d-bit\n", every, (int)(sizeof(void *) * 8));
     printf("gdl: statehash: every %u frames to %s%s\n", every, path, dump ? " (with a dump)" : "");
     fflush(stdout);
+}
+
+/* GDL_STATEHASH_PSYS=1: the particle systems' state as a `psN=` field
+ * after the rest (N live systems). The draw walk runs them, not the game
+ * logic, so the `all=` hash and netplay's desync check leave them out; a
+ * rollback that left them behind (replays that skip their walk) shows as
+ * torches and sparks that flicker, and this field catches it against a
+ * run without rollback (ci.py, rollback check 1). Plain values only. */
+static uint64_t hash_psys(int *count)
+{
+    uint64_t h = 0xCBF29CE484222325ull;
+    int n = 0;
+
+    h = (h ^ psi_state.current_time) * 0x100000001B3ull;
+    for (const PSYS *p = psi_state.active.list; p && n < 4096; p = p->next, n++) {
+        uint32_t v[8];
+        memcpy(&v[0], &p->p_save_cnt, 4);
+        v[1] = (uint32_t)p->id;
+        v[2] = p->e_phase;
+        v[3] = p->e_age;
+        v[4] = p->e_last_time;
+        v[5] = (uint32_t)(uint16_t)p->p_nactive;
+        v[6] = (uint32_t)p->p_oldest_age << 16 | p->p_newest_age;
+        v[7] = (uint32_t)(uint16_t)p->e_isvis;
+        for (int i = 0; i < 8; i++)
+            h = (h ^ v[i]) * 0x100000001B3ull;
+    }
+    *count = n;
+    return h;
 }
 
 /* The whole state's hash, with its parts, as one statehash line has them. */
@@ -296,6 +333,14 @@ uint64_t gdl_statehash_now(void)
     return r.all;
 }
 
+/* Each player's state, for netstate.c's bench report. */
+int gdl_statehash_player_states(int out[4])
+{
+    for (int i = 0; i < 4; i++)
+        out[i] = players[i].state;
+    return 4;
+}
+
 /* Every hashed field's value now, as a GDL_STATEHASH_DUMP frame, to
  * `path`: netplay writes one on each console after a desync, so the two
  * files diff to the field that differs. */
@@ -329,11 +374,59 @@ void gdl_statehash_frame(uint64_t frame)
     if (dumping)
         fprintf(dump, "frame %llu seed %08X\n", (unsigned long long)frame, sRandomSeed);
     compute(&r, dumping);
-    fprintf(out, "%llu all=%016llX seed=%08X p=%08X,%08X,%08X,%08X e%d=%08X i%d=%08X\n",
+    fprintf(out, "%llu all=%016llX seed=%08X p=%08X,%08X,%08X,%08X e%d=%08X i%d=%08X",
             (unsigned long long)frame, (unsigned long long)r.all, sRandomSeed,
             (unsigned)r.hp[0], (unsigned)r.hp[1], (unsigned)r.hp[2], (unsigned)r.hp[3],
             r.ne, (unsigned)r.he, r.ni, (unsigned)r.hit);
+    if (with_psys) {
+        int n = 0;
+        uint64_t h = hash_psys(&n);
+        fprintf(out, " ps%d=%08X", n, (unsigned)h);
+    }
+    fputc('\n', out);
     fflush(out);
     if (dumping)
         fflush(dump);
+}
+
+/* Rollback (netstate.c): items' sound handles. A sound item (type 13)
+ * keeps the mixer's track mask, or minus the queued sound's id, in its
+ * data's `active` (DoItemSound, sounds_8.c); the tracks follow the mixer,
+ * not the game, so a restore leaves these as they are. Fills up to max of
+ * each and returns the count. */
+int gdl_netstate_item_sounds(short **field, int *sound, int max)
+{
+    int n = 0;
+
+    for (int i = 0; Items && i < NumItems && n < max; i++)
+        if (Items[i].info && Items[i].info->type == 13) {
+            field[n] = &Items[i].data.sound.active;
+            sound[n] = Items[i].data.sound.sound;
+            n++;
+        }
+    return n;
+}
+
+/* GDL_DEBUG_ITEM=i (a debugging aid): each frame end, item i's sound
+ * parent chain: each node's address, type and position. */
+#include "shared/mb_node.h"
+void gdl_debug_item_chain(unsigned long long frame)
+{
+    static int which = -2;
+    if (which == -2) {
+        const char *e = getenv("GDL_DEBUG_ITEM");
+        which = e ? atoi(e) : -1;
+    }
+    if (which < 0 || !Items || which >= NumItems || !Items[which].info || Items[which].info->type != 13)
+        return;
+    {
+        extern int *lbl_00B89168;
+        extern int MEM_BYTES, lbl_00B891A0;
+        extern unsigned int himem_alloced;
+        printf("gdl: item %d at %llu (pool %p, used %X, MEM_BYTES %X, hi %X):", which, frame, (void *)lbl_00B89168,
+               (unsigned)lbl_00B891A0, (unsigned)MEM_BYTES, himem_alloced);
+    }
+    for (struct mbnode *n = Items[which].data.sound.parent; n; n = n->parent)
+        printf(" %p t%d (%.3f %.3f %.3f)", (void *)n, n->type, n->mat[3][0], n->mat[3][1], n->mat[0][0]);
+    printf("\n");
 }

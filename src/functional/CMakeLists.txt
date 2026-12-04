@@ -24,6 +24,11 @@ endif()
 # x87math: sin, cos, acos and fmod with the x87's own results.
 add_library(gdl_functional_x87math STATIC x87math/x87math.c)
 gdl_target_defaults(gdl_functional_x87math)
+if(NOT MSVC AND NOT NINTENDO_SWITCH)
+  # fpatan and acos call the C library's atan2 and sqrt (glibc keeps them
+  # in libm).
+  target_link_libraries(gdl_functional_x87math PUBLIC m)
+endif()
 if(WIN32 AND GDL_PTR32 AND MSVC)
   target_sources(gdl_functional_x87math PRIVATE x87math/bind_win32.c x87math/tests/difftest.c)
 endif()

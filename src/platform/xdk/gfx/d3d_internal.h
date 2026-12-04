@@ -11,6 +11,11 @@
 #include <stdint.h>
 
 #define GDL_MAX_STAGES 4
+/* Stage 0's textures one batch may hold (gl_d3d.c): slot 0 on unit 0, the
+ * others on the units after the stages'; and the runs of draws it may
+ * switch between them. */
+#define GDL_TEX0_SLOTS 8
+#define GDL_TEX0_RUNS 16
 #define GDL_MAX_LIGHTS 8
 #define GDL_MAX_LEVELS 13
 
@@ -36,6 +41,9 @@ typedef struct GdlTexture {
     uint32_t hd_bytes;      /* what that upload holds on the GPU */
     int glyph_face;         /* 1-4: one of the game's A/B/X/Y pictures (button_glyphs.c) */
     uint32_t glyph_sig;     /* what it showed at that upload */
+    uint32_t writes;        /* write locks so far (d3d_resource.c) */
+    uint32_t ident_at;      /* writes + 1 when ident was taken, 0 never */
+    uint64_t ident;         /* the top level's bits, hashed (d3d_interp.c) */
 } GdlTexture;
 
 typedef struct GdlSurface {
@@ -58,6 +66,8 @@ typedef struct GdlPalette {
     uint32_t colors[256]; /* D3DCOLOR, A8R8G8B8 */
     int count;
     uint32_t version; /* bumped on every lock */
+    uint32_t ident_at; /* version + 1 when ident was taken, 0 never */
+    uint64_t ident;    /* the colours, hashed (d3d_interp.c) */
 } GdlPalette;
 
 /* Common type of a resource. */
@@ -78,6 +88,10 @@ typedef struct GdlShaderKey {
     uint8_t specular_src, emissive_src, fog_mode, alpha_func; /* alpha_func: 0 = off, else 1 + GL func - 0x200 */
     uint8_t light_type[GDL_MAX_LIGHTS];
     GdlStageKey stage[GDL_MAX_STAGES];
+    /* 1: stage 0 samples one of GDL_TEX0_SLOTS textures, by the vertex's
+     * run (a batch across texture changes); 0 for every key the device
+     * makes */
+    uint8_t tex0_slots, pad_[3];
 } GdlShaderKey;
 
 /* Shadow state the key is built from (filled from D3D__RenderState and
@@ -249,20 +263,37 @@ extern int gdl_glb_program_count;
  * framebuffer (1) or the back buffer (0); -1 if that can't be made. */
 int gdl_glb_set_target(int interp);
 
+/* The state a draw is made under: the device's own (gdl_state_now), or a
+ * copy of it (the render thread's, an interpolated frame's). */
+typedef struct GdlStateView {
+    const DWORD *rs;                /* D3DRS_MAX */
+    const DWORD *ts;                /* GDL_MAX_STAGES * D3DTSS_MAX */
+    GdlTexture *const *tex;         /* GDL_MAX_STAGES */
+    GdlPalette *const *pal;         /* GDL_MAX_STAGES */
+    const D3DVIEWPORT8 *vp;
+} GdlStateView;
+void gdl_state_now(GdlStateView *sv);
+/* gdl_glb_draw and gdl_glb_clear in the given state and viewport, not the
+ * device's: on the thread that draws (interpolation). */
+void gdl_glb_draw_in(const GdlDraw *d, const GdlStateView *sv);
+void gdl_glb_clear_in(const D3DVIEWPORT8 *vp, DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color,
+                      float z, DWORD stencil);
+
 /* ---- Frame interpolation (d3d_interp.c) ---- */
 
 int gdl_interp_on(void);
-/* Recording, from the device: each draw as gdl_glb_draw gets it (`same`:
- * in the state of the draw before, as draw_common found), and clears. */
-void gdl_interp_record_draw(const GdlDraw *d, int same);
-void gdl_interp_record_clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z,
-                             DWORD stencil);
+/* Recording: each draw as gdl_glb_draw gets it (`same`: in the state of the
+ * draw before, as draw_common found), and clears, in the state given. With
+ * GDL_RENDER_THREAD the render thread records, from its copies. */
+void gdl_interp_record_draw(const GdlDraw *d, int same, const GdlStateView *sv);
+void gdl_interp_record_clear(const D3DVIEWPORT8 *vp, DWORD count, const D3DRECT *rects, DWORD flags,
+                             D3DCOLOR color, float z, DWORD stencil);
 /* A texture or palette is being freed. */
 void gdl_interp_forget(const void *res);
 /* At a frame end: 1 if the in-between frame was drawn (into the target
  * gdl_glb_set_target(1) selects); then recording starts on the next frame.
  * ok = 0 makes none. */
-int gdl_interp_frame_end(int ok);
+int gdl_interp_frame_end(int ok, const D3DVIEWPORT8 *now_vp);
 /* Forgets both recorded frames (the back buffer changed size). */
 void gdl_interp_reset(void);
 void gdl_interp_report(void);

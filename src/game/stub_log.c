@@ -4,7 +4,7 @@
  * Each stub logs once: its name, original Xbox address and the address it
  * was called from, on stderr (the log file or nxlink, nx_init.c), and on a
  * line of its own in missing.txt next to the log (sdmc:/switch/gdl/ on the
- * Switch). Then the game stops with exit code 70, unless GDL_STUBS=continue
+ * Switch, the settings folder elsewhere: gdl_run.h). Then the game stops with exit code 70, unless GDL_STUBS=continue
  * (env.txt on the Switch), when the stub returns 0 and the game carries
  * on, to collect more names in one run at the risk of a crash later.
  *
@@ -40,7 +40,8 @@ static uintptr_t module_base(void)
 #elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#define GDL_MISSING_FILE "missing.txt"
+#include "gdl_run.h"
+#define GDL_MISSING_FILE gdl_run_path("missing.txt")
 
 /* The 64-bit Windows game build (docs/pc64.md): gdl.exe's load address,
  * so a caller maps to the PDB the same way. */
@@ -48,8 +49,28 @@ static uintptr_t module_base(void)
 {
     return (uintptr_t)GetModuleHandleA(NULL);
 }
-#else
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #define GDL_MISSING_FILE "missing.txt"
+
+/* arm64 macOS (docs/macos.md): gdl's load address (its Mach-O header),
+ * so a caller maps with atos -l the same way. */
+static uintptr_t module_base(void)
+{
+    return (uintptr_t)_dyld_get_image_header(0);
+}
+#elif defined(__linux__)
+#define GDL_MISSING_FILE "missing.txt"
+/* 64-bit Linux (docs/linux.md): the PIE's load address (GNU ld's
+ * __executable_start), so a caller maps with addr2line -e gdl as gdl+0x<offset>. */
+extern char __executable_start;
+static uintptr_t module_base(void)
+{
+    return (uintptr_t)&__executable_start;
+}
+#else
+#include "gdl_run.h"
+#define GDL_MISSING_FILE gdl_run_path("missing.txt")
 static uintptr_t module_base(void)
 {
     return 0;

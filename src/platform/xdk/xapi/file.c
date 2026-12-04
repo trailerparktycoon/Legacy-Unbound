@@ -8,9 +8,11 @@
  * match case-insensitively, as on the Xbox. */
 #define _FILE_OFFSET_BITS 64
 #include "gdl_button_words.h"
+#include "gdl_loadstats.h"
 #include "gdl_platform.h"
 #include "xdk/xapi.h"
 #include "xapi_internal.h"
+#include "savestore.h"
 
 #include <SDL.h>
 #include <ctype.h>
@@ -20,6 +22,10 @@
 #define FILE_MAGIC 0x46646C47u /* "GldF" */
 #define MAX_COMPONENTS 64
 #define MAX_HANDLES 256
+/* stdio's buffer for a disc file read through ReadFile: newlib's is 1 KB,
+ * so every read of a few kilobytes was several SD card reads on the
+ * Switch. (gdl_fopen's disc files are unbuffered: open_disc_file.) */
+#define DISC_BUF (64 * 1024)
 
 typedef struct GdlFile {
     uint32_t magic;
@@ -28,7 +34,22 @@ typedef struct GdlFile {
     uint64_t base, size; /* image files only */
     uint64_t pos;
     int can_read, can_write;
+    /* A disc folder's file: its size, fixed, and where fp is now (UINT64_MAX
+     * when not known), so a read needs no seek to the end for the size and
+     * no seek at all when it carries on from the last one. */
+    int disc;
+    uint64_t disc_size, fp_pos;
     char *save_path;    /* a save written through a copy: put in place on close */
+    /* A save opened with write access and not written yet: fp reads the
+     * file itself, and the copy is made at the first write. */
+    int save_unwritten;
+    /* A save read from memory (save_cache): fp is NULL until a write. */
+    unsigned char *mem;
+    uint64_t mem_size;
+    /* A netplay session's T:\ or U:\ file (savestore.c), in memory: not
+     * written yet (its first write is rollback's barrier), and written. */
+    GdlMemFile *store;
+    int store_unwritten, wrote;
 } GdlFile;
 
 static GdlFile *handles[MAX_HANDLES];
@@ -79,6 +100,19 @@ const char *gdl_xapi_user_dir(void)
 void gdl_xapi_user_dir_reset(void)
 {
     user_dir[0] = 0;
+    gdl_xapi_saves_changed();
+}
+
+static SDL_atomic_t saves_generation;
+
+unsigned gdl_xapi_saves_generation(void)
+{
+    return (unsigned)SDL_AtomicGet(&saves_generation);
+}
+
+void gdl_xapi_saves_changed(void)
+{
+    SDL_AtomicIncRef(&saves_generation);
 }
 
 GdlXiso *gdl_xapi_disc_image(void)
@@ -96,8 +130,105 @@ GdlXiso *gdl_xapi_disc_image(void)
     return disc_image_ok ? &disc_image : NULL;
 }
 
+/* Disc paths, resolved once (docs/load-speed.md). The disc folder is
+ * read-only, so an Xbox path always lands on the same host path; finding
+ * it took a stat per folder on the way (and a folder listing for a name in
+ * another case), a few milliseconds a file on the Switch's SD card, and the
+ * game opens most files two or three times. Keyed by the path exactly as
+ * the game wrote it and the disc folder it was resolved in. */
+#define PATH_CACHE_SLOTS 4096 /* a power of two; the disc has 2,479 files */
+
+typedef struct PathEntry {
+    uint64_t hash;
+    char *xbox, *host;
+} PathEntry;
+
+static PathEntry path_cache[PATH_CACHE_SLOTS];
+static unsigned path_cache_used;
+static char path_cache_dir[GDL_PATH_MAX];
+static SDL_SpinLock path_lock;
+static SDL_SpinLock resolve_lock; /* gdl_host_join_ro's folder lists */
+
+static uint64_t path_hash(const char *s)
+{
+    uint64_t h = 1469598103934665603ull;
+    for (; *s; s++)
+        h = (h ^ (unsigned char)*s) * 1099511628211ull;
+    return h;
+}
+
+/* The host path for xbox_path into out (GDL_PATH_MAX), 1 if known. */
+static int path_cache_get(const char *dir, const char *xbox_path, char *out)
+{
+    uint64_t h = path_hash(xbox_path);
+    int hit = 0;
+
+    SDL_AtomicLock(&path_lock);
+    if (strcmp(path_cache_dir, dir) == 0) {
+        for (unsigned i = (unsigned)h & (PATH_CACHE_SLOTS - 1);; i = (i + 1) & (PATH_CACHE_SLOTS - 1)) {
+            PathEntry *e = &path_cache[i];
+            if (!e->xbox)
+                break;
+            if (e->hash == h && strcmp(e->xbox, xbox_path) == 0) {
+                snprintf(out, GDL_PATH_MAX, "%s", e->host);
+                hit = 1;
+                break;
+            }
+        }
+    }
+    SDL_AtomicUnlock(&path_lock);
+    return hit;
+}
+
+static char *dup_str(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *d = malloc(n);
+
+    if (d)
+        memcpy(d, s, n);
+    return d;
+}
+
+static void path_cache_put(const char *dir, const char *xbox_path, const char *host)
+{
+    uint64_t h = path_hash(xbox_path);
+
+    SDL_AtomicLock(&path_lock);
+    if (strcmp(path_cache_dir, dir) != 0) {
+        /* Another disc folder: start over. */
+        for (unsigned i = 0; i < PATH_CACHE_SLOTS; i++) {
+            free(path_cache[i].xbox);
+            free(path_cache[i].host);
+        }
+        memset(path_cache, 0, sizeof(path_cache));
+        path_cache_used = 0;
+        snprintf(path_cache_dir, sizeof(path_cache_dir), "%s", dir);
+    }
+    /* Three quarters full at most, so a probe always ends. */
+    if (path_cache_used < PATH_CACHE_SLOTS / 4 * 3 && strlen(dir) < sizeof(path_cache_dir)) {
+        unsigned i = (unsigned)h & (PATH_CACHE_SLOTS - 1);
+        while (path_cache[i].xbox && !(path_cache[i].hash == h && strcmp(path_cache[i].xbox, xbox_path) == 0))
+            i = (i + 1) & (PATH_CACHE_SLOTS - 1);
+        if (!path_cache[i].xbox) {
+            char *x = dup_str(xbox_path), *p = dup_str(host);
+            if (x && p) {
+                path_cache[i].hash = h;
+                path_cache[i].xbox = x;
+                path_cache[i].host = p;
+                path_cache_used++;
+            } else {
+                free(x);
+                free(p);
+            }
+        }
+    }
+    SDL_AtomicUnlock(&path_lock);
+}
+
 int gdl_xapi_resolve(const char *xbox_path, GdlPath *out)
 {
+    const char *whole = xbox_path;
     char buf[GDL_PATH_MAX], *comp[MAX_COMPONENTS], *p;
     int n = 0;
 
@@ -160,8 +291,21 @@ int gdl_xapi_resolve(const char *xbox_path, GdlPath *out)
             SetLastError(ERROR_PATH_NOT_FOUND);
             return -1;
         }
+        if (path_cache_get(dir, whole, out->host_path))
+            return 0;
         snprintf(out->host_path, sizeof(out->host_path), "%s", dir);
         slashes(out->host_path);
+        /* The disc's folders are listed once (gdl_host_join_ro): a new
+         * file costs no stat on the way. */
+        SDL_AtomicLock(&resolve_lock);
+        for (int i = 0; i < n; i++) {
+            char next[GDL_PATH_MAX];
+            gdl_host_join_ro(next, sizeof(next), out->host_path, comp[i]);
+            snprintf(out->host_path, sizeof(out->host_path), "%s", next);
+        }
+        SDL_AtomicUnlock(&resolve_lock);
+        path_cache_put(dir, whole, out->host_path);
+        return 0;
     } else {
         snprintf(out->host_path, sizeof(out->host_path), "%s/%c", gdl_xapi_user_dir(), out->drive);
         /* The Xbox's drives are always there. */
@@ -250,6 +394,7 @@ static void recover_save(const char *path)
     } else if (!gdl_host_is_file(bak)) {
         return;
     }
+    gdl_xapi_saves_changed();
     if (gdl_host_copy(bak, path) == 0)
         fprintf(stderr, "gdl: save %s was missing; taken back from %s\n", path, bak);
 }
@@ -261,20 +406,11 @@ static FILE *open_save_copy(const char *path, const char *mode, int exists)
     char tmp[GDL_PATH_MAX + 8];
 
     side_path(tmp, sizeof(tmp), path, ".tmp");
+    gdl_xapi_saves_changed();
     remove(tmp);
     if (mode[0] == 'r' && exists && gdl_host_copy(path, tmp) != 0)
         return NULL;
     return fopen(tmp, mode[0] == 'r' && !exists ? "w+b" : mode);
-}
-
-static char *dup_path(const char *s)
-{
-    size_t n = strlen(s) + 1;
-    char *d = malloc(n);
-
-    if (d)
-        memcpy(d, s, n);
-    return d;
 }
 
 static void commit_save(GdlFile *f)
@@ -287,6 +423,156 @@ static void commit_save(GdlFile *f)
     if (fclose(f->fp) != 0 || gdl_host_commit(tmp, f->save_path, bak) != 0)
         fprintf(stderr, "gdl: save %s not written; the copy before it is kept\n", f->save_path);
     f->fp = NULL;
+    gdl_xapi_saves_changed();
+}
+
+/* Saves read again and again: the menus load every save each frame
+ * (create_file, above), and each open was a path walk, three file checks
+ * and an SD card open. A save file's bytes, read once, are kept by its Xbox
+ * path until the port next changes a save or the user folder
+ * (gdl_xapi_saves_generation); an open that would change nothing reads
+ * them from memory. */
+#define SAVE_CACHE 16
+#define SAVE_CACHE_MAX (64 * 1024)
+
+typedef struct SaveCached {
+    char key[MAX_PATH];
+    char *host;
+    unsigned generation;
+    unsigned char *data;
+    size_t size;
+    unsigned used;
+} SaveCached;
+
+static SaveCached save_cache[SAVE_CACHE];
+static unsigned save_cache_clock;
+static SDL_SpinLock save_cache_lock;
+
+/* The Xbox path as a key: upper case, one kind of slash. 0 when it is not
+ * on T:\ or U:\ or is too long. */
+static int save_key(const char *xbox, char *key)
+{
+    size_t i;
+    char d = xbox ? (char)toupper((unsigned char)xbox[0]) : 0;
+
+    if ((d != 'T' && d != 'U') || xbox[1] != ':')
+        return 0;
+    for (i = 0; xbox[i]; i++) {
+        if (i + 1 >= MAX_PATH)
+            return 0;
+        key[i] = xbox[i] == '/' ? '\\' : (char)toupper((unsigned char)xbox[i]);
+    }
+    key[i] = 0;
+    return 1;
+}
+
+/* Opens that only read (or have write access and have not written):
+ * OPEN_EXISTING, or OPEN_ALWAYS of a file that is there. */
+static int save_read_open(DWORD disposition)
+{
+    return disposition == OPEN_EXISTING || disposition == OPEN_ALWAYS;
+}
+
+static HANDLE add_handle(GdlFile *f);
+
+static HANDLE save_cache_open(const char *key, DWORD access, DWORD disposition)
+{
+    unsigned gen = gdl_xapi_saves_generation();
+    GdlFile *f = NULL;
+    int hit = 0;
+
+    SDL_AtomicLock(&save_cache_lock);
+    for (int i = 0; i < SAVE_CACHE; i++) {
+        SaveCached *c = &save_cache[i];
+        if (!c->data || c->generation != gen || strcmp(c->key, key) != 0)
+            continue;
+        hit = 1;
+        if ((f = calloc(1, sizeof(*f))) != NULL &&
+            (f->mem = malloc(c->size ? c->size : 1)) != NULL &&
+            (!(access & GENERIC_WRITE) || (f->save_path = dup_str(c->host)) != NULL)) {
+            memcpy(f->mem, c->data, c->size);
+            f->mem_size = c->size;
+            c->used = ++save_cache_clock;
+        } else if (f) {
+            free(f->mem);
+            free(f);
+            f = NULL;
+        }
+        break;
+    }
+    SDL_AtomicUnlock(&save_cache_lock);
+    if (!hit)
+        return NULL;
+    if (!f)
+        return fail(ERROR_NOT_ENOUGH_MEMORY);
+    f->magic = FILE_MAGIC;
+    f->can_read = (access & GENERIC_READ) != 0;
+    f->can_write = (access & GENERIC_WRITE) != 0;
+    f->save_unwritten = f->can_write;
+    f->fp_pos = UINT64_MAX;
+    SetLastError(disposition == OPEN_ALWAYS ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
+    {
+        HANDLE h = add_handle(f);
+        if (h == INVALID_HANDLE_VALUE) {
+            free(f->save_path);
+            free(f->mem);
+            free(f);
+        }
+        return h;
+    }
+}
+
+/* A save just opened to read (fp, "rb"): its bytes into memory for the
+ * handle, and kept for the next open if nothing changed since `gen`. */
+static void save_cache_fill(GdlFile *f, const char *key, const char *host, unsigned gen)
+{
+    int64_t size = gdl_host_size(f->fp);
+    unsigned char *data;
+    SaveCached *c;
+
+    if (size < 0 || size > SAVE_CACHE_MAX || gdl_host_seek(f->fp, 0) != 0)
+        return;
+    if (!(data = malloc(size ? (size_t)size : 1)))
+        return;
+    if (fread(data, 1, (size_t)size, f->fp) != (size_t)size) {
+        free(data);
+        gdl_host_seek(f->fp, 0);
+        return;
+    }
+    fclose(f->fp);
+    f->fp = NULL;
+    f->mem = data;
+    f->mem_size = (uint64_t)size;
+
+    SDL_AtomicLock(&save_cache_lock);
+    if (gdl_xapi_saves_generation() == gen) {
+        c = &save_cache[0];
+        for (int i = 0; i < SAVE_CACHE; i++) {
+            if (!save_cache[i].data || save_cache[i].generation != gen) {
+                c = &save_cache[i];
+                break;
+            }
+            if (save_cache[i].used < c->used)
+                c = &save_cache[i];
+        }
+        free(c->data);
+        free(c->host);
+        c->data = malloc(size ? (size_t)size : 1);
+        c->host = dup_str(host);
+        if (c->data && c->host) {
+            memcpy(c->data, data, (size_t)size);
+            c->size = (size_t)size;
+            c->generation = gen;
+            c->used = ++save_cache_clock;
+            snprintf(c->key, sizeof(c->key), "%s", key);
+        } else {
+            free(c->data);
+            free(c->host);
+            c->data = NULL;
+            c->host = NULL;
+        }
+    }
+    SDL_AtomicUnlock(&save_cache_lock);
 }
 
 static HANDLE open_image_file(const GdlPath *path, DWORD access, DWORD disposition)
@@ -315,6 +601,7 @@ static HANDLE open_image_file(const GdlPath *path, DWORD access, DWORD dispositi
     }
     f->magic = FILE_MAGIC;
     f->image = 1;
+    f->fp_pos = UINT64_MAX;
     f->base = iso->base + (uint64_t)e.sector * GDL_XISO_SECTOR;
     f->size = e.size;
     f->can_read = (access & GENERIC_READ) != 0;
@@ -325,24 +612,83 @@ static HANDLE open_image_file(const GdlPath *path, DWORD access, DWORD dispositi
     return add_handle(f);
 }
 
+static HANDLE create_file(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwCreationDisposition);
+
+/* Rollback (src/game/rollback.c): a file opened for writing (a save) is a
+ * barrier, as a load is: the frame waits for the real pads first and, if
+ * they differ from the predicted ones, goes back and runs again, so no
+ * predicted frame writes what a replay wouldn't. save.c's too. */
+void (*gdl_file_write_barrier_hook)(void);
+
 HANDLE WINAPI CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
                           LPSECURITY_ATTRIBUTES lpSecurityAttributes,
                           DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes,
                           HANDLE hTemplateFile)
 {
-    GdlPath path;
-    const char *mode;
-    int exists, write = (dwDesiredAccess & GENERIC_WRITE) != 0;
-    DWORD err = ERROR_SUCCESS;
-    GdlFile *f;
-    FILE *fp;
+    uint64_t t0 = gdl_ls_t0();
+    HANDLE h;
 
     (void)dwShareMode;
     (void)lpSecurityAttributes;
     (void)dwFlagsAndAttributes;
     (void)hTemplateFile;
+    h = create_file(lpFileName, dwDesiredAccess, dwCreationDisposition);
+    gdl_ls_add(GDL_LS_OPEN, t0, 0);
+    return h;
+}
+
+/* In a netplay session T:\ and U:\ are the session's saves, in memory:
+ * nothing another console sent is written to this one's disk. As on the
+ * disk, an open that would change nothing waits for its first write to be
+ * rollback's barrier; any other open with write access is one now. */
+static HANDLE open_store_file(LPCSTR lpFileName, DWORD access, DWORD disposition)
+{
+    unsigned err;
+    int write = (access & GENERIC_WRITE) != 0;
+    int exists = gdl_store_file(lpFileName, NULL, 0) >= 0;
+    int keeps = exists && (disposition == OPEN_EXISTING || disposition == OPEN_ALWAYS);
+    GdlMemFile *m;
+    GdlFile *f;
+
+    if (write && !keeps && gdl_file_write_barrier_hook)
+        gdl_file_write_barrier_hook();
+    if (!(m = gdl_store_open(lpFileName, write, disposition, &err)))
+        return fail(err);
+    f = calloc(1, sizeof(*f));
+    if (!f)
+        return fail(ERROR_NOT_ENOUGH_MEMORY);
+    f->magic = FILE_MAGIC;
+    f->store = m;
+    f->can_read = (access & GENERIC_READ) != 0;
+    f->can_write = write;
+    f->store_unwritten = write && keeps;
+    f->wrote = write && !keeps;
+    SetLastError(err);
+    return add_handle(f);
+}
+
+static HANDLE create_file(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwCreationDisposition)
+{
+    GdlPath path;
+    const char *mode;
+    int exists, unwritten, write = (dwDesiredAccess & GENERIC_WRITE) != 0;
+    DWORD err = ERROR_SUCCESS;
+    GdlFile *f;
+    FILE *fp;
+    char key[MAX_PATH];
+    int keyed;
+    unsigned gen = gdl_xapi_saves_generation();
+
     if (dwCreationDisposition < CREATE_NEW || dwCreationDisposition > TRUNCATE_EXISTING)
         return fail(ERROR_INVALID_PARAMETER);
+    if (gdl_store_claims(lpFileName))
+        return open_store_file(lpFileName, dwDesiredAccess, dwCreationDisposition);
+    keyed = save_read_open(dwCreationDisposition) && save_key(lpFileName, key);
+    if (keyed) {
+        HANDLE h = save_cache_open(key, dwDesiredAccess, dwCreationDisposition);
+        if (h)
+            return h;
+    }
     if (gdl_xapi_resolve(lpFileName, &path) != 0)
         return INVALID_HANDLE_VALUE;
     if (path.kind == GDL_PATH_IMAGE)
@@ -385,7 +731,17 @@ HANDLE WINAPI CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShar
         mode = "w+b";
         break;
     }
-    if (write && is_save_file(&path))
+    /* The game's load opens a save with write access and only reads it,
+     * and its load and save menus load every save each frame they are up
+     * (XBOX_LoadSaveGameList): a copy made and synced at the open was most
+     * of every SD card frame. An open that would change nothing reads the
+     * file itself until its first write (WriteFile, save_copy_now). */
+    unwritten = write && is_save_file(&path) && mode[0] == 'r';
+    if (write && !unwritten && gdl_file_write_barrier_hook)
+        gdl_file_write_barrier_hook();
+    if (unwritten)
+        fp = fopen(path.host_path, "rb");
+    else if (write && is_save_file(&path))
         fp = open_save_copy(path.host_path, mode, exists);
     else
         fp = fopen(path.host_path, mode);
@@ -397,7 +753,7 @@ HANDLE WINAPI CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShar
         fclose(fp);
         return fail(ERROR_NOT_ENOUGH_MEMORY);
     }
-    if (write && is_save_file(&path) && !(f->save_path = dup_path(path.host_path))) {
+    if (write && is_save_file(&path) && !(f->save_path = dup_str(path.host_path))) {
         fclose(fp);
         free(f);
         return fail(ERROR_NOT_ENOUGH_MEMORY);
@@ -406,6 +762,17 @@ HANDLE WINAPI CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShar
     f->fp = fp;
     f->can_read = (dwDesiredAccess & GENERIC_READ) != 0;
     f->can_write = write;
+    f->save_unwritten = unwritten;
+    f->fp_pos = UINT64_MAX;
+    if (keyed && exists && is_save_file(&path) && (!write || unwritten))
+        save_cache_fill(f, key, path.host_path, gen);
+    if (path.disc) {
+        int64_t s;
+        setvbuf(fp, NULL, _IOFBF, DISC_BUF); /* before any other use of fp */
+        s = gdl_host_size(fp);
+        f->disc = 1;
+        f->disc_size = s < 0 ? 0 : (uint64_t)s;
+    }
     SetLastError(err);
     return add_handle(f);
 }
@@ -414,11 +781,25 @@ static uint64_t file_size(GdlFile *f)
 {
     int64_t s;
 
+    if (f->store)
+        return gdl_store_size(f->store);
     if (f->image)
         return f->size;
+    if (f->disc)
+        return f->disc_size;
+    if (f->mem)
+        return f->mem_size;
+    f->fp_pos = UINT64_MAX;
     s = gdl_host_size(f->fp);
     return s < 0 ? 0 : (uint64_t)s;
 }
+
+/* Rollback's write tracker (src/game/netstate_track.c): reads land in the
+ * game's memory without a store the tracker sees. The pre-read hook (the
+ * write census, GDL_WT_CENSUS; the page protection, netstate_wp.c, where the
+ * kernel's write into a read-only page would fail the read) runs before. */
+void (*gdl_disc_fread_hook)(void *buf, size_t n);
+void (*gdl_disc_fread_pre_hook)(void *buf, size_t n);
 
 BOOL WINAPI ReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead,
                      LPDWORD lpNumberOfBytesRead, LPOVERLAPPED lpOverlapped)
@@ -440,13 +821,66 @@ BOOL WINAPI ReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead,
         return TRUE; /* end of file: success, nothing read */
     if (n > size - f->pos)
         n = size - f->pos;
-    if (gdl_host_seek(f->fp, (int64_t)(f->base + f->pos)) != 0)
-        return FALSE;
-    got = fread(lpBuffer, 1, (size_t)n, f->fp);
+    if (f->store) {
+        if (gdl_disc_fread_pre_hook)
+            gdl_disc_fread_pre_hook(lpBuffer, (size_t)n);
+        got = gdl_store_read(f->store, f->pos, lpBuffer, (size_t)n);
+        if (gdl_disc_fread_hook && got)
+            gdl_disc_fread_hook(lpBuffer, got);
+    } else if (f->mem) {
+        if (gdl_disc_fread_pre_hook)
+            gdl_disc_fread_pre_hook(lpBuffer, (size_t)n);
+        memcpy(lpBuffer, f->mem + f->pos, (size_t)n);
+        if (gdl_disc_fread_hook && n)
+            gdl_disc_fread_hook(lpBuffer, (size_t)n);
+        got = (size_t)n;
+    } else {
+        uint64_t t0 = gdl_ls_t0();
+        if (f->fp_pos != f->base + f->pos && gdl_host_seek(f->fp, (int64_t)(f->base + f->pos)) != 0)
+            return FALSE;
+        /* The write tracker's hooks, as for gdl_disc_fread (below): the C
+         * library may read straight into the game's buffer. */
+        if (gdl_disc_fread_pre_hook)
+            gdl_disc_fread_pre_hook(lpBuffer, (size_t)n);
+        got = fread(lpBuffer, 1, (size_t)n, f->fp);
+        if (gdl_disc_fread_hook && got)
+            gdl_disc_fread_hook(lpBuffer, got);
+        /* A short read leaves the FILE at end of file: seek next time. */
+        f->fp_pos = got == n ? f->base + f->pos + got : UINT64_MAX;
+        gdl_ls_add(GDL_LS_READ, t0, got);
+    }
     f->pos += got;
     if (lpNumberOfBytesRead)
         *lpNumberOfBytesRead = (DWORD)got;
     return TRUE;
+}
+
+/* A save's first write: rollback's barrier, then the working copy. The
+ * barrier can go back to the frame's start and not return, so the handle
+ * holds nothing open across it and is out of the table; the frame run
+ * again opens the file again. */
+static int save_copy_now(GdlFile *f)
+{
+    if (f->fp)
+        fclose(f->fp);
+    f->fp = NULL;
+    free(f->mem);
+    f->mem = NULL;
+    find_handle(f, 1);
+    if (gdl_file_write_barrier_hook)
+        gdl_file_write_barrier_hook();
+    if (add_handle(f) == INVALID_HANDLE_VALUE) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return -1;
+    }
+    f->save_unwritten = 0;
+    f->fp_pos = UINT64_MAX;
+    f->fp = open_save_copy(f->save_path, "r+b", 1);
+    if (!f->fp) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return -1;
+    }
+    return 0;
 }
 
 BOOL WINAPI WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite,
@@ -463,6 +897,32 @@ BOOL WINAPI WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrit
         SetLastError(lpOverlapped ? ERROR_NOT_SUPPORTED : ERROR_ACCESS_DENIED);
         return FALSE;
     }
+    if (f->store) {
+        if (f->store_unwritten) {
+            /* As save_copy_now: out of the table across the barrier. */
+            find_handle(f, 1);
+            if (gdl_file_write_barrier_hook)
+                gdl_file_write_barrier_hook();
+            if (add_handle(f) == INVALID_HANDLE_VALUE) {
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+            f->store_unwritten = 0;
+        }
+        /* The store fills a gap past the end with zeros, as Win32 does. */
+        put = nNumberOfBytesToWrite ? gdl_store_write(f->store, f->pos, lpBuffer, nNumberOfBytesToWrite) : 0;
+        f->wrote = 1;
+        f->pos += put;
+        if (lpNumberOfBytesWritten)
+            *lpNumberOfBytesWritten = (DWORD)put;
+        return put == nNumberOfBytesToWrite;
+    }
+    if (f->save_unwritten && save_copy_now(f) != 0)
+        return FALSE;
+    if (!f->fp) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
     /* Writing past the end fills the gap with zeros, as Win32 does. */
     {
         uint64_t size = file_size(f);
@@ -476,6 +936,7 @@ BOOL WINAPI WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrit
             }
         }
     }
+    f->fp_pos = UINT64_MAX;
     if (gdl_host_seek(f->fp, (int64_t)f->pos) != 0)
         return FALSE;
     put = fwrite(lpBuffer, 1, nNumberOfBytesToWrite, f->fp);
@@ -492,10 +953,13 @@ BOOL WINAPI CloseHandle(HANDLE hObject)
 
     if (!f)
         return FALSE;
-    if (f->save_path)
+    if (f->store)
+        gdl_store_close(f->store, f->wrote);
+    else if (f->save_path && !f->save_unwritten && f->fp)
         commit_save(f);
-    else
+    else if (f->fp)
         fclose(f->fp);
+    free(f->mem);
     f->magic = 0;
     free(f->save_path);
     free(f);
@@ -606,22 +1070,217 @@ static FILE *switch_words(FILE *f, const char *xbox_path)
     return tmp;
 }
 
-static FILE *open_disc_file(const char *xbox_path, const char *mode);
+/* Disc files the game closed, kept open for its next open of the same
+ * file (docs/load-speed.md). The game opens most files two or three times
+ * in a row: sceFileSize opens one for its size, StartFileRead opens it,
+ * closes it and opens it again. A disc file is read-only, so the next open
+ * gets the same FILE back from its start, as a new open would be. Only the
+ * closes of fakeps2/fakelib.c (gdl_disc_fclose, src/game/patches.txt) put
+ * a file here; every other caller's fclose closes it as before. */
+#define KEPT_MAX 16
+#define HANDED_MAX 64
+
+typedef struct DiscFile {
+    FILE *fp;
+    char *host;
+    char mode[8];
+    uint64_t used;
+} DiscFile;
+
+static DiscFile kept[KEPT_MAX];      /* closed by the game, still open */
+static DiscFile handed[HANDED_MAX];  /* open disc files the game holds */
+static uint64_t kept_tick;
+static SDL_SpinLock kept_lock;
+
+/* Under kept_lock. */
+static void handed_drop(FILE *fp)
+{
+    for (int i = 0; i < HANDED_MAX; i++)
+        if (handed[i].fp == fp) {
+            free(handed[i].host);
+            memset(&handed[i], 0, sizeof(handed[i]));
+        }
+}
+
+/* fp, a disc file at host, is the game's now; host is taken (freed if it
+ * can't be noted, so the file just closes as usual later). */
+static void handed_add(FILE *fp, char *host, const char *mode)
+{
+    SDL_AtomicLock(&kept_lock);
+    handed_drop(fp);
+    for (int i = 0; i < HANDED_MAX; i++)
+        if (!handed[i].fp) {
+            handed[i].fp = fp;
+            handed[i].host = host;
+            snprintf(handed[i].mode, sizeof(handed[i].mode), "%s", mode);
+            host = NULL;
+            break;
+        }
+    SDL_AtomicUnlock(&kept_lock);
+    free(host);
+}
+
+/* A kept FILE for host in mode, from its start, or NULL. */
+static FILE *kept_take(const char *host, const char *mode)
+{
+    FILE *fp = NULL;
+
+    SDL_AtomicLock(&kept_lock);
+    for (int i = 0; i < KEPT_MAX; i++)
+        if (kept[i].fp && strcmp(kept[i].host, host) == 0 && strcmp(kept[i].mode, mode) == 0) {
+            fp = kept[i].fp;
+            free(kept[i].host);
+            memset(&kept[i], 0, sizeof(kept[i]));
+            break;
+        }
+    SDL_AtomicUnlock(&kept_lock);
+    if (fp)
+        rewind(fp); /* position 0, end-of-file and error cleared */
+    return fp;
+}
+
+/* The game's fclose of a FILE from gdl_fopen: a disc file is kept for the
+ * next open, the least recently kept one closing to make room. */
+static int disc_close(FILE *fp)
+{
+    FILE *evict = NULL;
+    int found = 0;
+
+    SDL_AtomicLock(&kept_lock);
+    for (int i = 0; i < HANDED_MAX && !found; i++)
+        if (handed[i].fp == fp) {
+            int slot = 0;
+            for (int k = 0; k < KEPT_MAX; k++) {
+                if (!kept[k].fp) {
+                    slot = k;
+                    break;
+                }
+                if (kept[k].used < kept[slot].used)
+                    slot = k;
+            }
+            if (kept[slot].fp) {
+                evict = kept[slot].fp;
+                free(kept[slot].host);
+            }
+            kept[slot] = handed[i];
+            kept[slot].used = ++kept_tick;
+            memset(&handed[i], 0, sizeof(handed[i]));
+            found = 1;
+        }
+    SDL_AtomicUnlock(&kept_lock);
+    if (evict)
+        fclose(evict);
+    return found ? 0 : fclose(fp);
+}
+
+static FILE *open_disc_file(const char *xbox_path, const char *mode, char **disc_host);
+
+/* Rollback (src/game/rollback.c): the game's own file opens, reads, seeks
+ * and closes (fakeps2/fakelib.c, through gdl_fopen and the three below) are
+ * barriers, as a save's write is. The open FILEs, their positions and the
+ * fd table are host state no snapshot holds, while the game's side of a
+ * read (a fileinfo's bytes_read, the buffer) is in the snapshots. A level
+ * load that serve_io reads 32 KB a frame while play goes on (the world a
+ * secret level's timer loads) let a misprediction found at the load's end
+ * go back into frames before reads and the close: the replay read on from
+ * the wrong offset (a model of garbage: MBSetRomTexture's fault) or read a
+ * closed file (fread_s's fail-fast, 0xC0000409). At a barrier every pad up
+ * to the frame running is the real one first, so no rollback goes back
+ * across a read made. Outside rollback's predicted frames it does
+ * nothing. */
+static void io_barrier(void)
+{
+    if (gdl_file_write_barrier_hook)
+        gdl_file_write_barrier_hook();
+}
 
 FILE *gdl_fopen(const char *xbox_path, const char *mode)
 {
-    FILE *f = open_disc_file(xbox_path, mode);
+    uint64_t t0;
+    char *host = NULL;
+    FILE *f, *words;
 
-    if (f && !strpbrk(mode, "wa+") && gdl_button_words_is_text_file(xbox_path) && gdl_button_words_on())
-        f = switch_words(f, xbox_path);
+    io_barrier();
+    t0 = gdl_ls_t0();
+    f = open_disc_file(xbox_path, mode, &host);
+
+    if (f && !strpbrk(mode, "wa+") && gdl_button_words_is_text_file(xbox_path) && gdl_button_words_on()) {
+        words = switch_words(f, xbox_path);
+        if (words != f) {
+            /* switch_words closed f: the copy is a file of its own. */
+            free(host);
+            host = NULL;
+            f = words;
+        }
+    }
+    if (f && host) {
+        handed_add(f, host, mode);
+    } else if (f) {
+        /* Not a disc file: a FILE at an address a closed disc file had
+         * must close for real. */
+        SDL_AtomicLock(&kept_lock);
+        handed_drop(f);
+        SDL_AtomicUnlock(&kept_lock);
+    }
+    gdl_ls_add(GDL_LS_OPEN, t0, 0);
     return f;
 }
 
-static FILE *open_disc_file(const char *xbox_path, const char *mode)
+/* fakeps2/fakelib.c's reads, seeks and closes on the files gdl_fopen
+ * opened (src/game/patches.txt): the closes keep disc files for their next
+ * open, and all three are timed for GDL_LOAD_STATS. Each is rollback's
+ * barrier first (io_barrier, above gdl_fopen). */
+size_t gdl_disc_fread(void *buf, size_t size, size_t n, FILE *fp)
+{
+    uint64_t t0;
+    size_t got;
+
+    io_barrier();
+    t0 = gdl_ls_t0();
+    if (gdl_disc_fread_pre_hook)
+        gdl_disc_fread_pre_hook(buf, size * n);
+    got = fread(buf, size, n, fp);
+
+    if (gdl_disc_fread_hook && got)
+        gdl_disc_fread_hook(buf, got * size);
+
+    gdl_ls_add(GDL_LS_READ, t0, (uint64_t)got * size);
+    return got;
+}
+
+int gdl_disc_fseek(FILE *fp, long off, int whence)
+{
+    uint64_t t0;
+    int r;
+
+    io_barrier();
+    t0 = gdl_ls_t0();
+    r = fseek(fp, off, whence);
+
+    gdl_ls_add(GDL_LS_SEEK, t0, 0);
+    return r;
+}
+
+int gdl_disc_fclose(FILE *fp)
+{
+    uint64_t t0;
+    int r;
+
+    io_barrier();
+    t0 = gdl_ls_t0();
+    r = disc_close(fp);
+
+    gdl_ls_add(GDL_LS_CLOSE, t0, 0);
+    return r;
+}
+
+/* *disc_host is set (malloc'd) when the FILE is a disc folder's file. */
+static FILE *open_disc_file(const char *xbox_path, const char *mode, char **disc_host)
 {
     GdlPath path;
     int writes = strpbrk(mode, "wa+") != NULL;
 
+    *disc_host = NULL;
     if (gdl_xapi_resolve(xbox_path, &path) != 0) {
         open_failed(xbox_path, mode, "the path maps to no drive");
         return NULL;
@@ -631,9 +1290,28 @@ static FILE *open_disc_file(const char *xbox_path, const char *mode)
         return NULL;
     }
     if (path.kind == GDL_PATH_HOST) {
-        FILE *f = fopen(path.host_path, mode);
-        if (!f)
+        uint64_t t0 = gdl_ls_t0();
+        FILE *f = path.disc ? kept_take(path.host_path, mode) : NULL;
+        if (f) {
+            gdl_ls_add(GDL_LS_KEPT, t0, 0);
+            *disc_host = dup_str(path.host_path);
+            return f;
+        }
+        f = fopen(path.host_path, mode);
+        if (!f) {
             open_failed(xbox_path, mode, path.host_path);
+            return NULL;
+        }
+        if (path.disc) {
+            /* Unbuffered: the game reads 32 KB at a time or whole files,
+             * so each fread is one read of exactly its bytes, and a seek
+             * (sceLseek to the end for a size, then back) reads nothing.
+             * Through newlib's 1 KB buffer a 32 KB read was 32 SD card
+             * reads on the Switch; through a 64 KB one the seeks read a
+             * buffer they threw away. */
+            setvbuf(f, NULL, _IONBF, 0);
+            *disc_host = dup_str(path.host_path);
+        }
         return f;
     }
     {

@@ -1,0 +1,18 @@
+[Unit]
+Description=Legacy Unbound report service: delete reports older than 9 days
+
+[Service]
+Type=oneshot
+ExecStart=/opt/gdl-online/gdl-report -prune -state /var/lib/gdl-report -keep-days 9
+User=gdl-report
+Group=gdl-report
+StateDirectory=gdl-report
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/gdl-report
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+MemoryMax=64M

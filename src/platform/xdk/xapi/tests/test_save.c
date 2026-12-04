@@ -2,7 +2,9 @@
  * folder names, SaveMeta.xbx, signatures and the free-space check. */
 #include "xdk/xapi.h"
 
+#include <SDL.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "check.h"
 #include "testfs.h"
@@ -84,7 +86,50 @@ static int game_load(const char *want_dir, unsigned char *data, ULONG n)
     return ok;
 }
 
-int main(void)
+/* What the game's load and save menus do every frame they are up
+ * (select.5.c, setup_file_entries -> XBOX_LoadSaveGameList): list the
+ * saves, and load each one in full (its own list, then Game.xsv opened
+ * read-write). */
+static void menu_frame(unsigned char *data, ULONG n)
+{
+    XGAME_FIND_DATA fd;
+    HANDLE find = XFindFirstSaveGame("U:\\", &fd);
+
+    if (find == INVALID_HANDLE_VALUE)
+        return;
+    do {
+        char dir[MAX_PATH];
+        snprintf(dir, sizeof(dir), "%s", fd.szSaveGameDirectory);
+        game_load(dir, data, n);
+    } while (XFindNextSaveGame(find, &fd));
+    XFindClose(find);
+}
+
+/* xapi_save bench [frames]: eight saves, the menu's frame timed. */
+static int bench(int frames, unsigned char *data, ULONG n)
+{
+    static const WCHAR names[8][2] = {{'0', 0}, {'1', 0}, {'2', 0}, {'3', 0},
+                                      {'4', 0}, {'5', 0}, {'6', 0}, {'7', 0}};
+    uint64_t t0, worst = 0, total = 0;
+
+    for (int i = 0; i < 8; i++)
+        game_save(names[i], "ARCHER", data, n);
+    menu_frame(data, n);
+    for (int f = 0; f < frames; f++) {
+        t0 = SDL_GetPerformanceCounter();
+        menu_frame(data, n);
+        t0 = SDL_GetPerformanceCounter() - t0;
+        total += t0;
+        if (t0 > worst)
+            worst = t0;
+    }
+    printf("menu frame, 8 saves: %.3f ms average, %.3f ms worst over %d frames\n",
+           1000.0 * (double)total / (double)frames / (double)SDL_GetPerformanceFrequency(),
+           1000.0 * (double)worst / (double)SDL_GetPerformanceFrequency(), frames);
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     char p[GDL_PATH_MAX], dir[13], path[MAX_PATH];
     unsigned char data[0x2A74], back[0x2A74];
@@ -101,6 +146,16 @@ int main(void)
     test_make_root("xapi-save");
     snprintf(p, sizeof(p), "%s/user", test_root);
     test_setenv("GDL_USER_DIR", p);
+    /* Anywhere in the arguments: the Switch's launcher puts its own first. */
+    for (int i = 1; i < argc; i++)
+        if (strcmp(argv[i], "bench") == 0) {
+            int frames = i + 1 < argc ? atoi(argv[i + 1]) : 0;
+            for (int k = 0; k < (int)sizeof(data); k++)
+                data[k] = (unsigned char)(k * 31 + 5);
+            r = bench(frames > 0 ? frames : 200, data, sizeof(data));
+            gdl_host_remove_tree(test_root);
+            return r;
+        }
 
     /* Folder names: the game's slot names give the paths it builds. */
     gdl_save_dir_name(name0, dir);
@@ -167,7 +222,16 @@ int main(void)
     CHECK(game_load("U:\\000000000030\\", back, sizeof(back)));
     CHECK(memcmp(back, data, sizeof(data)) == 0);
     CHECK(game_load("U:\\000000000031\\", back, sizeof(back)));
-    find = XFindFirstSaveGame("u:\\", &fd);
+    /* The load opens Game.xsv read-write and only reads: no working copy,
+     * no backup, nothing written (file.c, save_unwritten). Loaded again
+     * the bytes come from memory, and still check out. */
+    snprintf(p, sizeof(p), "%s/user/U/000000000031/Game.xsv.bak", test_root);
+    CHECK(!gdl_host_is_file(p));
+    snprintf(p, sizeof(p), "%s/user/U/000000000031/Game.xsv.tmp", test_root);
+    CHECK(!gdl_host_is_file(p));
+    CHECK(game_load("U:\\000000000031\\", back, sizeof(back)));
+    CHECK(memcmp(back, data, sizeof(data)) == 0);
+    find =XFindFirstSaveGame("u:\\", &fd);
     CHECK(strcmp(fd.szSaveGameDirectory, "U:\\000000000030\\") == 0);
     CHECK(wide_eq(fd.szSaveGameName, "ARCHER"));
     CHECK(XFindNextSaveGame(find, &fd));

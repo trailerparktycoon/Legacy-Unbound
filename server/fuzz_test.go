@@ -37,6 +37,10 @@ func FuzzHandle(f *testing.F) {
 	f.Add(seed(0, control(TLeave, appendU16(nil, r.handle))))
 	f.Add(seed(3, append(control(TStatus, nil), make([]byte, 32)...)))
 	f.Add(seed(1, control(TPunchFailed, append(appendU16(nil, r.handle), 1))))
+	f.Add(seed(0, settingsPkt(r.handle, r.key, FlagPublic|FlagLocked, 2, 1, 2, [NameLen]byte{1, 2, 3, 4, 5})))
+	f.Add(seed(3, listPkt("b", 0, MinList), listPkt("b", 1, 200)))
+	f.Add(seed(0, settingsPkt(r.handle, r.key, FlagInGame, 4, 0, 0, [NameLen]byte{}), control(TLeave, appendU16(nil, r.handle))))
+	f.Add(seed(1, promotePkt(r.handle, 1, r.key), reintroPkt(r.handle, 1, 2, r.key, true), dropPkt(r, 0, false)))
 	_ = host
 	_ = j1
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -91,12 +95,14 @@ func roomOf(out []Out) roomInfo {
 		binary.LittleEndian.Uint16(p[CodeLen+8:])}
 }
 
-// fuzzCheck: every room is under its handle and code, has a host, and
+// fuzzCheck: every room is under its handle and code, has a host or waits
+// for one (and then has members), and
 // every member is in byAddr at its address; byAddr has nothing else.
 func fuzzCheck(t *testing.T, s *Server) {
 	members := 0
 	for h, rm := range s.rooms {
-		if rm.handle != h || s.byCode[rm.code] != rm || rm.peers[0] == nil {
+		if rm.handle != h || s.byCode[rm.code] != rm || (rm.hostM() == nil) == rm.hostless.IsZero() ||
+			rm.members() == 0 {
 			t.Fatalf("room %d: handle, code or host wrong", h)
 		}
 		for _, m := range rm.peers {

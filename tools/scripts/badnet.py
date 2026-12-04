@@ -48,6 +48,8 @@ def main():
     ap.add_argument("--listen", type=addr, required=True, help="host:port the consoles send to")
     ap.add_argument("--to", type=addr, required=True, help="host:port of the real host")
     ap.add_argument("--rtt", type=float, default=0.0, help="round trip added, ms (half each way)")
+    ap.add_argument("--rtt-step", type=span, action="append", default=[], metavar="T:MS",
+                    help="from T seconds after the first datagram on, the round trip is MS (repeatable)")
     ap.add_argument("--delay", type=float, default=None, help="one-way latency, ms (instead of --rtt)")
     ap.add_argument("--jitter", type=float, default=0.0, help="each datagram's latency varies by up to +-ms")
     ap.add_argument("--loss", type=float, default=0.0, help="percent of datagrams dropped, each way")
@@ -181,7 +183,11 @@ def main():
         if copies == 2:
             st["dup"] += 1
         for _ in range(copies):
-            d = one_way + (rng.uniform(-a.jitter, a.jitter) / 1000.0 if a.jitter else 0.0)
+            ow = one_way
+            for st_t, st_ms in sorted(a.rtt_step):
+                if t >= st_t:
+                    ow = st_ms / 2000.0
+            d = ow + (rng.uniform(-a.jitter, a.jitter) / 1000.0 if a.jitter else 0.0)
             if rng.random() * 100 < a.reorder:
                 d += a.reorder_ms / 1000.0
                 st["reordered"] += 1

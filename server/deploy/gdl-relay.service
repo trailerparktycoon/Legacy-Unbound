@@ -4,10 +4,19 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/opt/gdl-online/gdl-relay -listen :47475
+# Ready when it serves; it tells the watchdog it is alive every 15 s, and
+# systemd restarts it after 30 s without word.
+Type=notify
+WatchdogSec=30
+ExecStart=/opt/gdl-online/gdl-relay -listen :47475 -relay-mbit 50 -month-gb 9000 \
+    -stats-file /var/lib/gdl-relay/hourly.log -state-file /var/lib/gdl-relay/month.json
 Restart=always
 RestartSec=2
 DynamicUser=yes
+# /var/lib/gdl-relay: the hourly counts and the month's relayed bytes, its
+# only writable place.
+StateDirectory=gdl-relay
+StateDirectoryMode=0755
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

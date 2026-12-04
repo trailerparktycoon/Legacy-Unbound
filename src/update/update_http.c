@@ -1,7 +1,8 @@
-/* gdl_http_get (gdl_update.h): WinHTTP on Windows, libcurl elsewhere
- * (GDL_HAVE_CURL; the Switch's switch-curl), none without either. Either
- * way redirects are followed here, one hop at a time, so the token is
- * added only on a hop to https://api.github.com. */
+/* gdl_http_get and gdl_http_post (gdl_update.h): WinHTTP on Windows,
+ * libcurl elsewhere (GDL_HAVE_CURL; the Switch's switch-curl), none
+ * without either. A get's redirects are followed here, one hop at a time,
+ * so the token is added only on a hop to https://api.github.com. A post
+ * (the problem reports, src/report) follows none. */
 #include "gdl_update.h"
 
 #include <ctype.h>
@@ -94,7 +95,21 @@ typedef struct Sink {
     GdlHttpProgress progress;
     void *user;
     int cancelled, too_big, io_error;
+    size_t max;     /* the body's limit in memory (MAX_BODY when 0) */
+    int any_status; /* keep the body whatever the status (a post's error text) */
 } Sink;
+
+/* What one request sends besides the URL: the method, more header lines
+ * ("Name: value\r\n" each), a body and the user agent's name. */
+typedef struct Req {
+    const char *method;
+    const char *headers;
+    const void *data;
+    size_t ndata;
+    const char *agent;
+} Req;
+
+static const Req get_req = {"GET", NULL, NULL, 0, NULL};
 
 static int sink_write(Sink *s, const void *data, size_t n)
 {
@@ -104,7 +119,7 @@ static int sink_write(Sink *s, const void *data, size_t n)
             return -1;
         }
     } else {
-        if (s->len + n + 1 > MAX_BODY) {
+        if (s->len + n + 1 > (s->max ? s->max : MAX_BODY)) {
             s->too_big = 1;
             return -1;
         }
@@ -147,14 +162,14 @@ static wchar_t *wide(const char *s)
 }
 
 /* One request. *status, and *location for a redirect. */
-static int one_hop(HINTERNET ses, const char *url, const char *accept, const char *token, Sink *sink, int *status,
-                   char *location, size_t nloc, char *err, int errsz)
+static int one_hop(HINTERNET ses, const Req *rq, const char *url, const char *accept, const char *token, Sink *sink,
+                   int *status, char *location, size_t nloc, char *err, int errsz)
 {
     URL_COMPONENTS uc;
-    wchar_t *wurl = wide(url), host[256], *path = NULL, *hdr = NULL;
+    wchar_t *wurl = wide(url), host[256], *path = NULL, *hdr = NULL, *verb = wide(rq->method);
     HINTERNET con = NULL, req = NULL;
     DWORD st = 0, sz = sizeof st, pol = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    char hdrs[1024];
+    char hdrs[2048];
     int rc = -1;
 
     location[0] = 0;
@@ -183,7 +198,7 @@ static int one_hop(HINTERNET ses, const char *url, const char *accept, const cha
         }
     }
     con = WinHttpConnect(ses, host, uc.nPort, 0);
-    req = con ? WinHttpOpenRequest(con, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+    req = con && verb ? WinHttpOpenRequest(con, verb, path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                    uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
               : NULL;
     if (!req) {
@@ -194,8 +209,12 @@ static int one_hop(HINTERNET ses, const char *url, const char *accept, const cha
     snprintf(hdrs, sizeof hdrs, "Accept: %s\r\n", accept ? accept : "*/*");
     if (token && gdl_http_token_allowed(url))
         snprintf(hdrs + strlen(hdrs), sizeof hdrs - strlen(hdrs), "Authorization: Bearer %s\r\n", token);
+    if (rq->headers)
+        snprintf(hdrs + strlen(hdrs), sizeof hdrs - strlen(hdrs), "%s", rq->headers);
     hdr = wide(hdrs);
-    if (!hdr || !WinHttpSendRequest(req, hdr, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+    if (!hdr ||
+        !WinHttpSendRequest(req, hdr, (DWORD)-1L, rq->ndata ? (LPVOID)rq->data : WINHTTP_NO_REQUEST_DATA,
+                            (DWORD)rq->ndata, (DWORD)rq->ndata, 0) ||
         !WinHttpReceiveResponse(req, NULL)) {
         snprintf(err, (size_t)errsz, "no answer from %ls (error %lu)", host, GetLastError());
         goto done;
@@ -203,7 +222,7 @@ static int one_hop(HINTERNET ses, const char *url, const char *accept, const cha
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                         &st, &sz, WINHTTP_NO_HEADER_INDEX);
     *status = (int)st;
-    if (st >= 300 && st < 400) {
+    if (st >= 300 && st < 400 && !sink->any_status) {
         wchar_t loc[2048];
         DWORD ls = sizeof loc;
         if (WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, loc, &ls,
@@ -212,7 +231,7 @@ static int one_hop(HINTERNET ses, const char *url, const char *accept, const cha
         rc = 0;
         goto done;
     }
-    if (st != 200) {
+    if (st != 200 && !sink->any_status) {
         rc = 0;
         goto done;
     }
@@ -251,16 +270,17 @@ done:
     free(wurl);
     free(path);
     free(hdr);
+    free(verb);
     return rc;
 }
 
-static HINTERNET session(void)
+static HINTERNET session(const char *agent)
 {
     char ua[96];
     wchar_t *w;
     HINTERNET s;
 
-    snprintf(ua, sizeof ua, "gdl-port-updater/%s", gdl_version());
+    snprintf(ua, sizeof ua, "%s/%s", agent ? agent : "gdl-port-updater", gdl_version());
     w = wide(ua);
     /* WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY (4): Windows 8.1 and later. */
     s = WinHttpOpen(w, 4, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -296,7 +316,7 @@ static size_t curl_write(char *p, size_t size, size_t n, void *u)
     long code = 0;
 
     curl_easy_getinfo(h->c, CURLINFO_RESPONSE_CODE, &code);
-    if (code != 200)
+    if (code != 200 && !h->sink->any_status)
         return size * n; /* a redirect's or an error's body */
     if (h->sink->total < 0) {
         curl_off_t cl = -1;
@@ -310,8 +330,8 @@ static size_t curl_write(char *p, size_t size, size_t n, void *u)
 
 static int curl_inited;
 
-static int one_hop(void *unused, const char *url, const char *accept, const char *token, Sink *sink, int *status,
-                   char *location, size_t nloc, char *err, int errsz)
+static int one_hop(void *unused, const Req *rq, const char *url, const char *accept, const char *token, Sink *sink,
+                   int *status, char *location, size_t nloc, char *err, int errsz)
 {
     CurlHop h;
     struct curl_slist *hl = NULL;
@@ -339,7 +359,17 @@ static int one_hop(void *unused, const char *url, const char *accept, const char
         snprintf(line, sizeof line, "Authorization: Bearer %s", token);
         hl = curl_slist_append(hl, line);
     }
-    snprintf(ua, sizeof ua, "gdl-port-updater/%s", gdl_version());
+    for (const char *p = rq->headers; p && *p;) {
+        size_t k = strcspn(p, "\r\n");
+        if (k > 0 && k < sizeof line) {
+            memcpy(line, p, k);
+            line[k] = 0;
+            hl = curl_slist_append(hl, line);
+        }
+        p += k;
+        p += strspn(p, "\r\n");
+    }
+    snprintf(ua, sizeof ua, "%s/%s", rq->agent ? rq->agent : "gdl-port-updater", gdl_version());
     curl_easy_setopt(h.c, CURLOPT_URL, url);
     curl_easy_setopt(h.c, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(h.c, CURLOPT_USERAGENT, ua);
@@ -350,6 +380,11 @@ static int one_hop(void *unused, const char *url, const char *accept, const char
     curl_easy_setopt(h.c, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(h.c, CURLOPT_LOW_SPEED_TIME, 60L);
     curl_easy_setopt(h.c, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+    if (strcmp(rq->method, "POST") == 0) {
+        curl_easy_setopt(h.c, CURLOPT_POST, 1L);
+        curl_easy_setopt(h.c, CURLOPT_POSTFIELDS, rq->data ? (const char *)rq->data : "");
+        curl_easy_setopt(h.c, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)rq->ndata);
+    }
     r = curl_easy_perform(h.c);
     curl_easy_getinfo(h.c, CURLINFO_RESPONSE_CODE, &code);
     *status = (int)code;
@@ -366,8 +401,9 @@ static int one_hop(void *unused, const char *url, const char *accept, const char
     return sink->cancelled || sink->too_big || sink->io_error ? -1 : 0;
 }
 
-static void *session(void)
+static void *session(const char *agent)
 {
+    (void)agent;
     return (void *)1;
 }
 
@@ -405,9 +441,9 @@ int gdl_http_get(const char *url, const char *accept, const char *token, const c
     Sink sink;
     int hop, status = 0, rc = -1;
 #ifdef _WIN32
-    HINTERNET ses = session();
+    HINTERNET ses = session(NULL);
 #else
-    void *ses = session();
+    void *ses = session(NULL);
 #endif
 
     err[0] = 0;
@@ -437,7 +473,7 @@ int gdl_http_get(const char *url, const char *accept, const char *token, const c
             snprintf(err, (size_t)errsz, "not an http(s) URL: %.200s", cur);
             goto out;
         }
-        if (one_hop(ses, cur, accept, token, &sink, &status, loc, sizeof loc, err, errsz) != 0) {
+        if (one_hop(ses, &get_req, cur, accept, token, &sink, &status, loc, sizeof loc, err, errsz) != 0) {
             if (sink.cancelled)
                 snprintf(err, (size_t)errsz, "cancelled");
             else if (sink.too_big)
@@ -495,6 +531,72 @@ out:
     return rc;
 #else
     (void)url, (void)accept, (void)token, (void)save_path, (void)len, (void)progress, (void)user;
+    if (body)
+        *body = NULL;
+    snprintf(err, (size_t)errsz, "this build has no HTTP (no libcurl)");
+    return -1;
+#endif
+}
+
+/* One request with no redirects, its answer's body kept whatever the
+ * status (at most 64 KB): a post when data is given, else a get. */
+int gdl_http_post(const char *url, const char *headers, const void *data, size_t n, int *status, char **body,
+                  size_t *len, char *err, int errsz)
+{
+#if defined(_WIN32) || defined(GDL_HAVE_CURL)
+    char scheme[8], host[256], loc[16];
+    Req rq = {"POST", headers, data, n, "legacy-unbound"};
+    Sink sink;
+    int port, rc = -1;
+#ifdef _WIN32
+    HINTERNET ses;
+#else
+    void *ses;
+#endif
+
+    err[0] = 0;
+    *status = 0;
+    if (body)
+        *body = NULL;
+    if (len)
+        *len = 0;
+    if (url_parts(url, scheme, sizeof scheme, host, sizeof host, &port) != 0) {
+        snprintf(err, (size_t)errsz, "not an http(s) URL: %.200s", url);
+        return -1;
+    }
+    if (!data) {
+        rq.method = "GET";
+        rq.ndata = 0;
+    }
+    ses = session("legacy-unbound");
+    if (!ses) {
+        snprintf(err, (size_t)errsz, "no HTTP session");
+        return -1;
+    }
+    memset(&sink, 0, sizeof sink);
+    sink.total = -1;
+    sink.max = 64u << 10;
+    sink.any_status = 1;
+    if (one_hop(ses, &rq, url, "application/json", NULL, &sink, status, loc, sizeof loc, err, errsz) == 0)
+        rc = 0;
+    else if (sink.too_big)
+        snprintf(err, (size_t)errsz, "%.200s answered with too much", url);
+#ifdef _WIN32
+    WinHttpCloseHandle(ses);
+#endif
+    if (rc == 0 && body) {
+        if (!sink.buf)
+            sink.buf = (char *)calloc(1, 1);
+        *body = sink.buf;
+        if (len)
+            *len = sink.len;
+    } else {
+        free(sink.buf);
+    }
+    return rc;
+#else
+    (void)url, (void)headers, (void)data, (void)n, (void)len;
+    *status = 0;
     if (body)
         *body = NULL;
     snprintf(err, (size_t)errsz, "this build has no HTTP (no libcurl)");

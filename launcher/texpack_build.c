@@ -387,9 +387,17 @@ static int run(const char *const *argv, const char *cwd, const char *log, volati
 
 /* ---- the upscaler ---- */
 
-#define ESRGAN_ZIP                                                                                   \
-    "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/"                             \
-    "realesrgan-ncnn-vulkan-20220424-windows.zip"
+#ifdef __APPLE__
+/* Universal (arm64 and x86_64), MoltenVK inside: no Vulkan to install. */
+#define ESRGAN_ZIP_NAME "realesrgan-ncnn-vulkan-20220424-macos.zip"
+#elif defined(__linux__)
+/* x86-64, Vulkan: the Steam Deck's RADV runs it. curl and unzip come with
+ * SteamOS and most distributions. */
+#define ESRGAN_ZIP_NAME "realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
+#else
+#define ESRGAN_ZIP_NAME "realesrgan-ncnn-vulkan-20220424-windows.zip"
+#endif
+#define ESRGAN_ZIP "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/" ESRGAN_ZIP_NAME
 /* 4x-UltraSharp (Kim2091, CC BY-NC-SA 4.0) as ncnn files, from Upscayl's
  * repository at a fixed commit. */
 #define ULTRASHARP_BASE                                                                              \
@@ -398,9 +406,15 @@ static int run(const char *const *argv, const char *cwd, const char *log, volati
 
 int tp_fetch_upscaler(const char *dir, volatile int *cancel, char *err, int errsz)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
     char zip[1024], models[1024], dst[1024], log[1024];
-    const char *curl = "curl.exe", *tar = "tar.exe";
+#ifdef _WIN32
+    const char *curl = "curl.exe";
+#elif defined(__APPLE__)
+    const char *curl = "/usr/bin/curl";
+#else
+    const char *curl = "curl";
+#endif
     const char *ext[2] = {".param", ".bin"};
     int i;
 
@@ -410,15 +424,31 @@ int tp_fetch_upscaler(const char *dir, volatile int *cancel, char *err, int errs
     snprintf(log, sizeof log, "%s/download.log", dir);
     if (!tp_upscaler_exe(dir)[0]) {
         const char *a[] = {curl, "-sSfL", "--retry", "3", "-o", zip, ESRGAN_ZIP, NULL};
-        const char *x[] = {tar, "-xf", zip, "-C", dir, NULL};
+#ifdef _WIN32
+        const char *x[] = {"tar.exe", "-xf", zip, "-C", dir, NULL};
+#elif defined(__APPLE__)
+        const char *x[] = {"/usr/bin/ditto", "-x", "-k", zip, dir, NULL};
+#else
+        const char *x[] = {"unzip", "-o", "-q", zip, "-d", dir, NULL};
+#endif
         if (run(a, dir, log, cancel, NULL, NULL) != 0) {
             snprintf(err, (size_t)errsz, "The upscaler didn't download. Check the internet connection, then try again.");
             return -1;
         }
         if (run(x, dir, log, cancel, NULL, NULL) != 0 || !tp_upscaler_exe(dir)[0]) {
+#ifdef _WIN32
             snprintf(err, (size_t)errsz, "The upscaler downloaded but didn't unpack (tar.exe needs Windows 10 or later).");
+#elif defined(__APPLE__)
+            snprintf(err, (size_t)errsz, "The upscaler downloaded but didn't unpack.");
+#else
+            snprintf(err, (size_t)errsz, "The upscaler downloaded but didn't unpack (it needs unzip).");
+#endif
             return -1;
         }
+#ifndef _WIN32
+        /* The zip doesn't keep its execute bit. */
+        chmod(tp_upscaler_exe(dir), 0755);
+#endif
         remove(zip);
     }
     tp_mkdirs(models);

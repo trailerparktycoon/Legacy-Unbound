@@ -60,11 +60,11 @@ static void title(UiCanvas *c, const char *eyebrow, double t)
 
 static void menu(UiCanvas *c, const UiNet *s)
 {
-    static const char *const names[UI_NET_ITEMS] = {"Play", "Host a LAN game", "Join a LAN game", "Host online",
-                                                    "Join online"};
+    static const char *const names[UI_NET_ITEMS] = {"Play",        "Host a LAN game", "Join a LAN game",
+                                                    "Host online", "Join online",     "Find a game"};
     char join_help[160];
     const char *help[UI_NET_ITEMS];
-    float y = HERO + 18, h = 40;
+    float y = HERO + 14, h = 34;
     int i, have_server = s->server && *s->server;
 
     help[UI_NET_PLAY] = "One console, up to four players on its own pads.";
@@ -78,6 +78,8 @@ static void menu(UiCanvas *c, const UiNet *s)
                                            : "Needs the online server's address ([net] server in gdl.ini).";
     help[UI_NET_JOIN_ONLINE] = have_server ? "Type the host's room code and play through the online server."
                                            : "Needs the online server's address ([net] server in gdl.ini).";
+    help[UI_NET_FIND_ONLINE] = have_server ? "Join a public game: hosts who chose Anyone in their room settings."
+                                           : "Needs the online server's address ([net] server in gdl.ini).";
     title(c, "PLAY", s->t);
     for (i = 0; i < UI_NET_ITEMS; i++) {
         int on = s->sel == i, off = i >= UI_NET_HOST_ONLINE && !have_server;
@@ -85,11 +87,111 @@ static void menu(UiCanvas *c, const UiNet *s)
         float hx = X0 + 220;
         ui_round_rect(c, X0, y, UI_NET_W - 2 * X0, h, 10, on ? SEL : CARD);
         ui_round_frame(c, X0, y, UI_NET_W - 2 * X0, h, 10, on ? 2.5f : 1, on ? ACCENT : LINE);
-        ui_text(c, UI_BOLD, 17, X0 + 20, y + 26, off ? DIM : on ? TITLE : TEXT, names[i]);
-        ui_text(c, UI_REGULAR, 13, hx, y + 25, MUTED,
+        ui_text(c, UI_BOLD, 17, X0 + 20, y + 23, off ? DIM : on ? TITLE : TEXT, names[i]);
+        ui_text(c, UI_REGULAR, 13, hx, y + 22, MUTED,
                 ui_fit_end(c, UI_REGULAR, 13, UI_NET_W - X0 - hx - 16, help[i], fit, sizeof fit));
-        y += h + 5;
+        y += h + 4;
     }
+}
+
+/* A link's signal: four bars rising left to right, `n` of them lit
+ * (green at 3 and 4, amber at 2, red at 1). */
+static void signal_bars(UiCanvas *c, float x, float y, int n)
+{
+    uint32_t on = n >= 3 ? GOOD : n == 2 ? ACCENT : UI_RGB(220, 80, 70);
+    for (int k = 0; k < 4; k++) {
+        float h = 5.0f + 4.0f * (float)k;
+        ui_round_rect(c, x + k * 6.0f, y + 17 - h, 4, h, 1, k < n ? on : LINE);
+    }
+}
+
+static const char *const room_row_label[UI_NET_ROWS] = {"Who can join", "Players",      "New players", "Difficulty",
+                                                        "Shots",        "Room name",    "Card details",
+                                                        "Best connection hosts"};
+
+int ui_net_room_rows(const UiNet *s, int *rows)
+{
+    int n = 0;
+    if (s->online)
+        rows[n++] = UI_NET_ROW_WHO;
+    rows[n++] = UI_NET_ROW_PLAYERS;
+    rows[n++] = UI_NET_ROW_NEW;
+    rows[n++] = UI_NET_ROW_DIFFICULTY;
+    rows[n++] = UI_NET_ROW_SHOTS;
+    if (s->online && s->room_listed)
+        rows[n++] = UI_NET_ROW_NAME;
+    rows[n++] = UI_NET_ROW_BEST;
+    rows[n++] = UI_NET_ROW_DETAILS;
+    return n;
+}
+
+/* A row's value, as the panel says it. */
+static void room_row(const UiNet *s, int row, char *out, size_t n)
+{
+    static const char *const diff[3] = {"Easy", "Medium", "Hard"};
+    static const char *const shots[3] = {"Pass through other players (the game's Normal)", "Stun other players",
+                                         "Hurt other players"};
+    switch (row) {
+    case UI_NET_ROW_WHO:
+        snprintf(out, n, "%s", s->room_listed ? "Anyone: listed in Find a game" : "Friends with the room code");
+        break;
+    case UI_NET_ROW_PLAYERS:
+        snprintf(out, n, "Up to %d, you included", s->room_max);
+        break;
+    case UI_NET_ROW_NEW:
+        snprintf(out, n, "%s", s->room_locked ? "Closed (players who left can come back)" : "Welcome");
+        break;
+    case UI_NET_ROW_DIFFICULTY:
+        snprintf(out, n, "%s", diff[s->room_difficulty % 3]);
+        break;
+    case UI_NET_ROW_SHOTS:
+        snprintf(out, n, "%s", shots[s->room_mp % 3]);
+        break;
+    case UI_NET_ROW_NAME:
+        snprintf(out, n, "%s", s->room_name);
+        break;
+    case UI_NET_ROW_BEST:
+        snprintf(out, n, "%s", s->room_best ? "On: the best-linked player hosts (moved at a level load)" : "Off");
+        break;
+    default:
+        snprintf(out, n, "%s", s->details ? "Round trip and loss" : "Link and signal");
+        break;
+    }
+}
+
+/* The lobby's one line about the room's settings. */
+static void room_summary(const UiNet *s, char *out, size_t n)
+{
+    static const char *const diff[3] = {"Easy", "Medium", "Hard"};
+    static const char *const shots[3] = {"shots pass through players", "shots stun players", "shots hurt players"};
+    snprintf(out, n, "%s  \xC2\xB7  %s  \xC2\xB7  up to %d players  \xC2\xB7  %s", diff[s->room_difficulty % 3],
+             shots[s->room_mp % 3], s->room_max, s->room_locked ? "closed to new players" : "open to new players");
+    if (s->online && s->room_listed)
+        snprintf(out + strlen(out), n - strlen(out), "  \xC2\xB7  listed as %s", s->room_name);
+    else if (s->online)
+        snprintf(out + strlen(out), n - strlen(out), "  \xC2\xB7  code only");
+}
+
+/* What the host's or a joiner's lobby says to do next. */
+static const char *lobby_what(const UiNet *s, const char *otherwise)
+{
+    if (s->stage == STARTING || s->stage == LOOKING)
+        return otherwise;
+    if (s->mode == 1) {
+        if (s->players <= 1)
+            return "Nobody has joined yet.";
+        if (!s->all_ready)
+            return "Waiting for everyone to be ready.";
+        return s->switch_buttons ? "Everyone is ready: press + to begin." : "Everyone is ready: press START (Enter) to begin.";
+    }
+    if (s->stage != WAITING)
+        return otherwise;
+    if (s->ready)
+        return "You're ready. Waiting for the host to start.";
+    if (s->room_changed)
+        return s->switch_buttons ? "The host changed the settings below: press B when you're ready."
+                                 : "The host changed the settings below: press A when you're ready.";
+    return s->switch_buttons ? "Press B when you're ready." : "Press A when you're ready.";
 }
 
 static void lobby(UiCanvas *c, const UiNet *s)
@@ -162,53 +264,203 @@ static void lobby(UiCanvas *c, const UiNet *s)
     y += 30;
     ui_text(c, UI_REGULAR, 15, X0, y, TEXT2, line);
     y += 24;
-    ui_text(c, UI_REGULAR, 15, X0, y, s->players > 1 && s->mode == 1 ? GOOD : TEXT2, what);
+    what = lobby_what(s, what);
+    ui_text(c, UI_REGULAR, 15, X0, y,
+            (s->mode == 1 && s->players > 1 && s->all_ready) || (s->mode == 2 && s->ready) ? GOOD : TEXT2, what);
 
     /* The players: who is in so far. */
     y += 26;
     for (i = 0; i < 4; i++) {
         float bx = X0 + i * 214.0f, bw = 200, bh = 70;
-        int in = s->mode == 1 ? i < s->players : (s->you && (i == 0 || i == s->you - 1));
+        int in = s->in_mask ? (s->in_mask >> i) & 1
+                 : s->mode == 1 ? i < s->players : (s->you && (i == 0 || i == s->you - 1));
+        int me = s->mode == 1 ? i == 0 : i == s->you - 1;
+        int picked = s->mode == 1 && i == s->sel_player && in && i > 0;
         ui_round_rect(c, bx, y, bw, bh, 10, in ? SEL : CARD);
-        ui_round_frame(c, bx, y, bw, bh, 10, 1, in ? player_color[i] : LINE);
+        ui_round_frame(c, bx, y, bw, bh, 10, picked ? 2.5f : 1, picked ? ACCENT : in ? player_color[i] : LINE);
         ui_circle(c, bx + 26, y + 35, 9, in ? player_color[i] : LINE);
         snprintf(line, sizeof line, "Player %d", i + 1);
-        ui_text(c, UI_BOLD, 16, bx + 46, y + 32, in ? TEXT : DIM, line);
-        {
-            /* Online, each link's path: the host's cards show its link to
-             * each joiner, a joiner's its own to the host. */
-            static const char *const paths[3] = {"connecting", "direct", "relayed"};
-            int me = s->mode == 1 ? i == 0 : i == s->you - 1;
-            const char *who = !in ? "open" : me ? "you" : i == 0 ? "host" : "in";
-            int p = s->path[i] >= 0 && s->path[i] <= 2 ? s->path[i] : 0;
-            /* A joiner's round trip to the host (on a joiner, the host's
-             * card shows the same, its own link's). */
-            int ms = in && i > 0 && !me ? s->ping[i] : in && i == 0 && s->mode == 2 ? s->ping[0] : -1;
-            char pm[24] = "";
-            if (ms >= 0)
-                snprintf(pm, sizeof pm, "  \xC2\xB7  %d ms", ms);
-            if (in && s->online && !(s->mode == 1 && i == 0)) {
-                snprintf(line, sizeof line, "%s  \xC2\xB7  %s%s", who, paths[p], pm);
-                who = line;
-            } else if (*pm) {
-                snprintf(line, sizeof line, "%s%s", who, pm);
-                who = line;
-            }
-            ui_text(c, UI_REGULAR, 12, bx + 46, y + 51, in ? (p == 1 && s->online ? GOOD : MUTED) : DIM, who);
+        ui_text(c, UI_BOLD, 16, bx + 46, y + 30, in ? TEXT : DIM, line);
+        if (in && i > 0 && s->bars[i] > 0)
+            signal_bars(c, bx + bw - 34, y + 14, s->bars[i]);
+        if (!in) {
+            ui_text(c, UI_REGULAR, 12, bx + 46, y + 50, DIM, "open");
+            continue;
         }
+        {
+            /* Who it is and, for a joiner, whether it is ready; then each
+             * link's kind (online: direct or relayed through the server;
+             * the host's cards show its link to each joiner, a joiner's
+             * the host's to each), and in Details its raw round trip and
+             * loss. */
+            static const char *const paths[4] = {"connecting", "Direct", "Relayed", "LAN"};
+            int p = s->path[i] >= 0 && s->path[i] <= 3 ? s->path[i] : 0;
+            int ready = (s->ready_mask >> i) & 1;
+            const char *who = me ? "You" : i == 0 ? "Host" : NULL;
+            char tag[64] = "";
+            if (i > 0 && s->details && s->ping[i] >= 0) {
+                if (s->loss[i] >= 0)
+                    snprintf(tag, sizeof tag, "%d ms  \xC2\xB7  %d%% loss", s->ping[i], s->loss[i]);
+                else
+                    snprintf(tag, sizeof tag, "%d ms", s->ping[i]);
+            } else if (i > 0) {
+                snprintf(tag, sizeof tag, "%s", paths[s->online ? (p == 3 ? 0 : p) : 3]);
+            }
+            if (i == 0)
+                snprintf(line, sizeof line, "%s", who);
+            else if (who)
+                snprintf(line, sizeof line, "%s  \xC2\xB7  %s", who, ready ? "Ready" : "Not ready");
+            else
+                snprintf(line, sizeof line, "%s", ready ? "Ready" : "Not ready");
+            {
+                float tx = ui_text(c, UI_REGULAR, 12, bx + 46, y + 50, i == 0 || ready ? GOOD : ACCENT, line);
+                if (*tag) {
+                    tx = ui_text(c, UI_REGULAR, 12, tx, y + 50, MUTED, "  \xC2\xB7  ");
+                    ui_text(c, UI_REGULAR, 12, tx, y + 50, p == 1 && s->online && !s->details ? GOOD : MUTED, tag);
+                }
+            }
+            if (i > 0 && s->details && s->mesh) {
+                /* The mesh: this joiner's own links to the other joiners,
+                 * "P3 14 ms" (online "P3 Direct 14 ms", or "P3 via host"
+                 * where no direct path could be made). */
+                char links[96] = "";
+                for (int k = 1; k < 4; k++) {
+                    int ms = s->mesh_ping[i][k];
+                    size_t at = strlen(links);
+                    if (k == i || !((s->in_mask >> k) & 1))
+                        continue;
+                    if (ms >= 0)
+                        snprintf(links + at, sizeof links - at, "%sP%d %s%d ms", at ? "  " : "", k + 1,
+                                 s->online ? "Direct " : "", ms);
+                    else
+                        snprintf(links + at, sizeof links - at, "%sP%d %s", at ? "  " : "", k + 1,
+                                 ms == -2 ? "via host" : "\xE2\x80\xA6");
+                }
+                if (*links)
+                    ui_text(c, UI_REGULAR, 11, bx + 46, y + 64, DIM, links);
+            }
+        }
+    }
+    if (s->room_known) {
+        /* The game everyone agrees to: the room's settings. */
+        char fit[260];
+        room_summary(s, line, sizeof line);
+        ui_text(c, UI_REGULAR, 13, X0, y + 90, s->room_changed && !s->ready ? ACCENT : TEXT2,
+                ui_fit_end(c, UI_REGULAR, 13, UI_NET_W - 2 * X0, line, fit, sizeof fit));
     }
     if (s->delay > 0 && (s->mode == 2 || s->players > 1)) {
         /* The delay the game starts with: picked from the pings (the
          * slowest player's) unless gdl.ini sets one. */
         snprintf(line, sizeof line, "Input delay %d frames (%d ms)%s", s->delay, s->delay * 34,
                  s->delay_auto ? s->stage == STARTING ? ", from the pings" : " for these pings" : ", as set in gdl.ini");
-        ui_text(c, UI_REGULAR, 13, X0, y + 90, MUTED, line);
+        ui_text(c, UI_REGULAR, 13, X0, y + 110, MUTED, line);
     }
     if (s->note && *s->note) {
         char fit[200];
-        ui_text(c, UI_REGULAR, 12, X0, y + 110, DIM,
+        ui_text(c, UI_REGULAR, 12, X0, y + 128, DIM,
                 ui_fit_end(c, UI_REGULAR, 12, UI_NET_W - 2 * X0, s->note, fit, sizeof fit));
     }
+}
+
+/* The settings panel over the host's lobby (X opens it): a row each, the
+ * picked one framed, left and right change it. */
+static void settings_panel(UiCanvas *c, const UiNet *s, const char *ok, const char *back, const char *xb)
+{
+    int rows[UI_NET_ROWS], n = ui_net_room_rows(s, rows), i;
+    float pw = 640, rh = 34, ph = 96 + rh * n + 40, px = (UI_NET_W - pw) / 2, py = (UI_NET_H - ph) / 2, x;
+
+    ui_rect(c, 0, 0, UI_NET_W, UI_NET_H, UI_RGBA(6, 7, 12, 170));
+    ui_round_rect(c, px, py, pw, ph, 12, CARD);
+    ui_round_frame(c, px, py, pw, ph, 12, 2, ACCENT);
+    ui_text(c, UI_BOLD, 22, px + 24, py + 40, TITLE, "Room settings");
+    ui_text(c, UI_REGULAR, 13, px + 24, py + 64, MUTED,
+            "A change asks everyone to be ready again. They hold until the game starts.");
+    for (i = 0; i < n; i++) {
+        char v[200];
+        float ry = py + 80 + rh * i;
+        int on = rows[i] == s->settings_row;
+        room_row(s, rows[i], v, sizeof v);
+        if (on)
+            ui_round_rect(c, px + 14, ry, pw - 28, rh - 4, 8, SEL);
+        ui_text(c, UI_BOLD, 14, px + 28, ry + 21, on ? TITLE : TEXT, room_row_label[rows[i]]);
+        if (on && rows[i] != UI_NET_ROW_NAME) {
+            char fit[200];
+            ui_text(c, UI_BOLD, 14, px + 220, ry + 21, ACCENT, "<");
+            x = ui_text(c, UI_REGULAR, 14, px + 236, ry + 21, TITLE,
+                        ui_fit_end(c, UI_REGULAR, 14, pw - 290, v, fit, sizeof fit));
+            ui_text(c, UI_BOLD, 14, x + 8, ry + 21, ACCENT, ">");
+        } else {
+            ui_text(c, UI_REGULAR, 14, px + 236, ry + 21, on ? TITLE : TEXT2, v);
+        }
+    }
+    x = px + 24;
+    if (s->settings_row == UI_NET_ROW_NAME)
+        x = pad_button(c, x, py + ph - 18, ok, "New name");
+    else
+        x = ui_text(c, UI_REGULAR, 13, x, py + ph - 18, TEXT2, "Left and right change it") + 26;
+    x = pad_button(c, x, py + ph - 18, back, "Done");
+    (void)xb;
+}
+
+static const char *const find_diff[3] = {"Easy", "Medium", "Hard"};
+static const char *const find_shots[3] = {"Shots pass through", "Shots stun", "Shots hurt"};
+
+/* Find a game: the public games of this version, open ones first. */
+static void find_page(UiCanvas *c, const UiNet *s)
+{
+    float y = HERO + 40, rh = 34, top;
+    int i, first = 0, show = 5;
+    char line[200], fit[200];
+
+    title(c, "FIND A GAME", s->t);
+    if (s->find_state == 2) {
+        ui_text(c, UI_BOLD, 24, X0, y, TITLE, "No list right now");
+        ui_text(c, UI_REGULAR, 15, X0, y + 30, TEXT2,
+                ui_fit_end(c, UI_REGULAR, 15, UI_NET_W - 2 * X0, s->find_note ? s->find_note : "", fit, sizeof fit));
+        return;
+    }
+    if (s->find_state == 0) {
+        int dots = (int)(s->t * 2.0) % 4;
+        char ell[4] = {0};
+        for (i = 0; i < dots; i++)
+            ell[i] = '.';
+        ui_text(c, UI_BOLD, 24, ui_text(c, UI_BOLD, 24, X0, y, TITLE, "Asking the online server"), y, TITLE, ell);
+        return;
+    }
+    if (s->find_n == 0) {
+        ui_text(c, UI_BOLD, 24, X0, y, TITLE, "No public games right now");
+        ui_text(c, UI_REGULAR, 15, X0, y + 30, TEXT2,
+                "Host online and choose Anyone under Who can join in the room settings (X), or try again soon.");
+        return;
+    }
+    snprintf(line, sizeof line, s->find_total == 1 ? "1 public game" : "%d public games", s->find_total);
+    ui_text(c, UI_BOLD, 24, X0, y, TITLE, line);
+    ui_text(c, UI_REGULAR, 13, X0 + 300, y, MUTED, "Open games first. The list updates by itself.");
+    top = y + 16;
+    if (s->find_sel >= show)
+        first = s->find_sel - show + 1;
+    for (i = first; i < s->find_n && i < first + show; i++) {
+        const UiNetGame *gm = &s->find[i];
+        float ry = top + rh * (float)(i - first);
+        int on = i == s->find_sel, open = !gm->in_game && !gm->locked && gm->players < gm->max_players;
+        const char *st = gm->in_game ? "In a game" : gm->locked ? "Closed" : !open ? "Full" : "Open";
+        ui_round_rect(c, X0, ry, UI_NET_W - 2 * X0, rh - 4, 8, on ? SEL : CARD);
+        ui_round_frame(c, X0, ry, UI_NET_W - 2 * X0, rh - 4, 8, on ? 2.5f : 1, on ? ACCENT : LINE);
+        ui_text(c, UI_BOLD, 15, X0 + 18, ry + 21, open ? (on ? TITLE : TEXT) : DIM, gm->name);
+        snprintf(line, sizeof line, "%d of %d players  \xC2\xB7  %s  \xC2\xB7  %s", gm->players, gm->max_players,
+                 find_diff[gm->difficulty % 3], find_shots[gm->mp_mode % 3]);
+        ui_text(c, UI_REGULAR, 13, X0 + 270, ry + 21, open ? TEXT2 : DIM, line);
+        ui_text(c, UI_BOLD, 13, UI_NET_W - X0 - 18 - ui_text_width(c, UI_BOLD, 13, st), ry + 21, open ? GOOD : DIM,
+                st);
+    }
+    if (s->find_n > show) {
+        int last = first + show < s->find_n ? first + show : s->find_n;
+        snprintf(line, sizeof line, "Games %d to %d of %d: up and down for the rest", first + 1, last,
+                 s->find_total);
+        ui_text(c, UI_REGULAR, 12, X0, top + rh * show + 10, DIM, line);
+    }
+    if (s->find_note && *s->find_note)
+        ui_text(c, UI_REGULAR, 13, X0 + 360, top + rh * show + 10, ACCENT, s->find_note);
 }
 
 /* The menu's banner, top right over the scene: a newer release, and the
@@ -236,10 +488,30 @@ static void update_page(UiCanvas *c, const UiNet *s, const char *ok, const char 
     case UI_NET_UPD_ASK:
         snprintf(head, sizeof head, "Update to v%s?", v);
         ui_text(c, UI_BOLD, 24, X0, ty, TITLE, head);
+#if defined(__linux__) && !defined(__SWITCH__)
+        /* The Linux folder build (src/update/update_linux.c). */
+        ui_text(c, UI_REGULAR, 15, X0, ty + 30, TEXT2,
+                "The new version downloads into this game's folder and is checked against the");
+        ui_text(c, UI_REGULAR, 15, X0, ty + 54, TEXT2,
+                "release's SHA256SUMS; then it replaces this one and the game closes. Start it");
+        ui_text(c, UI_REGULAR, 15, X0, ty + 78, TEXT2, "again from Steam or the launcher.");
+        ty += 24;
+        ui_text(c, UI_REGULAR, 15, X0, ty + 90, GOOD, "Your disc, saves and settings stay as they are.");
+#else
         ui_text(c, UI_REGULAR, 15, X0, ty + 30, TEXT2,
                 "The new gdl.nro downloads to the SD card next to this one and is checked against the");
-        ui_text(c, UI_REGULAR, 15, X0, ty + 54, TEXT2, "release's SHA256SUMS; then it replaces this one and the game starts again.");
+        if (s->update_restarts) {
+            ui_text(c, UI_REGULAR, 15, X0, ty + 54, TEXT2,
+                    "release's SHA256SUMS; then it replaces this one and the game starts again.");
+        } else {
+            ui_text(c, UI_REGULAR, 15, X0, ty + 54, TEXT2,
+                    "release's SHA256SUMS; then it replaces this one and the game closes. Start the");
+            ui_text(c, UI_REGULAR, 15, X0, ty + 78, TEXT2,
+                    "new version from the Homebrew Menu; the next page says how.");
+            ty += 24;
+        }
         ui_text(c, UI_REGULAR, 15, X0, ty + 90, GOOD, "Your saves and settings stay as they are.");
+#endif
         x = pad_button(c, x, y, ok, "Update");
         pad_button(c, x, y, back, "Back");
         break;
@@ -327,7 +599,7 @@ void ui_net_draw(UiCanvas *c, const UiNet *s)
     if (s->page == UI_NET_DESYNC) {
         char line[200], fit[200];
         float ty = HERO + 40;
-        title(c, "LAN GAME", s->t);
+        title(c, s->online ? "ONLINE GAME" : "LAN GAME", s->t);
         ui_text(c, UI_BOLD, 24, X0, ty, TITLE, "The two games came apart");
         snprintf(line, sizeof line,
                  "From frame %u the consoles no longer played the same game, so this session can't go on.",
@@ -335,7 +607,8 @@ void ui_net_draw(UiCanvas *c, const UiNet *s)
         ui_text(c, UI_REGULAR, 15, X0, ty + 30, TEXT2,
                 ui_fit_end(c, UI_REGULAR, 15, UI_NET_W - 2 * X0, line, fit, sizeof fit));
         ui_text(c, UI_REGULAR, 15, X0, ty + 54, TEXT2,
-                "Start the game again on every console and host a new LAN game.");
+                s->online ? "Start the game again on every console and host a new online game."
+                          : "Start the game again on every console and host a new LAN game.");
         if (s->note && *s->note) {
             ui_text(c, UI_REGULAR, 13, X0, ty + 90, MUTED, "A report for fixing it was saved to:");
             ui_text(c, UI_REGULAR, 13, X0, ty + 110, MUTED,
@@ -346,12 +619,13 @@ void ui_net_draw(UiCanvas *c, const UiNet *s)
     }
     if (s->page == UI_NET_ENDED) {
         float ty = HERO + 40;
-        title(c, "LAN GAME", s->t);
+        title(c, s->online ? "ONLINE GAME" : "LAN GAME", s->t);
         ui_text(c, UI_BOLD, 24, X0, ty, TITLE, s->end_title ? s->end_title : "The game is over");
         if (s->end_line && *s->end_line)
             ui_text(c, UI_REGULAR, 15, X0, ty + 30, TEXT2, s->end_line);
-        ui_text(c, UI_REGULAR, 15, X0, ty + 54, TEXT2, "The game closes now.");
-        pad_button(c, x, y, ok, "Quit");
+        ui_text(c, UI_REGULAR, 15, X0, ty + 54, TEXT2,
+                s->end_back ? "Press the button to go back to the start screen." : "The game closes now.");
+        pad_button(c, x, y, ok, s->end_back ? "Back" : "Quit");
         return;
     }
     if (s->page == UI_NET_REFUSED) {
@@ -371,6 +645,17 @@ void ui_net_draw(UiCanvas *c, const UiNet *s)
         pad_button(c, x, y, back, "Back");
         return;
     }
+    if (s->page == UI_NET_FIND) {
+        const char *xb = s->switch_buttons ? "Y" : "X", *yb = s->switch_buttons ? "X" : "Y";
+        find_page(c, s);
+        if (s->find_state == 1 && s->find_n > 0)
+            x = pad_button(c, x, y, ok, "Join");
+        if (s->find_state == 1)
+            x = pad_button(c, x, y, yb, "Quick join");
+        x = pad_button(c, x, y, xb, "Refresh");
+        pad_button(c, x, y, back, "Back");
+        return;
+    }
     if (s->page == UI_NET_LOBBY)
         lobby(c, s);
     else
@@ -381,16 +666,53 @@ void ui_net_draw(UiCanvas *c, const UiNet *s)
         x = pad_button(c, x, y, ok, "Select");
         ui_round_rect(c, x + 7, y - 16, 8, 22, 2, UI_RGB(52, 54, 62));
         ui_round_rect(c, x, y - 9, 22, 8, 2, UI_RGB(52, 54, 62));
-        ui_text(c, UI_REGULAR, 13, x + 30, y, TEXT2, "Move");
+        x = ui_text(c, UI_REGULAR, 13, x + 30, y, TEXT2, "Move") + 26;
+        /* The Xbox X's place: the Switch's Y. */
+        if (s->report_hint)
+            pad_button(c, x, y, s->switch_buttons ? "Y" : "X", "Report a problem");
+    } else if (s->settings_open) {
+        settings_panel(c, s, ok, back, s->switch_buttons ? "Y" : "X");
+    } else if (s->kick_confirm) {
+        /* Remove a player: asked first, over the lobby. */
+        char head[64];
+        float pw = 560, ph = 150, px = (UI_NET_W - pw) / 2, py = 190;
+        ui_rect(c, 0, 0, UI_NET_W, UI_NET_H, UI_RGBA(6, 7, 12, 170));
+        ui_round_rect(c, px, py, pw, ph, 12, CARD);
+        ui_round_frame(c, px, py, pw, ph, 12, 2, ACCENT);
+        snprintf(head, sizeof head, "Remove player %d?", s->kick_confirm);
+        ui_text(c, UI_BOLD, 22, px + 24, py + 42, TITLE, head);
+        ui_text(c, UI_REGULAR, 14, px + 24, py + 72, TEXT2, "They go back to their start screen and can't join");
+        ui_text(c, UI_REGULAR, 14, px + 24, py + 94, TEXT2, "this room again.");
+        x = pad_button(c, px + 24, py + 130, ok, "Remove");
+        pad_button(c, x, py + 130, back, "Cancel");
     } else {
+        /* The lobby's buttons: what each does here. */
+        const char *xb = s->switch_buttons ? "Y" : "X", *yb = s->switch_buttons ? "X" : "Y";
         if (s->mode == 1 && s->players > 1 && s->stage != STARTING) {
+            uint32_t col = s->all_ready ? TEXT : DIM, col2 = s->all_ready ? TEXT2 : DIM;
             if (s->switch_buttons)
-                x = pad_button(c, x, y, "+", "Start");
+                x = ui_text(c, UI_REGULAR, 13, ui_text(c, UI_BOLD, 13, x, y, col, "+") + 8, y, col2, "Start") + 26;
             else
-                x = ui_text(c, UI_REGULAR, 13, ui_text(c, UI_BOLD, 13, x, y, TEXT, "START") + 8, y, TEXT2,
+                x = ui_text(c, UI_REGULAR, 13, ui_text(c, UI_BOLD, 13, x, y, col, "START") + 8, y, col2,
                             "or Enter: Start") + 26;
+            if (s->sel_player > 0)
+                x = pad_button(c, x, y, yb, "Remove player");
         }
-        pad_button(c, x, y, back, "Leave");
+        if (s->mode == 2 && s->stage == WAITING)
+            x = pad_button(c, x, y, ok, s->ready ? "Not ready" : "Ready");
+        if (s->stage == WAITING && s->mode == 1)
+            x = pad_button(c, x, y, xb, "Room settings");
+        else if (s->stage == WAITING)
+            x = pad_button(c, x, y, xb, s->details ? "Hide details" : "Details");
+        x = pad_button(c, x, y, back, "Leave");
+        if (s->copy_hint && s->online && s->mode == 1 && s->stage != LOOKING)
+            ui_text(c, UI_REGULAR, 13, ui_text(c, UI_BOLD, 13, x, y, TEXT, "Ctrl+C") + 8, y, TEXT2, "Copy the code");
+    }
+    if (s->page == UI_NET_LOBBY && s->toast && *s->toast) {
+        float tw = ui_text_width(c, UI_BOLD, 14, s->toast) + 40, tx = UI_NET_W - X0 - tw, ty = UI_NET_H - 64;
+        ui_round_rect(c, tx, ty, tw, 34, 10, UI_RGBA(18, 19, 28, 235));
+        ui_round_frame(c, tx, ty, tw, 34, 10, 1.5f, GOOD);
+        ui_text(c, UI_BOLD, 14, tx + 20, ty + 22, TITLE, s->toast);
     }
 }
 

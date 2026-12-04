@@ -141,6 +141,26 @@ so in its first line. It also works under a script, which turns a script
 with `+N` frames into absolute ones. A recording holds no game data and
 can be committed.
 
+A person can record a run to replay later (for example to re-render it
+headless at other settings): play windowed with `GDL_FIXED_CLOCK=1`,
+`GDL_FRAME_US=34000` and `GDL_REALTIME=1`, which holds each picture until
+its time on the wall clock so the fixed clock runs at the game's own speed
+(in-between pictures half a frame earlier with `GDL_INTERPOLATE=1`;
+`GDL_REALTIME=1@<frame>` starts holding at that frame), and
+`GDL_PAD_RECORD=<file>`. `GDL_PAD_LIVE=<port>@<frame>` lets a script drive
+the menus and hand that port to the controller (and on port 0 the
+keyboard) from that frame on, while the other ports keep the script, or
+`GDL_BOT` (docs/bot.md). The recording holds every port, so it replays the
+whole run through `GDL_PAD_SCRIPT` without the person, the script or the
+bot.
+
+With a script the live pads aren't opened, so `GDL_PAD_LIVE` opens the
+first game controller SDL knows for its port alone (and one plugged in
+later), and keeps it read while another window has the focus. The log
+says which controller it took (`gdl: GDL_PAD_LIVE: player 1's controller
+is ...`, or that there is none and the keyboard drives the player) and
+when its first input came.
+
 ## file
 
 | Function | Port |
@@ -246,8 +266,20 @@ fresh one, and a mismatch drops the save. Before saving,
   but only against what this port computes, so a save copies between PCs
   and Macs as it is. Saves from a real Xbox carry the console's keyed
   signatures and won't verify; importing one would mean re-signing it.
+- **Read once per change.** The game's load and save menus list the saves
+  and load every one of them each frame they are up
+  (`XBOX_LoadSaveGameList`), and the load opens `Game.xsv` read-write. The
+  port keeps the list and each save file's bytes (64 KB or less) until it
+  next changes a save or the user folder (`gdl_xapi_saves_generation`),
+  so those frames read nothing from the disk: with 8 saves a frame went
+  from 126 ms to 0.2 ms on the PC and from 645 ms to 2.5 ms on the Switch
+  (`xapi_save bench [frames]`; on the Switch as an NRO with `bench` among
+  its arguments). Only a save changed
+  outside the running game goes unseen until then.
 - **Crash-safe.** A handle with write access on `T:\` or `U:\` works on
-  `<name>.tmp`, a copy of the file; `CloseHandle` syncs it and puts it in
+  `<name>.tmp`, a copy of the file, from its first write (an open that
+  only reads makes no copy, and is no rollback barrier);
+  `CloseHandle` syncs it and puts it in
   place, keeping the version before as `<name>.bak`. `XDeleteSaveGame`
   keeps the slot as `<folder>.old` (replacing the one before), since the
   game saves a slot by deleting it and writing it again; Find never lists
@@ -258,6 +290,10 @@ fresh one, and a mismatch drops the save. Before saving,
   `.old` are also there to copy back by hand.
 - **Free space** is a fixed number, so runs repeat. The test sets
   `GDL_DISK_FREE` low to take the game's "not enough free blocks" path.
+- **Netplay sessions** serve `T:` and `U:` from memory instead
+  (`savestore.c`, docs/netplay.md "Each player's own characters"): every
+  file call above works on the session's set, and only a slot's owner
+  writes it to its disk, through the same crash-safe path.
 
 ## timer
 

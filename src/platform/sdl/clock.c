@@ -55,6 +55,12 @@ void gdl_clock_advance_frame(void)
     frames++;
 }
 
+/* Rollback (src/game/netstate.c): back to a frame a snapshot was taken at. */
+void gdl_clock_set_frame(uint64_t frame)
+{
+    frames = frame;
+}
+
 void gdl_clock_pause(void)
 {
     if (!paused_at)
@@ -91,6 +97,25 @@ void gdl_clock_note_vblank(void)
     SDL_AtomicLock(&vblank_lock);
     vblank_count = now;
     SDL_AtomicUnlock(&vblank_lock);
+}
+
+void gdl_clock_note_vblank_at(uint64_t count)
+{
+    SDL_AtomicLock(&vblank_lock);
+    vblank_count = count;
+    SDL_AtomicUnlock(&vblank_lock);
+}
+
+static uint64_t vblank_interval_us;
+
+void gdl_clock_set_vblank_interval_us(uint64_t us)
+{
+    vblank_interval_us = us;
+}
+
+uint64_t gdl_clock_vblank_interval_us(void)
+{
+    return vblank_interval_us;
 }
 
 void gdl_clock_forget_vblank(void)

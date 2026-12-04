@@ -37,6 +37,9 @@ except ImportError:
     sys.exit("create_vm: needs the oci package (pip install oci-cli, in a venv)")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import vmenv  # noqa: E402
+
 PORT = 47475
 A1, MICRO = "VM.Standard.A1.Flex", "VM.Standard.E2.1.Micro"
 FREE_A1_OCPUS, FREE_A1_GB, FREE_MICRO, FREE_VOLUME_GB = 4, 24, 2, 200
@@ -135,8 +138,9 @@ def network(vn, comp, name):
         sl = oci.wait_until(vn, vn.get_security_list(sl.id), "lifecycle_state", "AVAILABLE").data
         say("made the security list (TCP 22 and UDP %d in, all out)" % PORT)
     else:
-        vn.update_security_list(sl.id, m.UpdateSecurityListDetails(
-            ingress_security_rules=ingress, egress_security_rules=egress))
+        # Kept as it is: bastion.py --close-ssh may have taken TCP 22 from
+        # the internet off it.
+        say("the security list is there already (kept as it is)")
     sub = first(vn.list_subnets(comp, vcn_id=vcn.id, display_name=name + "-public").data, live)
     if not sub:
         sub = vn.create_subnet(m.CreateSubnetDetails(
@@ -226,6 +230,8 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ssh-key", required=True, help="the public key to log in with (.pub)")
     ap.add_argument("--name", default="gdl-online")
+    ap.add_argument("--network", default="gdl-online",
+                    help="the network's names' prefix (a spare VM shares the server's network)")
     ap.add_argument("--env-file", default=os.path.join(os.path.expanduser("~"), ".oci", "gdl-online.env"))
     ap.add_argument("--shape", choices=["auto", A1, MICRO], default="auto")
     ap.add_argument("--retry-for", type=float, default=0, metavar="MINUTES",
@@ -269,7 +275,7 @@ def main():
                   or (s == MICRO and micros + 1 <= FREE_MICRO)]
         if not shapes:
             sys.exit("create_vm: no Always Free room left for another VM; nothing made")
-        sub = network(vn, comp, a.name)
+        sub = network(vn, comp, a.network)
         data = base64.b64encode(cloud_init(echo_py, unit).encode()).decode()
         # Always Free shapes are offered in some regions and domains only
         # (E2.1.Micro isn't in every region).
@@ -290,14 +296,27 @@ def main():
             sys.exit("create_vm: no Always Free capacity for any shape now; try again later (--retry-for)")
     inst = oci.wait_until(compute, compute.get_instance(inst.id), "lifecycle_state", "RUNNING",
                           max_wait_seconds=900).data
-    vnic_id = compute.list_vnic_attachments(comp, instance_id=inst.id).data[0].vnic_id
-    ip = vn.get_vnic(vnic_id).data.public_ip
-    os.makedirs(os.path.dirname(a.env_file), exist_ok=True)
-    with open(a.env_file, "w") as f:
-        f.write("# The online server's VM (create_vm.py). Local only: never commit or paste.\n")
-        f.write("GDL_ONLINE_HOST=%s\nGDL_ONLINE_SHAPE=%s\nGDL_ONLINE_INSTANCE=%s\n" % (ip, inst.shape, inst.id))
+    vnic = None
+    for _ in range(30):  # the VNIC can lag the instance by a moment
+        atts = compute.list_vnic_attachments(comp, instance_id=inst.id).data
+        if atts and atts[0].vnic_id:
+            vnic = vn.get_vnic(atts[0].vnic_id).data
+            if vnic.public_ip:
+                break
+        time.sleep(5)
+    # The other keys (the bastion's, from bastion.py) are kept: a rebuilt
+    # VM in the same subnet goes through the same bastion.
+    vmenv.write_env(a.env_file, {"GDL_ONLINE_HOST": vnic.public_ip, "GDL_ONLINE_PRIVATE_IP": vnic.private_ip,
+                                 "GDL_ONLINE_SHAPE": inst.shape, "GDL_ONLINE_INSTANCE": inst.id,
+                                 "GDL_ONLINE_NAME": inst.display_name, "GDL_ONLINE_BOOT_VOLUME": boot_volume(
+                                     compute, comp, inst), "GDL_ONLINE_BASTION_SESSION": None})
     say("running: %s; its address is in %s" % (inst.shape, a.env_file))
     return 0
+
+
+def boot_volume(compute, comp, inst):
+    atts = compute.list_boot_volume_attachments(inst.availability_domain, comp, instance_id=inst.id).data
+    return atts[0].boot_volume_id if atts else ""
 
 
 if __name__ == "__main__":

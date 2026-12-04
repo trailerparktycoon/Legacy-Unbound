@@ -12,6 +12,9 @@ typedef struct LcHardware {
  * (the first folder up that holds play.bat). */
 const char *lc_exe_dir(void);
 const char *lc_root(void);
+/* macOS: the app bundle the launcher runs from (".../Legacy Unbound.app"),
+ * or "" outside one and on other systems (docs/macos.md). */
+const char *lc_app_bundle(void);
 /* The game files: an extracted folder (GDL_DISC_DIR, else disc next to the
  * launcher, else assets/disc under the root) or a disc image
  * (GDL_DISC_IMAGE, else gdl.iso next to the launcher; "" when there is

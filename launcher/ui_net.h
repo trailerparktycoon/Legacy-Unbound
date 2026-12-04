@@ -9,8 +9,19 @@
 #define UI_NET_W 960.0f
 #define UI_NET_H 540.0f
 
-enum { UI_NET_MENU, UI_NET_LOBBY, UI_NET_DESYNC, UI_NET_ENDED, UI_NET_UPDATE, UI_NET_CODE, UI_NET_REFUSED };
-enum { UI_NET_PLAY, UI_NET_HOST, UI_NET_JOIN, UI_NET_HOST_ONLINE, UI_NET_JOIN_ONLINE, UI_NET_ITEMS };
+enum { UI_NET_MENU, UI_NET_LOBBY, UI_NET_DESYNC, UI_NET_ENDED, UI_NET_UPDATE, UI_NET_CODE, UI_NET_REFUSED, UI_NET_FIND };
+enum { UI_NET_PLAY, UI_NET_HOST, UI_NET_JOIN, UI_NET_HOST_ONLINE, UI_NET_JOIN_ONLINE, UI_NET_FIND_ONLINE, UI_NET_ITEMS };
+/* The host's room settings panel's rows (ui_net_room_rows). */
+enum { UI_NET_ROW_WHO, UI_NET_ROW_PLAYERS, UI_NET_ROW_NEW, UI_NET_ROW_DIFFICULTY, UI_NET_ROW_SHOTS, UI_NET_ROW_NAME,
+       UI_NET_ROW_DETAILS, UI_NET_ROW_BEST, UI_NET_ROWS };
+#define UI_NET_FIND_MAX 40
+#define UI_NET_NAME_MAX 40
+
+/* A public game in Find a game's list. */
+typedef struct UiNetGame {
+    char code[8], name[UI_NET_NAME_MAX];
+    int players, max_players, in_game, locked, difficulty, mp_mode;
+} UiNetGame;
 /* UI_NET_UPDATE's steps (docs/updater.md). */
 enum { UI_NET_UPD_ASK, UI_NET_UPD_DOWNLOADING, UI_NET_UPD_FAILED, UI_NET_UPD_RESTART, UI_NET_UPD_NOTIFY };
 
@@ -31,6 +42,24 @@ typedef struct UiNet {
     int path[4]; /* online: each player's link, include/gdl_net.h's GDL_NET_PATH_* */
     int ping[4]; /* each joiner's round trip to the host in ms, -1 not known */
     int delay, delay_auto; /* the delay so far (0 none), and whether from the pings */
+    /* The roster (GdlNetLobby): the players in and the ready ones (masks by
+     * port; in_mask 0 when not known), each link's loss (% , -1 unknown)
+     * and signal bars (0-4, 0 unknown). all_ready: the host may start;
+     * ready: this joiner is. */
+    unsigned in_mask, ready_mask;
+    int loss[4], bars[4];
+    int all_ready, ready;
+    int details;         /* each card shows its raw round trip and loss */
+    /* The mesh (GdlNetLobby's mesh_ping): mesh_ping[i][k], joiner i's round
+     * trip to joiner k in ms (-1 not known, -2 no direct path online); in
+     * Details, each joiner's card
+     * lists its links to the others. mesh 0: none to show. */
+    int mesh;
+    int mesh_ping[4][4];
+    int sel_player;      /* the host: the joiner card picked (1-3), -1 none */
+    int kick_confirm;    /* the host: asking whether to remove this player number (2-4), 0 not */
+    int copy_hint;       /* the PC's online host: Ctrl+C copies the room code */
+    const char *toast;   /* a short note over the lobby ("Room code copied"), or NULL */
     const char *server;
     char code[8];
     int code_pos;
@@ -41,6 +70,10 @@ typedef struct UiNet {
     int update_step;
     double update_frac;
     const char *update_note;
+    /* 1 when the update starts the new version itself ([update] restart =
+     * 1 and the loader allows it); 0, the default, when the game quits and
+     * the player starts it again. The confirm page says which. */
+    int update_restarts;
     /* UI_NET_ENDED: why the session ended ("The host ended the game") and
      * what to do. */
     const char *end_title, *end_line;
@@ -48,7 +81,27 @@ typedef struct UiNet {
      * end_line say why): 1 when a press goes back to the start screen, 0
      * when the game closes after it (the start screen was skipped). */
     int end_back;
+    /* The room's settings (include/gdl_net.h's GdlNetRoom), on every
+     * lobby: room_known 0 until a joiner has heard them. room_changed: a
+     * joiner, the host changed them since it was ready. */
+    int room_known, room_listed, room_locked, room_max, room_difficulty, room_mp, room_changed;
+    int room_best;       /* Best connection hosts */
+    char room_name[UI_NET_NAME_MAX];
+    /* The host's settings panel (X in its lobby): open, and the row picked
+     * (UI_NET_ROW_*). */
+    int settings_open, settings_row;
+    /* UI_NET_FIND: asking (0), listed (1) or failed (2, find_note says
+     * why); the games, how many the server has, and the one picked. */
+    int find_state, find_n, find_total, find_sel;
+    UiNetGame find[UI_NET_FIND_MAX];
+    const char *find_note;
+    /* The menu: show the X button's "Report a problem" (docs/report.md). */
+    int report_hint;
 } UiNet;
+
+/* The settings panel's rows for this lobby, in order: n of them into rows
+ * (UI_NET_ROWS at most). The listing and the name are online only. */
+int ui_net_room_rows(const UiNet *s, int *rows);
 
 void ui_net_draw(UiCanvas *c, const UiNet *s);
 

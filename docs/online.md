@@ -6,20 +6,51 @@ join with the code. Each link between two consoles (the host and each
 joiner) first tries a **direct** path, punched through both routers; where
 none opens in 3 seconds, that link's packets go through the server
 (**relayed**). On top of it the game is the same as a LAN game
-(docs/netplay.md): input lockstep, protocol 2's packets, the host's saves,
-the desync check.
+(docs/netplay.md): rollback (docs/rollback.md), protocol 5's packets, each
+player's own characters, host migration, the desync check. Joiners also punch to each other, for the
+pads they send each other (docs/netplay.md, "The mesh"); those go only
+over a direct path.
 
 ## Playing
 
-Set the server once, under `[net]` in gdl.ini (empty by default, which
-turns online play off):
+The game uses the project's public server,
+`legacy-unbound.duckdns.org:47475` (or its backup name,
+`legacy-unbound.webredirect.org`; Servers, below), with nothing to set. To use another,
+set it under `[net]` in gdl.ini: host:port, a DNS name or an IPv4 address
+(the port is 47475 when left out; a name is looked up when online play
+starts).
 
 ```ini
 [net]
 server = your.server.example:47475
 ```
 
-The start screen then offers **Host online** and **Join online** under the
+`server = off` (or empty) turns online play off. `GDL_NET_SERVER`
+overrides the file. The default is `GDL_DEFAULT_SERVER` in
+`include/gdl_server.h`, for a build with another server as its own.
+gdl.ini files from before settings version 5 had the server written out
+empty, the old default; a load turns that into the project's server once.
+
+### Servers
+
+`server` may name several servers by commas (`a.example,b.example:47475`),
+tried in turn; and `server` set to the build's default means the build's
+whole list, `GDL_DEFAULT_SERVERS` in `include/gdl_server.h`:
+`legacy-unbound.duckdns.org`, then `legacy-unbound.webredirect.org`, the
+same machine by a backup name at another DNS provider (Dynu), for when
+DuckDNS is down. So a later build's names reach every gdl.ini that has the
+default written out. A server that sends nothing back
+within 3 seconds (its name doesn't resolve, or it doesn't answer) gives
+way to the next; a joiner whose code one server doesn't know asks the next
+too (the host may be on it). The server that gave a room is written to
+`online_server.txt` beside gdl.ini and tried first next time, so a host
+back from a game, and its players, find the room where it was. With one
+server none of this changes anything: it gets the whole 10 seconds.
+
+The public server sees players' IP addresses only to connect them, keeps
+no addresses on disk, and logs only counts (The server, below).
+
+The start screen offers **Host online** and **Join online** under the
 LAN choices. The host's lobby shows the room code; the others choose Join
 online and type it on the keyboard, or pick each letter with the pad (up
 and down change the letter, left and right move, A joins). Codes use 31
@@ -29,6 +60,39 @@ others are in, and plays from its saves.
 
 The lobby's player cards say how each player is connected: "direct",
 "relayed", or "connecting" while the punch is still trying.
+
+### Room settings
+
+The host's room settings (docs/netplay.md, "Room settings") go to the
+server too, in a SETTINGS packet it echoes: whether the room is listed
+(Who can join: Anyone), closed to newcomers, how many players it takes,
+the difficulty and shots it plays (for the list only; the consoles agree
+them themselves) and its name. A room starts private, open and for four
+until its host says otherwise. The server refuses a joiner past the most
+players ("room full") and, in a closed room, any joiner whose place isn't
+kept for its address ("closed", ERROR 12). The host sends them again when
+its game starts (the list then says "In a game") and when it is back in
+its lobby. A server from before them never echoes; the host stops after
+ten tries a second apart, and its own checks still hold.
+
+### Finding a game
+
+**Find a game** on the start screen lists the public rooms of the same
+version on the server: each row says the room's name, its players out of
+its most, the difficulty and shots, and whether it is open, full, closed or
+in a game. Open rooms come first, the fullest of them first. Up and down
+pick one, A (B on the Switch) joins it as Join online would with its code,
+Y (X on the Switch) joins the first open one (quick join), X (Y) asks
+again, B (A) goes back. The list asks again every five seconds by itself.
+
+Nothing in the list was typed by a player: a room's name is two words
+from two fixed lists and a number (`netw_room_name`, net_wire.c), and the
+list carries no player names, characters or addresses. A host who wants
+strangers out keeps the room private (the default), closes it, or removes
+a player (docs/netplay.md).
+
+Headless, `GDL_NET=join-online` with `GDL_NET_ROOM=any` is quick join: the
+first open public room within 10 seconds.
 
 Headless and in tests: `GDL_NET=host-online` or `GDL_NET=join-online` with
 `GDL_NET_ROOM=<code>`, and `GDL_NET_SERVER=host:port`. The host logs
@@ -43,25 +107,77 @@ cd server
 go build -o gdl-relay.exe .
 .\gdl-relay.exe                         # serves on UDP 47475
 .\gdl-relay.exe -listen 127.0.0.1:47475 # this machine only
-.\gdl-relay.exe -status host:47475      # ask a running server for its counts
+.\gdl-relay.exe -status host:47475      # ask a running server for its counts and build id
+.\gdl-relay.exe -version                # this build's version and build id
 ```
 
-`go test ./...` covers the codes, a room's life (create, join, full, wrong
-build, unknown code, leave, the host leaving), the relay (only between
+`go test ./...` covers the codes, the room settings and the list
+(settings_test.go: only the host's, the most players, a closed room and a
+kept place, the list's order, paging, builds and its rate), a room's life (create, join, full, wrong
+build, unknown code, leave, the host leaving), rejoining (a kept place,
+one past `-rejoin-for`, a room with only kept places free, a removed
+address from any port, a host moving with its local address), the relay (only between
 members, never back to the sender, nothing over 1,200 bytes of game
 packet), expiry, keepalives moving a member whose port changed, the
-per-address limits, a reconnect's introductions (REINTRO), the cookies,
+per-address limits and those for a public server (limits_test.go), a
+reconnect's introductions (REINTRO), host migration (migrate_test.go: PROMOTE, a
+hostless room's 30 seconds, the moved host's duties, REINTRO between
+joiners, and version 1 consoles getting what they got before), the cookies,
 that no answer is larger than its request, and a run over real sockets;
 `FuzzHandle` runs its seeds as a test (fuzzing, below). `python
 tools/ci.py` runs gofmt, go vet and go test (step `server`; skipped when Go
 isn't installed).
 
 - **Rooms** live in memory only: a restart forgets them. A room closes
-  when its host leaves (or goes quiet) and after two minutes with nothing
+  when its host leaves (or goes quiet; in a version 2 game, 30 seconds
+  later unless another member takes its place, "Host migration" below) and after two minutes with nothing
   from anyone; a member silent for two minutes is dropped. Consoles send a
   keepalive every 15 seconds (every 3 while a link is lost).
+- **Rejoining** (docs/netplay.md): a joiner its host dropped (DROP) or
+  that left (LEAVE) keeps its place for its address for `-rejoin-for` (5
+  minutes; 0 keeps none), so joining again by the code makes it the same
+  player. A kept place is a preference, not a lock: when no other place is
+  free a newcomer takes it, so a room never looks full while it has room.
+  A host that ended a game starts its game again and takes its room back
+  with a keepalive from its new address. An address the host removed
+  (DROP with removed) gets error 10 for that room for the room's life
+  (every console behind that address: the server knows addresses, not
+  consoles); up to 64 a room. The host also refuses a removed address
+  itself (the public address JOINED gave), so removing works with a server
+  from before DROP too; with such a server a dropped joiner's place isn't
+  kept, so it may come back as another player number.
 - **Limits** per address: 5 rooms made and 10 joins a minute, 3 rooms
   open at once; past them the server answers "slow down" or "too many".
+- **Limits for a public server**, each a flag (0 turns it off):
+
+  | Flag | Default | What |
+  | --- | --- | --- |
+  | `-max-rooms` | 500 | rooms open at once, from everyone; past it a CREATE gets "busy" (8) |
+  | `-members-per-ip` | 8 | hosts and joiners at once from one address; past it "too many from this address" (9) |
+  | `-packets-per-ip` | 200 | packets a second; past it (and the burst) dropped without an answer |
+  | `-packet-burst` | 400 | packets at once past that rate |
+  | `-relay-mbit` | 50 | Mbit/s relayed, all rooms, counting IP and UDP headers; past it dropped, and new rooms and joins get "busy" for 10 s |
+  | `-month-gb` | 9000 | GB relayed (headers too) in a calendar month, UTC; past it nothing is relayed and new rooms and joins are "busy" until the month ends |
+  | `-max-ips` | 20000 | addresses the per-address table holds |
+  | `-rejoin-for` | 5m | how long a room keeps a dropped joiner's place for its address |
+
+  The packet rate is per member (a host or joiner, by its address and
+  port), and everything else from one address (requests, cookies,
+  status) shares one more: a sender forging a player's address slows only
+  what isn't a member yet there, and one machine gets at most
+  `-members-per-ip` members' worth. A four-player host sends about 90 a
+  second. 50 Mbit/s is about 700 two-player rooms (pads one way, merged
+  pads back, about 70 kbit/s a room), more than `-max-rooms` lets in. Kept
+  up all month it would be 16 TB, past a free Oracle VM's 10 TB of traffic
+  out, so `-month-gb` stops relaying at 9 TB; with `-state-file` the
+  month's count survives restarts (without it a restart starts the count
+  again). The per-address table forgets an
+  address once its counts and packet rate are back to nothing (seconds
+  for one that only sent packets, a minute after a create or join); while
+  it is full (a flood from many addresses, most of them forged) new
+  addresses share one entry, and those already in it keep theirs. The
+  game shows "busy" and "too many from this address" as a message on the
+  start screen.
 - **No amplification**: a CREATE or JOIN must be padded to 64 bytes and a
   STATUS, ADDRS or REINTRO to 32; nothing the server sends back is larger
   (a request too short to read gets no answer at all), so a forged source
@@ -74,8 +190,33 @@ isn't installed).
   its source address gets that far, so a forged address can make no room,
   join none, and use up nobody's limits. A cookie holds for the minute it
   was made and the next.
-- **Logs** carry counts only (rooms, players, packets and bytes relayed,
-  drops, errors), every 10 minutes; never addresses or codes.
+- **Logs** carry counts only (rooms, players, links direct and relayed,
+  packets and bytes relayed, drops, errors), every 10 minutes; never
+  addresses or codes.
+- **Hourly counts**: with `-stats-file` the server appends one JSON line
+  an hour (`-stats-every`): rooms, players and links (direct, or relayed:
+  a packet of the link went through the server in the last minute) at
+  that time, the public rooms then, the most rooms and players at once in
+  the hour, and since the last line the rooms made, joins, links without
+  a direct path, reconnects, removals, host take-overs (`promotes`), lists answered, MB relayed, packets dropped (`rate`, `bandwidth`,
+  `month`) and the ERRORs sent by reason (`full`, `unknown_code`, `build`,
+  `slow_down`, `bad`, `too_many_rooms`, `not_member`, `busy`,
+  `too_many_here`, `removed`, `version`, `locked`); also the month's GB and the
+  uptime. Never addresses or codes. Past `-stats-max` (1 MB, about 3,000
+  lines) the file moves to `.1` and the one before goes.
+- **Versions**: every control packet carries the console's control
+  version. A server answers one it doesn't speak with ERROR 11 in the
+  console's own version, then the oldest and newest versions it speaks;
+  the game says "Your game is out of date. Update to play online." when
+  the server's oldest is newer than its own, and "The online server is out
+  of date" when the server's newest is older. Type 5 (ERROR) and its reason
+  byte mean the same in every version, so a game reads this from any
+  server. The relayed game packets behind the 'R' prefix are the game's
+  own protocol (net_wire.h), which the server never reads: consoles on
+  different builds are refused by the host's build (ERROR 3).
+- **Privacy**: the server sees players' IP addresses only to connect
+  them (and to keep the per-address limits), keeps no addresses on disk,
+  and logs only counts.
 
 ## Running your own server
 
@@ -102,7 +243,8 @@ reachable from the internet and very little else (in the load test below,
    the image's iptables). Nothing else needs to be open but SSH.
 4. **Run it as a service.** `server/deploy/gdl-relay.service` is a systemd
    unit that runs `/opt/gdl-online/gdl-relay -listen :47475` as a throwaway
-   user with no write access anywhere:
+   user with no write access anywhere but its own `/var/lib/gdl-relay`
+   (the hourly counts and the month's relayed bytes):
 
    ```sh
    sudo install -d /opt/gdl-online
@@ -119,12 +261,16 @@ reachable from the internet and very little else (in the load test below,
    prints its uptime and counts. `server/deploy/echo_test.py` does the
    same for the echo placeholder.
 6. **Tell the players** the address: each sets `server = <address>:47475`
-   under `[net]` in their own gdl.ini (a name works too). Nothing in the
-   repo or the release names a server; it stays empty until a player sets
-   it.
+   under `[net]` in their own gdl.ini (a name works too), in place of the
+   project's server. Or build the game with it as the default: change
+   `GDL_DEFAULT_SERVER` in `include/gdl_server.h`.
 
-The server keeps no files and no logs of who played: rooms live in memory,
-and its log lines are counts only. Restarting it ends the games in it.
+The server keeps no logs of who played: rooms live in memory, and its log
+lines are counts only, as are the only files it writes (`-stats-file` and
+`-state-file`, both off unless given; the unit in `server/deploy` puts
+them in `/var/lib/gdl-relay`). Under systemd it says when it is ready and
+tells the watchdog it is alive (the unit's `Type=notify` and
+`WatchdogSec=30`); elsewhere that does nothing. Restarting it ends the games in it.
 Updating it is building again and replacing the file (`deploy_relay.py`
 does that for the Oracle VM in `server/deploy/`). It needs no domain name,
 no TLS and no database. The consoles trust it only to introduce them and to
@@ -139,24 +285,37 @@ One UDP port (47475) for everything. Numbers are little end first.
 
 Control, between a console and the server:
 
-    "GDLS" | version (1) | type | payload
+    "GDLS" | version (1 or 2) | type | payload
+
+The server speaks versions 1 and 2 and answers each console in its own
+version. Version 2 adds host migration (below): PROMOTE, a host at any
+place, the host place in PEER, and REINTRO between two joiners. A console
+of version 1 gets exactly what it got before.
 
 | Type | From | Payload |
 | --- | --- | --- |
 | 1 CREATE | host | build (length byte, bytes), its local address, the cookie (8, zeros at first); padded to 64 |
 | 2 ROOM | server | code (6), key (64 bits), room handle (16 bits) |
 | 3 JOIN | joiner | code (6), build, its local address, the cookie; padded to 64 |
-| 4 PEER | server | handle, the joiner's place (1-3), key, code, the host's public and local addresses |
-| 5 ERROR | server | reason: 1 room full, 2 unknown code, 3 another build, 4 slow down, 5 bad request, 6 too many rooms from this address, 7 not a member |
-| 6 KEEPALIVE | console, echoed | handle, place, key; from a new address with the right key it moves the member there |
+| 4 PEER | server | handle, the joiner's place (1-3, or 0 once the host moved), key, code, the host's public and local addresses; in version 2 then the host's place |
+| 5 ERROR | server | reason: 1 room full, 2 unknown code, 3 another build, 4 slow down, 5 bad request, 6 too many rooms from this address, 7 not a member, 8 busy (the server is at its room or bandwidth limit), 9 too many members from this address, 10 the host removed this address from the room, 11 another version (then the oldest and newest versions the server speaks; sent in the console's version), 12 the host closed the room to new players |
+| 6 KEEPALIVE | console, echoed | handle, place, key, and (optional) its local address; from a new address with the right key it moves the member there, and the local address replaces the one it had (a host back in its lobby after a game) |
 | 7 LEAVE | console | handle |
 | 8 STATUS | anyone, answered | (padded to 32) rooms, players, uptime, packets relayed |
 | 9 JOINED | server, to the host | handle, place, the joiner's public and local addresses (with every PEER) |
 | 10 ADDRS | host | handle, place; padded to 32: JOINED again (the first was lost) |
 | 11 PUNCH_FAILED | console | handle, place: no direct path; counted in the log |
-| 12 REINTRO | console | handle, its place, the other side's place, key; padded to 32: a link went quiet, introduce both again. With the key from a new address it moves the member there, as a keepalive does. Answered once a second per side and link at most. |
+| 12 REINTRO | console | handle, its place, the other side's place, key; padded to 32: a link went quiet, introduce both again. In version 1 one side is the host; in version 2 two joiners that both speak it may ask too (their own link). With the key from a new address it moves the member there, as a keepalive does. Answered once a second per side and link at most. |
 | 13 INTRO | server, to both sides | handle, the other side's place, its public and local addresses |
 | 14 COOKIE | server | the cookie (8) for the address a CREATE or JOIN came from, which had none or a wrong one |
+| 15 DROP | host | handle, place, key, removed (0 or 1); padded to 32: the host took that joiner out of its game (dropped, left, or removed). Its member goes; its place is kept for its address for `-rejoin-for`, or, removed, that address may not join the room again. No answer. |
+| 16 SETTINGS | host, echoed | handle, key, flags (1 listed, 2 closed, 4 in a game), most players (2-4; anything else is 4), difficulty, shots, name (two 16-bit word numbers and a number); padded to 32. Echoed as it came. |
+| 17 LIST | anyone | build, the first entry wanted (16 bits); padded to 64 or more: the answer is never larger than the LIST, so a console pads it to the size it wants back (the game: 651 bytes, 40 rooms). 30 a minute from one address, then "slow down". |
+| 18 ROOMS | server | how many public rooms of that build (16 bits), the first entry (16 bits), the count, then each: code (6), players, most, flags (2 closed, 4 in a game), difficulty, shots, name (5) |
+| 19 PROMOTE | member, echoed (version 2) | handle, its place, key; padded to 32: that member takes the host's place (host migration, below). Echoed as it came. |
+
+DROP, SETTINGS and ADDRS are the host's, at whatever place it is; JOINED
+goes to it.
 
 An address is 6 bytes: the IPv4 address, then the port (little end).
 "Public" is the address the server saw the packet come from (the router's
@@ -166,7 +325,7 @@ consoles behind the same router find each other without leaving it.
 
 Relayed, a game packet behind a 4-byte prefix:
 
-    'R' | room handle (16 bits) | place | protocol 2 packet (net_wire.h)
+    'R' | room handle (16 bits) | place | protocol 5 packet (net_wire.h)
 
 From a console, the place is where it goes (0 the host, 1-3 a joiner);
 from the server, where it came from. The server checks that the sender is
@@ -174,10 +333,47 @@ in that room, rewrites the place and passes the rest on unread. The game
 packet behind it has at most 1,196 bytes, so the datagram stays within
 1,200 (net.c lowers its packets' limit by the prefix online).
 
+## Host migration
+
+When the host of a game leaves or goes quiet, the others agree a new host
+among themselves (docs/netplay.md) and it tells the server with PROMOTE.
+The server's side, for rooms whose host spoke version 2:
+
+- A host that leaves (LEAVE) or goes quiet for two minutes while its room
+  is in a game (SETTINGS' flag 4) no longer closes the room. The room waits
+  30 seconds for a PROMOTE, takes no newcomers meanwhile (error 12), and
+  closes if none comes or every member has gone. In its lobby a room still
+  closes with its host, as it does in version 1.
+- PROMOTE from any member with the key moves the host to its place. An old
+  host the server still has goes as a dropped joiner does: its address is
+  no longer a member and its place is kept for it for `-rejoin-for`.
+  The server takes the last claim it hears; the game's term numbers sort
+  out which one counts. A PROMOTE again from the host is just echoed.
+- From then on the new host does the host's part: DROP, SETTINGS and ADDRS
+  come from it, JOINED goes to it, and a newcomer's PEER gives its
+  addresses and place. Place 0 is a place like any other then.
+
+The hourly counts gain `promotes`.
+
+The game's side (docs/netplay.md, "Host migration"): it speaks control
+version 2 and, answered ERROR 11 by a server whose newest is 1, asks again
+in version 1 (an ERROR 11 for a version already given up is ignored); its
+takeovers then run over direct paths only. A new host sends PROMOTE (its
+place, padded to 32 bytes) every half second until it is echoed, then the
+room's settings again with the in-game flag. An old host whose keepalive
+gets "not a member" (7) from a version 2 server was replaced and stops.
+The takeover's packets between joiners go straight where a punch made a
+path and otherwise through the server (small packets only); peer pads stay
+direct-only. A new host back in its lobby keeps the room with its place:
+game ports keep the host at 0, so its place and place 0 swap at the
+server's edge (the relay prefix and the places in JOINED, INTRO, ADDRS,
+REINTRO, PUNCH_FAILED and DROP), and a joiner reads the host's place from
+the version 2 PEER's last byte.
+
 ## The direct path (punch-through)
 
 Once a console has the other side's addresses (a joiner from PEER, the
-host from JOINED), it sends `T_PUNCH` (a protocol 2 packet: the room's key,
+host from JOINED), it sends `T_PUNCH` (a protocol 5 packet: the room's key,
 its own place, one byte) to both addresses every 50 ms. Sending opens its
 own router for answers from there; the first punch that gets through is
 answered with `T_PUNCH_ACK` (and, while that side has no path yet, a punch
@@ -190,7 +386,22 @@ both ways from both paths. Everything goes through the one socket.
 
 A console takes straight packets only from addresses the server gave for
 that link (or the one its answer came from), with the room's key and the
-right place in the header.
+right place in the header. One exception: a `T_PUNCH` or `T_PUNCH_ACK`
+with the room's key and the place of a link this console is punching opens
+the path from any address, because a console behind a VPN or with a second
+network adapter reports an address the others can't reach (the one its
+default route goes out of) and sends its punches from the one they can. A
+peer is known by its place and key, not its address. A punch from such an
+address gets one answer a second per link, so it can't be used to reflect
+traffic at someone.
+
+Between two joiners (the mesh) the addresses come from the host instead:
+its roster (`T_ROSTER`) carries each joiner's public and local addresses
+as JOINED gave them, and each joiner punches to the others the same way.
+Such a link never falls back to the server: after 3 seconds without an
+answer it sends nothing (no PUNCH_FAILED either), and that joiner's pads
+reach the other only in the host's merged pads, as they did before the
+mesh. The server needed no change.
 
 ## Reconnect
 
@@ -204,7 +415,8 @@ link starts over: punches for up to 3 seconds, its packets through the
 server meanwhile, and through the server for good if no punch gets
 through. A direct path that broke therefore comes back through the relay
 in about the time the loss takes to notice, then direct again if it
-reopens. Lockstep holds every console in the meantime; the 256-frame ring
+reopens. Every console waits in the meantime, once rollback has run its
+window ahead (docs/rollback.md); the 256-frame ring
 keeps every unacknowledged frame, so nothing is lost. A link silent for
 the `[net] timeout` (20 s) drops that player at the same frame on every
 console, as before.
@@ -217,13 +429,16 @@ the session.
 
 For tests: `GDL_NET_RELAY_ONLY=1` never tries (every link relayed), and
 `GDL_NET_DROP_PUNCH=1` sends punches but ignores every one that comes, so
-the 3-second fallback runs. `GDL_NET_CUT=F:MS` cuts one console off
+the 3-second fallback runs. `GDL_NET_FAKE_ADDRS=1` replaces the addresses
+the server gives for the others with ones that lead nowhere, as a VPN's
+would: a path then opens only from the others' punches, from addresses the
+server didn't give. `GDL_NET_CUT=F:MS` cuts one console off
 for MS ms from frame F; `GDL_NET_CUT=F:MS:direct` cuts only its direct
 paths, so a reconnect has to go through the server; `GDL_NET_REBIND=F`
 makes a new socket at frame F as a wake does.
 
 The room's key (made by the server, given in ROOM and PEER) is the
-session key in every protocol 2 header. In the game, the other consoles
+session key in every protocol 5 header. In the game, the other consoles
 get stand-in addresses (`0.0.0.<place + 1>`), so the session code that
 follows ports and keys works unchanged; only the sockets know about the
 server (src/platform/xdk/xapi/net.c, "Online").
@@ -270,12 +485,29 @@ server (src/platform/xdk/xapi/net.c, "Online").
   go run ./loadtest -server 127.0.0.1:47475 -rooms 200 -for 60s
   ```
 
+  With `-limits` it checks the limits for a public server instead,
+  against a fresh server started with small ones: joiners from one address
+  until "too many", a joiner sending as fast as it can (the host gets the
+  burst and the rate's worth), ten rooms sending 1,200-byte packets far
+  past `-relay-mbit` (ten, or as many as offer twice the cap: 31 for 50
+  Mbit/s, so give the server a `-max-rooms` above that; what gets through,
+  and a new room meanwhile is "busy"), then rooms until "busy".
+
+  ```powershell
+  .\gdl-relay.exe -listen 127.0.0.1:47475 -max-rooms 20 -relay-mbit 4
+  go run ./loadtest -server 127.0.0.1:47475 -limits -max-rooms 20 -relay-mbit 4
+  ```
+
 | Date | Run | Result |
 | --- | --- | --- |
 | 2026-11-26 | `FuzzHandle`, 5 minutes on the PC (24 workers) | Found at once: a bare 6-byte KEEPALIVE got a 7-byte "not a member" back, one byte of amplification. Too short a keepalive now gets no answer. Then 22 million runs, nothing more. |
 | 2026-11-26 | netfuzz, gcc ASan and UBSan on WSL Ubuntu, 10 minutes | 1,348,738 inputs; 580,491 game packets reached a handler (140,000 each as a LAN host and joiner, 119,000 and 121,000 relayed online, 61,000 straight from the other console), 378,133 lobbies, 27 sessions ended by the host; no sanitizer report. The first runs reached almost no handler: a seed's server ERROR closed the room before its relayed packets, and the mutation pool drifted away from its seeds; both fixed, and the harness now prints what each scenario reached. |
 | 2026-11-26 | Load: 200 rooms, 400 players, 60 s, gdl-relay and the load on the PC | All 705,600 packets came back (11,760 a second through the server); relay time p50 1.1 ms, p99 4.1 ms, worst 8 ms. The server used 13 s of CPU in 61 s (a fifth of one core) and 14 MB at most. |
 | 2026-11-26 | The same with 500 rooms, 30 s | 29,300 packets a second; 0.37% lost (the load generator shares the PC), p99 10 ms, worst 21 ms; 14 MB. |
+| 2026-11-27 | `-limits` on the PC (server `-max-rooms 20 -relay-mbit 4`) | 8 members from one address, the ninth "too many"; a joiner sent 19,981 packets in a second and 600 came through (400 burst and 200 a second); 28 Mbit/s offered, 5.32 relayed (4 for 3 s and a second's burst), a new room meanwhile "busy"; 20 rooms open, the 21st "busy". |
+| 2026-11-27 | Load, 200 rooms, 60 s, with the default limits | All 705,600 packets came back; p50 1.8 ms, p99 5.0 ms, worst 15 ms; the server dropped nothing for rate or bandwidth (16 Mbit/s, under the 20). |
+| 2026-11-28 | `-limits` on the PC, server `-max-rooms 60 -relay-mbit 50` (the bandwidth stage now makes enough rooms to offer twice the cap: 31 here) | 8 members, the ninth "too many"; 599 of 30,400 packets through (400 and 200 a second); 87.1 Mbit/s offered, 66.5 relayed (50 for 3 s and a second's burst; at most 66.7), a new room meanwhile "busy"; 60 rooms, the 61st "busy". All ok. |
+| 2026-11-28 | Load on a spare A1 VM (1 OCPU: one vCPU, shared by the load and the relay), the unit's limits (50 Mbit/s) | 200 rooms, 60 s: 97.3% back, p50 5.3 ms, p99 9.8 ms; the relay used 6 s of CPU in the minute (a tenth of the core) and 9 MB. 500 rooms: 84% back, p99 26 ms: the generator takes the rest of the one core, so this is the load test's limit, not the relay's (500 rooms on the PC lost 0.37%). |
 
 ## Checking it headless
 
@@ -290,7 +522,8 @@ As in docs/netplay.md, with the server running on the PC:
 - joiner: `GDL_NET=join-online`, `GDL_NET_SERVER=127.0.0.1:47475`,
   `GDL_NET_ROOM=<the code from the host's log>`, `GDL_NET_PACE=0`, the
   joiner's pad script;
-- reference: as for a LAN game.
+- reference: as for a LAN game (`GDL_FRAME_US=34000`, `GDL_WAITS_FREE=1`,
+  docs/netplay.md).
 
 `statehash_diff.py` says `MATCH`. To make the path bad, put
 `tools/scripts/badnet.py` between the consoles and the server
@@ -320,10 +553,50 @@ server on the PC, every link direct at the start, 4,000 frames unpaced):
 | 2026-11-26 | The direct paths cut for 15 s | Back through the server; the fresh punch failed after 3 s, so the link stayed relayed (direct to relayed in mid-game). MATCH all three. |
 | 2026-11-26 | Three consoles; the second joiner cut off for 30 s at frame 1,500 | The host dropped player 3 at the 20 s timeout "from frame 1502 on"; the other joiner logged "player 3 dropped out (from frame 1502 on)"; the cut console ended with "The host is gone" (exit 3). Host and both joiners MATCH (the third up to where it stopped). |
 | 2026-11-26 | `GDL_NET_REBIND=1500` on the joiner (the wake path) | A new socket and port; it asked for an introduction, the server moved it, the host got its new public address and both went direct again. MATCH all three. |
+| 2026-12-03 | A punch from an address the server didn't give: a host and one or two joiners through a local relay, 1,200-1,500 frames, `GDL_NET_FAKE_ADDRS=1` on the joiner, then on the host | Before, such a console's links fell back to the server (its punches went to addresses that lead nowhere and the others' punches were dropped as from unknown addresses). Now the other side's keyed punch opens the path: "a direct path (to its other address)", host, joiners and the reference MATCH. With the faked host, the joiners' paths to each other (from its roster) stay through the host's pads, as expected. Plain and `GDL_NET_DROP_PUNCH=1` runs as before. The case found: a PC whose NordLynx (VPN) adapter holds the default route reported the tunnel's private address; the test Switch on the LAN couldn't punch to it. |
 
 The first runs showed both sides calling the link lost at frame 1 while the
 other was still loading the game after the lobby; before the other side's
 first frame the link now counts as lost only after 10 seconds.
+
+### The packet rate through the server
+
+The server takes at most 200 packets a second from each member, past a
+burst of 400 (`-packets-per-ip`, `-packet-burst`; the live unit keeps the
+defaults), and drops the rest unanswered. A game used to send far more
+through it: the host a `T_MERGED` to each joiner on every new final frame
+and every 8 ms besides, each joiner a `T_INPUT` every 8 ms. A link through
+the server now carries a packet each way when there is something new (a
+joiner's pad, final frames: about one a frame, 4 ms apart at the soonest)
+and otherwise only a resend, a joiner's 24 ms after its last and the
+host's 24 ms per relayed joiner (at most 68) after its last to that joiner
+(net.c, `host_send_paced` and `join_send_paced`). Direct and LAN links send
+as before; the protocol is unchanged.
+
+pc64 consoles on the PC through a local gdl-relay at the live limits,
+`GDL_NET_RELAY_ONLY=1` on every console, paced, 2,400 frames into A1
+(netstress.py's online mode: a badnet.py per console, which counts what
+each sends to the server; packets a second over the session, the host
+first):
+
+| Date | Run | Before | After |
+| --- | --- | --- | --- |
+| 2026-12-02 | 2 players, straight | 109, 108; none dropped | 57, 57; none dropped |
+| 2026-12-02 | 3 players, straight | 226, 110, 109; 2,540 dropped | 57, 53, 54; none |
+| 2026-12-02 | 4 players, straight | 279, 189, 188, 187; 43,256 dropped, 50 s of waits on each console, the game half speed, links lost and introduced again | 85, 56, 56, 56; none dropped, no waits |
+| 2026-12-02 | 2 players, 20 ms each way to the server, ±5 ms | 104, 210; 6,597 dropped | 54, 55; none |
+| 2026-12-02 | 3 players, the same | 195, 210, 210; 15,623 dropped | 58, 52, 53; none |
+| 2026-12-02 | 4 players, the same | 278, 208, 211, 208; 31,302 dropped | 85, 52, 52, 53; none |
+
+Every run's consoles and the one-console reference MATCH, before and
+after. With 20 ms each way, waits (all consoles, ms) before/after: 52/34
+(2 players), 120/161 (3), 264/179 (4); rollbacks 3/9, 234/304, 625/419 (a
+run's count varies with when each frame's pads arrive). Pacing the start
+as well (the first try) started the joiners' clocks later and doubled the
+host's rollbacks; the start goes as before. ci.py's state step runs four
+players relayed through a local relay built from server/, 900 frames,
+and fails on any packet dropped for the rate (`relay_rate_check`, about
+40 s; main before the change dropped 14,211).
 
 ## NAT-in-a-box
 

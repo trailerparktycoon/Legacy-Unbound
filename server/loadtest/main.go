@@ -9,6 +9,12 @@
 //	gdl-relay -listen 127.0.0.1:47475 &
 //	go run ./loadtest -server 127.0.0.1:47475 -rooms 200 -for 60s
 //
+// With -limits it checks a server's limits for a public server instead
+// (limits.go), against a fresh server started with small ones:
+//
+//	gdl-relay -listen 127.0.0.1:47475 -max-rooms 20 -relay-mbit 4 &
+//	go run ./loadtest -server 127.0.0.1:47475 -limits -max-rooms 20 -relay-mbit 4
+//
 // Only for a server on this machine: it never sends anywhere else.
 package main
 
@@ -81,7 +87,7 @@ func ask(c *net.UDPConn, srv netip.AddrPort, req []byte, cookieAt int, want byte
 			case tCookie:
 				copy(req[cookieAt:], p[6:14])
 			case tError:
-				return nil, fmt.Errorf("server error %d", p[6])
+				return nil, serverError(p[6])
 			case want:
 				return append([]byte(nil), p...), nil
 			default:
@@ -93,9 +99,35 @@ func ask(c *net.UDPConn, srv netip.AddrPort, req []byte, cookieAt int, want byte
 	return nil, fmt.Errorf("no answer")
 }
 
+// serverError: an ERROR's reason.
+type serverError byte
+
+func (e serverError) Error() string { return fmt.Sprintf("server error %d", byte(e)) }
+
 func open(i int) (*net.UDPConn, error) {
 	ip := netip.AddrFrom4([4]byte{127, 0, byte(1 + i/250), byte(1 + i%250)})
 	return net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, 0)))
+}
+
+// create: a room hosted from c; its code and the host.
+func create(c *net.UDPConn, srv netip.AddrPort) ([]byte, *member, error) {
+	// CREATE: build, local address (none), cookie.
+	req := control(tCreate, append([]byte{byte(len(build))}, build...), 64)
+	r, err := ask(c, srv, req, 6+1+len(build)+6, tRoom)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append([]byte(nil), r[6:12]...), &member{c, binary.LittleEndian.Uint16(r[6+6+8:]), 0}, nil
+}
+
+// join: c joins the room with that code.
+func join(c *net.UDPConn, srv netip.AddrPort, code []byte) (*member, error) {
+	jreq := control(tJoin, append(append(append([]byte(nil), code...), byte(len(build))), build...), 64)
+	p, err := ask(c, srv, jreq, 6+6+1+len(build)+6, tPeer)
+	if err != nil {
+		return nil, err
+	}
+	return &member{c, binary.LittleEndian.Uint16(p[6:]), p[8]}, nil
 }
 
 func room(i int, srv netip.AddrPort) (h, j *member, err error) {
@@ -107,20 +139,15 @@ func room(i int, srv netip.AddrPort) (h, j *member, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	// CREATE: build, local address (none), cookie.
-	req := control(tCreate, append([]byte{byte(len(build))}, build...), 64)
-	r, err := ask(hc, srv, req, 6+1+len(build)+6, tRoom)
+	code, h, err := create(hc, srv)
 	if err != nil {
 		return nil, nil, fmt.Errorf("room %d: create: %w", i, err)
 	}
-	code := r[6:12]
-	handle := binary.LittleEndian.Uint16(r[6+6+8:])
-	jreq := control(tJoin, append(append(append([]byte(nil), code...), byte(len(build))), build...), 64)
-	p, err := ask(jc, srv, jreq, 6+6+1+len(build)+6, tPeer)
+	j, err = join(jc, srv, code)
 	if err != nil {
 		return nil, nil, fmt.Errorf("room %d: join: %w", i, err)
 	}
-	return &member{hc, handle, 0}, &member{jc, handle, p[8]}, nil
+	return h, j, nil
 }
 
 // play: every frame a relayed packet to the other side, stamped.
@@ -168,11 +195,20 @@ func main() {
 	server := flag.String("server", "127.0.0.1:47475", "the gdl-relay on this machine")
 	rooms := flag.Int("rooms", 200, "rooms at once")
 	dur := flag.Duration("for", 60*time.Second, "how long they play")
+	lim := flag.Bool("limits", false, "check the server's limits instead (limits.go); give its values")
+	flag.IntVar(&want.maxRooms, "max-rooms", 20, "with -limits: the server's -max-rooms")
+	flag.IntVar(&want.perIP, "members-per-ip", 8, "with -limits: the server's -members-per-ip")
+	flag.Float64Var(&want.rate, "packets-per-ip", 200, "with -limits: the server's -packets-per-ip")
+	flag.Float64Var(&want.burst, "packet-burst", 400, "with -limits: the server's -packet-burst")
+	flag.Float64Var(&want.mbit, "relay-mbit", 4, "with -limits: the server's -relay-mbit")
 	flag.Parse()
 	srv, err := netip.ParseAddrPort(*server)
 	if err != nil || !srv.Addr().IsLoopback() {
 		fmt.Fprintln(os.Stderr, "gdl-loadtest: -server must be a loopback address and port")
 		os.Exit(2)
+	}
+	if *lim {
+		os.Exit(checkLimits(srv))
 	}
 	t0 := time.Now()
 	var hosts, joins []*member

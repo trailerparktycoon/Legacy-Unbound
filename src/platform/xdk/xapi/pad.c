@@ -320,6 +320,11 @@ static void record_state(int port, const PadState *st)
     recorded_on[port] = 1;
 }
 
+/* GDL_BOT (src/game/trailer_bot.c) sets this to drive some ports itself. */
+GdlPadBotFn gdl_pad_bot_hook;
+GdlPadBotFn gdl_pad_rollback_hook;
+GdlPadPresenceFn gdl_pad_presence_hook;
+
 /* Live pads --------------------------------------------------------------- */
 
 #ifdef __SWITCH__
@@ -408,6 +413,82 @@ static void remove_controller(SDL_JoystickID id)
         ports[i].connected = 0;
 }
 
+/* GDL_PAD_LIVE=<port>@<frame>: from that frame on, that port reads the
+ * controller (and on port 0 the keyboard) although a script runs, so a
+ * script can take a player through the menus and hand over to a person
+ * (a recorded play session: docs/xapi.md, "Recording"). With a script the
+ * live pads aren't opened, so the first controller is opened here for that
+ * port alone; the script keeps every port's connections. */
+static int pad_live_port = -1;
+static uint64_t live_from;
+static int live_read, live_pads, live_seen;
+
+static void read_live(void)
+{
+    const char *e = getenv("GDL_PAD_LIVE");
+
+    if (live_read)
+        return;
+    live_read = 1;
+    if (e && *e >= '0' && *e < '0' + PORTS) {
+        pad_live_port = *e - '0';
+        live_from = e[1] == '@' ? strtoull(e + 2, NULL, 10) : 0;
+    }
+}
+
+static int port_live_now(int port)
+{
+    read_live();
+    return port == pad_live_port && gdl_clock_frame() >= live_from;
+}
+
+static void open_live_pad(int device_index)
+{
+    SDL_GameController *gc;
+    Port *p;
+
+    if (pad_live_port < 0 || ports[pad_live_port].gc)
+        return;
+    if (!SDL_IsGameController(device_index)) {
+        fprintf(stderr, "gdl: GDL_PAD_LIVE: device %d (%s) isn't a game controller SDL knows; skipped\n",
+                device_index, SDL_JoystickNameForIndex(device_index));
+        return;
+    }
+    gc = SDL_GameControllerOpen(device_index);
+    if (!gc) {
+        fprintf(stderr, "gdl: GDL_PAD_LIVE: can't open controller %d: %s\n", device_index, SDL_GetError());
+        return;
+    }
+    p = &ports[pad_live_port];
+    p->gc = gc;
+    p->joy = SDL_JoystickGetDeviceInstanceID(device_index);
+    p->slot = device_index;
+    printf("gdl: GDL_PAD_LIVE: player %d's controller is %s, live from frame %llu\n", pad_live_port + 1,
+           SDL_GameControllerName(gc), (unsigned long long)live_from);
+    fflush(stdout);
+}
+
+static void live_pads_init(void)
+{
+    read_live();
+    if (pad_live_port < 0)
+        return;
+    /* headless runs don't start the controllers; asked for a live port, do */
+    if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER) && SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0) {
+        fprintf(stderr, "gdl: GDL_PAD_LIVE: no controllers: %s\n", SDL_GetError());
+        return;
+    }
+    live_pads = 1;
+    /* a session someone plays: their pad still counts while another window
+     * has the focus */
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    for (int d = 0; d < SDL_NumJoysticks(); d++)
+        open_live_pad(d);
+    if (!ports[pad_live_port].gc)
+        printf("gdl: GDL_PAD_LIVE: no controller yet (%d joystick devices); the keyboard drives player %d "
+               "and a controller plugged in later is taken\n", SDL_NumJoysticks(), pad_live_port + 1);
+}
+
 static void pad_init(void)
 {
     const char *path = getenv("GDL_PAD_SCRIPT");
@@ -421,9 +502,10 @@ static void pad_init(void)
                             "(GDL_FIXED_CLOCK=1) for repeatable runs\n");
         if (load_script_file(path) != 0)
             exit(2);
+        live_pads_init();
         return;
     }
-    if (script_on || gdl_config.headless)
+    if (script_on || (gdl_config.headless && !gdl_vpad_on()))
         return;
     live = 1;
     connect_port(0);
@@ -436,7 +518,20 @@ void gdl_pad_event(const void *sdl_event)
 {
     const SDL_Event *ev = sdl_event;
 
-    if (!live || !ev)
+    if (!ev)
+        return;
+    if (live_pads) {
+        if (ev->type == SDL_CONTROLLERDEVICEADDED)
+            open_live_pad(ev->cdevice.which);
+        else if (ev->type == SDL_CONTROLLERDEVICEREMOVED && pad_live_port >= 0 &&
+                 ports[pad_live_port].gc && ports[pad_live_port].joy == ev->cdevice.which) {
+            SDL_GameControllerClose(ports[pad_live_port].gc);
+            ports[pad_live_port].gc = NULL;
+            printf("gdl: GDL_PAD_LIVE: player %d's controller was unplugged\n", pad_live_port + 1);
+        }
+        return;
+    }
+    if (!live)
         return;
     if (ev->type == SDL_CONTROLLERDEVICEADDED)
         add_controller(ev->cdevice.which);
@@ -487,6 +582,10 @@ const uint8_t *gdl_pad_keys(int *nkeys)
     const Uint8 *k;
 
     *nkeys = 0;
+    if (live && (k = gdl_vpad_keys(&n)) != NULL) {
+        *nkeys = n;
+        return k;
+    }
     if (!live || !SDL_WasInit(SDL_INIT_VIDEO) || !(k = SDL_GetKeyboardState(&n)))
         return NULL;
     *nkeys = n;
@@ -513,6 +612,8 @@ static void refresh_connections(void)
     if (gdl_net_active()) {
         for (int i = 0; i < PORTS; i++) {
             int now = gdl_net_port_connected(i);
+            if (gdl_pad_presence_hook)
+                now = gdl_pad_presence_hook(i, gdl_clock_frame(), now);
             if (now && !ports[i].connected)
                 connect_port(i);
             else if (!now)
@@ -538,6 +639,11 @@ static void refresh_connections(void)
     for (int i = 0; i < PORTS; i++) {
         PadState st;
         script_state(gdl_clock_frame(), i, &ports[i].connected, &ports[i].gen, &st);
+        /* GDL_ROLLBACK_SIM: a remote port's presence is predicted too. The
+         * script's connection count stays, so a port predicted present
+         * keeps its handle and one predicted absent opens again after. */
+        if (gdl_pad_presence_hook)
+            ports[i].connected = gdl_pad_presence_hook(i, gdl_clock_frame(), ports[i].connected);
     }
 }
 
@@ -694,7 +800,7 @@ static void local_state(Port *p, int player, PadState *st)
     memset(st, 0, sizeof(*st));
     if (gdl_bind_holding((int)(p - ports)))
         return;
-    if (script_on) {
+    if (script_on && !port_live_now((int)(p - ports))) {
         int c;
         unsigned gen;
         script_state(gdl_clock_frame(), (int)(p - ports), &c, &gen, st);
@@ -712,6 +818,13 @@ static void local_state(Port *p, int player, PadState *st)
 #endif
         if (p->gc)
             controller_state(player, p->gc, st);
+        if (live_pads && !live_seen && (st->buttons || st->lx > 8000 || st->lx < -8000 || st->ly > 8000 ||
+                                        st->ly < -8000 || st->analog[0] || st->analog[1])) {
+            live_seen = 1;
+            printf("gdl: GDL_PAD_LIVE: first input from player %d at frame %llu\n", (int)(p - ports) + 1,
+                   (unsigned long long)gdl_clock_frame());
+            fflush(stdout);
+        }
         if (p == &ports[0]) {
             PadState kb;
             memset(&kb, 0, sizeof(kb));
@@ -767,8 +880,18 @@ DWORD WINAPI XInputGetState(HANDLE hDevice, PXINPUT_STATE pState)
         st.ly = np.ly;
         st.rx = np.rx;
         st.ry = np.ry;
+        /* Rollback: a frame past the final ones gets a predicted pad. */
+        if (gdl_pad_rollback_hook)
+            gdl_pad_rollback_hook((int)(p - ports), gdl_clock_frame(), &st.buttons, st.analog, &st.lx, &st.ly,
+                                  &st.rx, &st.ry);
     } else {
         local_state(p, (int)(p - ports), &st);
+        if (gdl_pad_bot_hook)
+            gdl_pad_bot_hook((int)(p - ports), gdl_clock_frame(), &st.buttons, st.analog, &st.lx, &st.ly, &st.rx,
+                             &st.ry);
+        if (gdl_pad_rollback_hook)
+            gdl_pad_rollback_hook((int)(p - ports), gdl_clock_frame(), &st.buttons, st.analog, &st.lx, &st.ly,
+                                  &st.rx, &st.ry);
     }
     record_state((int)(p - ports), &st);
     if (!p->have_last || memcmp(&st, &p->last, sizeof(st)) != 0) {
@@ -786,6 +909,35 @@ DWORD WINAPI XInputGetState(HANDLE hDevice, PXINPUT_STATE pState)
     return ERROR_SUCCESS;
 }
 
+/* Rollback (src/game/rollback.c): while frames are replayed the motors
+ * keep what they last had; once the replays end each port's latest values
+ * go out (gdl_pad_rumble_hold(0)), not every replayed frame's. */
+static int rumble_held;
+static unsigned char rumble_owed[PORTS];
+
+static void rumble_send(Port *p)
+{
+    /* The Switch sends HD rumble itself (both Joy-Cons); elsewhere SDL. The
+     * Xbox holds a rumble until the next one; SDL wants a length. */
+    /* Netplay: only this console's player rumbles, on pad 0. */
+    Port *pad = p;
+    if (gdl_net_active())
+        pad = (int)(p - ports) == gdl_net_local_port() ? &ports[0] : NULL;
+    if (pad && pad->gc && gdl_host_rumble(pad->joy, p->rumble_left, p->rumble_right) != 0)
+        SDL_GameControllerRumble(pad->gc, p->rumble_left, p->rumble_right, 60000);
+}
+
+void gdl_pad_rumble_hold(int on)
+{
+    if (rumble_held && !on)
+        for (int i = 0; i < PORTS; i++)
+            if (rumble_owed[i]) {
+                rumble_owed[i] = 0;
+                rumble_send(&ports[i]);
+            }
+    rumble_held = on;
+}
+
 DWORD WINAPI XInputSetState(HANDLE hDevice, PXINPUT_FEEDBACK pFeedback)
 {
     Port *p = live_port(hDevice);
@@ -796,16 +948,10 @@ DWORD WINAPI XInputSetState(HANDLE hDevice, PXINPUT_FEEDBACK pFeedback)
         return ERROR_INVALID_PARAMETER;
     p->rumble_left = pFeedback->Rumble.wLeftMotorSpeed;
     p->rumble_right = pFeedback->Rumble.wRightMotorSpeed;
-    /* The Switch sends HD rumble itself (both Joy-Cons); elsewhere SDL. The
-     * Xbox holds a rumble until the next one; SDL wants a length. */
-    {
-        /* Netplay: only this console's player rumbles, on pad 0. */
-        Port *pad = p;
-        if (gdl_net_active())
-            pad = (int)(p - ports) == gdl_net_local_port() ? &ports[0] : NULL;
-        if (pad && pad->gc && gdl_host_rumble(pad->joy, p->rumble_left, p->rumble_right) != 0)
-            SDL_GameControllerRumble(pad->gc, p->rumble_left, p->rumble_right, 60000);
-    }
+    if (rumble_held)
+        rumble_owed[p - ports] = 1;
+    else
+        rumble_send(p);
     /* Done at once: the game sees the packet taken. */
     pFeedback->Header.dwStatus = ERROR_SUCCESS;
     return ERROR_SUCCESS;
@@ -841,4 +987,43 @@ void gdl_pad_rumble(DWORD port, WORD *left, WORD *right)
         *left = ports[port].rumble_left;
     if (right)
         *right = ports[port].rumble_right;
+}
+
+/* Rollback (src/game/netstate.c): what a replayed frame must find as it was:
+ * each port's packet number and last state, its connection (connected, the
+ * connection count, the handle's), and what the game was last told of the
+ * devices. The connection goes back with the rest: a frame gone back from
+ * may have seen a player leave or come (rollback.c predicts presence), and
+ * what the game was told must match the ports it is asked about again.
+ * Copied out (restore 0) or back (1); returns the bytes it takes, or 0 when
+ * cap is too small. */
+size_t gdl_pad_sim_state(void *buf, size_t cap, int restore)
+{
+    size_t one = sizeof(DWORD) + sizeof(PadState) + sizeof(int) * 3 + sizeof(unsigned) * 2;
+    size_t need = PORTS * one + sizeof(reported) + sizeof(reported_gen);
+    unsigned char *p = (unsigned char *)buf;
+
+    if (cap < need)
+        return 0;
+#define GDL_SIM(x)                                                                                                     \
+    do {                                                                                                               \
+        if (restore)                                                                                                   \
+            memcpy(&(x), p, sizeof(x));                                                                                \
+        else                                                                                                           \
+            memcpy(p, &(x), sizeof(x));                                                                                \
+        p += sizeof(x);                                                                                                \
+    } while (0)
+    for (int i = 0; i < PORTS; i++) {
+        GDL_SIM(ports[i].packet);
+        GDL_SIM(ports[i].last);
+        GDL_SIM(ports[i].have_last);
+        GDL_SIM(ports[i].connected);
+        GDL_SIM(ports[i].gen);
+        GDL_SIM(ports[i].open);
+        GDL_SIM(ports[i].open_gen);
+    }
+    GDL_SIM(reported);
+    GDL_SIM(reported_gen);
+#undef GDL_SIM
+    return need;
 }

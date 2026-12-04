@@ -3,6 +3,7 @@
 #include "xdk/xapi.h"
 #include "xapi_internal.h"
 #include "gdl_net.h"
+#include "savestore.h"
 
 #include <SDL.h>
 #include <ctype.h>
@@ -88,12 +89,13 @@ static int write_meta(const char *dir, LPCWSTR name)
 }
 
 /* Name= from SaveMeta.xbx (UTF-16LE, optional byte order mark). */
+static int parse_meta(const unsigned char *buf, size_t got, WCHAR *name);
+
 static int read_meta(const char *dir, WCHAR *name)
 {
     char path[GDL_PATH_MAX];
     unsigned char buf[2048];
-    WCHAR w[1024];
-    size_t got, n, i = 0;
+    size_t got;
     FILE *f;
 
     name[0] = 0;
@@ -103,6 +105,15 @@ static int read_meta(const char *dir, WCHAR *name)
         return -1;
     got = fread(buf, 1, sizeof(buf), f);
     fclose(f);
+    return parse_meta(buf, got, name);
+}
+
+static int parse_meta(const unsigned char *buf, size_t got, WCHAR *name)
+{
+    WCHAR w[1024];
+    size_t n, i = 0;
+
+    name[0] = 0;
     n = got / 2;
     for (size_t k = 0; k < n; k++)
         w[k] = (WCHAR)(buf[2 * k] | buf[2 * k + 1] << 8);
@@ -125,6 +136,8 @@ static int read_meta(const char *dir, WCHAR *name)
     return -1;
 }
 
+extern void (*gdl_file_write_barrier_hook)(void); /* file.c: rollback's barrier */
+
 DWORD WINAPI XCreateSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName,
                              DWORD dwCreationDisposition, DWORD dwCreateFlags,
                              LPSTR lpPathBuffer, UINT uSize)
@@ -134,14 +147,29 @@ DWORD WINAPI XCreateSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName,
     DWORD result = ERROR_SUCCESS;
 
     (void)dwCreateFlags;
+    if (gdl_file_write_barrier_hook)
+        gdl_file_write_barrier_hook();
     if (!root_ok(lpRootPathName) || !lpSaveGameName || !lpSaveGameName[0] ||
         lstrlenW(lpSaveGameName) >= MAX_GAMENAME)
         return ERROR_INVALID_PARAMETER;
     gdl_save_dir_name(lpSaveGameName, dir);
+    snprintf(xbox, sizeof(xbox), "%c:\\%s\\", lpRootPathName[0], dir);
+    if (gdl_store_claims(lpRootPathName)) {
+        /* A netplay session: the session's saves, in memory. */
+        if (dwCreationDisposition < CREATE_NEW || dwCreationDisposition > OPEN_ALWAYS)
+            return ERROR_INVALID_PARAMETER;
+        exists = gdl_store_save_exists(lpRootPathName[0], dir);
+        if (dwCreationDisposition == OPEN_EXISTING && !exists)
+            return ERROR_PATH_NOT_FOUND;
+        if (dwCreationDisposition == CREATE_NEW && exists)
+            result = ERROR_ALREADY_EXISTS;
+        if (!exists && gdl_store_save_create(lpRootPathName[0], dir, lpSaveGameName) != 0)
+            return ERROR_PATH_NOT_FOUND;
+        goto path_out;
+    }
     if (save_host_dir(lpRootPathName, dir, host, sizeof(host)) != 0)
         return ERROR_PATH_NOT_FOUND;
     exists = gdl_host_is_dir(host);
-    snprintf(xbox, sizeof(xbox), "%c:\\%s\\", lpRootPathName[0], dir);
     switch (dwCreationDisposition) {
     case CREATE_NEW:
         if (exists)
@@ -157,8 +185,11 @@ DWORD WINAPI XCreateSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName,
     default:
         return ERROR_INVALID_PARAMETER;
     }
+    if (!exists)
+        gdl_xapi_saves_changed();
     if (!exists && (gdl_host_mkdir(host) != 0 || write_meta(host, lpSaveGameName) != 0))
         return ERROR_PATH_NOT_FOUND;
+path_out:
     if (lpPathBuffer) {
         if (strlen(xbox) + 1 > uSize)
             return ERROR_INSUFFICIENT_BUFFER;
@@ -171,9 +202,14 @@ DWORD WINAPI XDeleteSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName)
 {
     char dir[13], host[GDL_PATH_MAX], old[GDL_PATH_MAX + 4];
 
+    if (gdl_file_write_barrier_hook)
+        gdl_file_write_barrier_hook();
     if (!root_ok(lpRootPathName) || !lpSaveGameName || !lpSaveGameName[0])
         return ERROR_INVALID_PARAMETER;
     gdl_save_dir_name(lpSaveGameName, dir);
+    if (gdl_store_claims(lpRootPathName))
+        /* A session's delete stays in the session: the disk keeps it. */
+        return gdl_store_save_delete(lpRootPathName[0], dir) == 0 ? ERROR_SUCCESS : ERROR_PATH_NOT_FOUND;
     if (save_host_dir(lpRootPathName, dir, host, sizeof(host)) != 0 || !gdl_host_is_dir(host))
         return ERROR_PATH_NOT_FOUND;
     /* The game saves a slot by deleting it and writing it again, so the
@@ -182,6 +218,7 @@ DWORD WINAPI XDeleteSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName)
      * module takes its files back when the new ones are missing
      * (file.c, recover_save). Find never lists it. */
     snprintf(old, sizeof(old), "%s.old", host);
+    gdl_xapi_saves_changed();
     if (gdl_host_is_dir(old) && gdl_host_remove_tree(old) != 0)
         return ERROR_ACCESS_DENIED;
     if (rename(host, old) == 0)
@@ -191,19 +228,41 @@ DWORD WINAPI XDeleteSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName)
 
 /* Finding saves --------------------------------------------------------- */
 
+/* The game's load and save menus list the saves every frame they are up,
+ * and load each one, which lists them again (XBOX_LoadSaveGameList): with
+ * eight saves, nine folder listings and 72 SaveMeta.xbx reads a frame. The
+ * list is read once and kept until the port next changes a save or the
+ * user folder (gdl_xapi_saves_generation); a find hands out its own copy. */
+typedef struct SaveEntry {
+    XGAME_FIND_DATA fd; /* times from the folder's */
+    int64_t mtime;
+} SaveEntry;
+
+typedef struct SaveList {
+    char root;
+    unsigned generation;
+    int count;
+    SaveEntry *entries;
+} SaveList;
+
 typedef struct SaveFind {
     uint32_t magic;
-    char root;
     int count, next;
-    char names[MAX_SAVES][64];
+    SaveEntry *entries;
 } SaveFind;
 
 static SaveFind *finds[16];
 static SDL_SpinLock find_lock;
+static SaveList cached; /* under find_lock */
+
+typedef struct Names {
+    int count;
+    char names[MAX_SAVES][64];
+} Names;
 
 static int collect(const char *name, int is_dir, void *ctx)
 {
-    SaveFind *f = ctx;
+    Names *f = ctx;
 
     /* Save folders are 12 hex digits; "<folder>.old" is a backup. */
     if (is_dir && !strchr(name, '.') && f->count < MAX_SAVES && strlen(name) < sizeof(f->names[0]))
@@ -227,38 +286,182 @@ static void filetime(int64_t unix_seconds, FILETIME *ft)
     ft->dwHighDateTime = (DWORD)(t >> 32);
 }
 
-static BOOL fill(SaveFind *f, PXGAME_FIND_DATA fd)
+static void read_entry(char root, const char *name, SaveEntry *e)
 {
     char host[GDL_PATH_MAX];
-    const char *name;
+    XGAME_FIND_DATA *fd = &e->fd;
 
-    if (f->next >= f->count) {
-        SetLastError(ERROR_NO_MORE_FILES);
-        return FALSE;
-    }
-    name = f->names[f->next++];
-    memset(fd, 0, sizeof(*fd));
+    memset(e, 0, sizeof(*e));
     {
-        char root[4] = {f->root, ':', '\\', 0};
-        save_host_dir(root, name, host, sizeof(host));
+        char r[4] = {root, ':', '\\', 0};
+        save_host_dir(r, name, host, sizeof(host));
     }
     fd->wfd.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
-    /* LAN play: a joiner's copies of the host's saves were written when the
-     * session started, so their times differ from the host's; every console
-     * reports none, so the game sees the same list everywhere. */
-    filetime(gdl_net_active() ? 0 : gdl_host_mtime(host), &fd->wfd.ftLastWriteTime);
-    fd->wfd.ftCreationTime = fd->wfd.ftLastWriteTime;
-    fd->wfd.ftLastAccessTime = fd->wfd.ftLastWriteTime;
+    e->mtime = gdl_host_mtime(host);
     snprintf(fd->wfd.cFileName, sizeof(fd->wfd.cFileName), "%s", name);
-    snprintf(fd->szSaveGameDirectory, sizeof(fd->szSaveGameDirectory), "%c:\\%s\\", f->root, name);
+    snprintf(fd->szSaveGameDirectory, sizeof(fd->szSaveGameDirectory), "%c:\\%s\\", root, name);
     if (read_meta(host, fd->szSaveGameName) != 0) {
         size_t i;
         for (i = 0; name[i] && i < MAX_GAMENAME - 1; i++)
             fd->szSaveGameName[i] = (WCHAR)(unsigned char)name[i];
         fd->szSaveGameName[i] = 0;
     }
+}
+
+/* A netplay session's saves (savestore.c): its folders, in name order,
+ * with no times. Never kept: the store changes only by the game's calls. */
+typedef struct StoreList {
+    char root;
+    int count, cap;
+    SaveEntry *out;
+} StoreList;
+
+static void store_entry(const char *name, void *ctx)
+{
+    StoreList *l = ctx;
+    SaveEntry *e;
+    XGAME_FIND_DATA *fd;
+    unsigned char buf[2048];
+    char meta[64];
+    int got;
+
+    if (l->count >= l->cap)
+        return;
+    e = &l->out[l->count++];
+    fd = &e->fd;
+    memset(e, 0, sizeof(*e));
+    fd->wfd.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+    snprintf(fd->wfd.cFileName, sizeof(fd->wfd.cFileName), "%s", name);
+    snprintf(fd->szSaveGameDirectory, sizeof(fd->szSaveGameDirectory), "%c:\\%s\\", l->root, name);
+    snprintf(meta, sizeof(meta), "%c:\\%s\\%s", l->root, name, META_NAME);
+    got = gdl_store_file(meta, buf, sizeof(buf));
+    if (got < 0 || parse_meta(buf, (size_t)got, fd->szSaveGameName) != 0) {
+        size_t i;
+        for (i = 0; name[i] && i < MAX_GAMENAME - 1; i++)
+            fd->szSaveGameName[i] = (WCHAR)(unsigned char)name[i];
+        fd->szSaveGameName[i] = 0;
+    }
+}
+
+static int list_store(char root, SaveEntry **list, int *count)
+{
+    StoreList l = {root, 0, 64, NULL};
+
+    *list = NULL;
+    *count = 0;
+    if (!(l.out = calloc((size_t)l.cap, sizeof(*l.out))))
+        return 0;
+    gdl_store_save_list(root, store_entry, &l);
+    if (!l.count) {
+        free(l.out);
+        return 0;
+    }
+    *list = l.out;
+    *count = l.count;
+    return 0;
+}
+
+/* A copy of the list of root's saves: the kept one, else read now. NULL
+ * with *count 0 when there are none; -1 when root has no folder. The kept
+ * list needs no path resolved: the user folder changing changes the
+ * generation too. */
+static int list_saves(char root, SaveEntry **list, int *count)
+{
+    char host[GDL_PATH_MAX];
+    unsigned gen = gdl_xapi_saves_generation();
+    SaveEntry *out = NULL;
+    Names *names;
+    int hit = 0;
+
+    {
+        char r[3] = {root, ':', 0};
+        if (gdl_store_claims(r))
+            return list_store(root, list, count);
+    }
+    *count = 0;
+    SDL_AtomicLock(&find_lock);
+    *list = NULL;
+    if (cached.entries && cached.root == root && cached.generation == gen) {
+        hit = 1;
+        if (cached.count && (out = malloc(sizeof(*out) * (size_t)cached.count)) != NULL) {
+            memcpy(out, cached.entries, sizeof(*out) * (size_t)cached.count);
+            *count = cached.count;
+        }
+    }
+    SDL_AtomicUnlock(&find_lock);
+    if (hit) {
+        *list = out;
+        return 0;
+    }
+
+    {
+        char r[4] = {root, ':', '\\', 0};
+        if (save_host_dir(r, "", host, sizeof(host)) != 0)
+            return -1;
+    }
+    if (!(names = calloc(1, sizeof(*names))))
+        return 0;
+    gdl_host_list(host, collect, names);
+    /* Host listing order varies; sorted, every run sees the same order. */
+    qsort(names->names, (size_t)names->count, sizeof(names->names[0]), name_cmp);
+    /* One spare so an empty list is kept too. */
+    out = malloc(sizeof(*out) * (size_t)(names->count + 1));
+    if (!out) {
+        free(names);
+        return 0;
+    }
+    for (int i = 0; i < names->count; i++)
+        read_entry(root, names->names[i], &out[i]);
+    *count = names->count;
+    free(names);
+
+    SDL_AtomicLock(&find_lock);
+    /* Kept only if nothing changed while the folder was read. */
+    if (gdl_xapi_saves_generation() == gen) {
+        SaveEntry *keep = malloc(sizeof(*keep) * (size_t)(*count + 1));
+        if (keep) {
+            memcpy(keep, out, sizeof(*keep) * (size_t)*count);
+            free(cached.entries);
+            cached.entries = keep;
+            cached.count = *count;
+            cached.root = root;
+            cached.generation = gen;
+        }
+    }
+    SDL_AtomicUnlock(&find_lock);
+    if (!*count) {
+        free(out);
+        out = NULL;
+    }
+    *list = out;
+    return 0;
+}
+
+static BOOL fill(SaveFind *f, PXGAME_FIND_DATA fd)
+{
+    SaveEntry *e;
+
+    if (f->next >= f->count) {
+        SetLastError(ERROR_NO_MORE_FILES);
+        return FALSE;
+    }
+    e = &f->entries[f->next++];
+    *fd = e->fd;
+    /* LAN play: a joiner's copies of the host's saves were written when the
+     * session started, so their times differ from the host's; every console
+     * reports none, so the game sees the same list everywhere. */
+    filetime(gdl_net_active() ? 0 : e->mtime, &fd->wfd.ftLastWriteTime);
+    fd->wfd.ftCreationTime = fd->wfd.ftLastWriteTime;
+    fd->wfd.ftLastAccessTime = fd->wfd.ftLastWriteTime;
     SetLastError(ERROR_SUCCESS);
     return TRUE;
+}
+
+static void find_free(SaveFind *f)
+{
+    f->magic = 0;
+    free(f->entries);
+    free(f);
 }
 
 static SaveFind *find_of(HANDLE h, int remove_it)
@@ -281,16 +484,11 @@ static SaveFind *find_of(HANDLE h, int remove_it)
 
 HANDLE WINAPI XFindFirstSaveGame(LPCSTR lpRootPathName, PXGAME_FIND_DATA pFindGameData)
 {
-    char host[GDL_PATH_MAX];
     SaveFind *f;
     int slot = -1;
 
     if (!root_ok(lpRootPathName) || !pFindGameData) {
         SetLastError(ERROR_INVALID_PARAMETER);
-        return INVALID_HANDLE_VALUE;
-    }
-    if (save_host_dir(lpRootPathName, "", host, sizeof(host)) != 0) {
-        SetLastError(ERROR_PATH_NOT_FOUND);
         return INVALID_HANDLE_VALUE;
     }
     f = calloc(1, sizeof(*f));
@@ -299,12 +497,13 @@ HANDLE WINAPI XFindFirstSaveGame(LPCSTR lpRootPathName, PXGAME_FIND_DATA pFindGa
         return INVALID_HANDLE_VALUE;
     }
     f->magic = FIND_MAGIC;
-    f->root = (char)toupper((unsigned char)lpRootPathName[0]);
-    gdl_host_list(host, collect, f);
-    /* Host listing order varies; sorted, every run sees the same order. */
-    qsort(f->names, (size_t)f->count, sizeof(f->names[0]), name_cmp);
-    if (!fill(f, pFindGameData)) {
+    if (list_saves((char)toupper((unsigned char)lpRootPathName[0]), &f->entries, &f->count) != 0) {
         free(f);
+        SetLastError(ERROR_PATH_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
+    if (!fill(f, pFindGameData)) {
+        find_free(f);
         return INVALID_HANDLE_VALUE;
     }
     SDL_AtomicLock(&find_lock);
@@ -316,7 +515,7 @@ HANDLE WINAPI XFindFirstSaveGame(LPCSTR lpRootPathName, PXGAME_FIND_DATA pFindGa
         }
     SDL_AtomicUnlock(&find_lock);
     if (slot < 0) {
-        free(f);
+        find_free(f);
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return INVALID_HANDLE_VALUE;
     }
@@ -338,8 +537,7 @@ BOOL WINAPI XFindClose(HANDLE hFind)
 
     if (!f)
         return FALSE;
-    f->magic = 0;
-    free(f);
+    find_free(f);
     return TRUE;
 }
 
@@ -455,6 +653,25 @@ static void sha1_final(Sha1 *s, unsigned char out[20])
         out[i] = (unsigned char)(s->h[i / 4] >> (24 - 8 * (i % 4)));
 }
 
+static void sha1_start(Sha1 *s)
+{
+    s->magic = SIG_MAGIC;
+    s->h[0] = 0x67452301;
+    s->h[1] = 0xEFCDAB89;
+    s->h[2] = 0x98BADCFE;
+    s->h[3] = 0x10325476;
+    s->h[4] = 0xC3D2E1F0;
+}
+
+void gdl_save_sign(const void *data, size_t n, unsigned char out[20])
+{
+    Sha1 s;
+    memset(&s, 0, sizeof(s));
+    sha1_start(&s);
+    sha1_update(&s, (const unsigned char *)data, n);
+    sha1_final(&s, out);
+}
+
 HANDLE WINAPI XCalculateSignatureBegin(DWORD dwFlags)
 {
     Sha1 *s = calloc(1, sizeof(*s));
@@ -466,12 +683,7 @@ HANDLE WINAPI XCalculateSignatureBegin(DWORD dwFlags)
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return INVALID_HANDLE_VALUE;
     }
-    s->magic = SIG_MAGIC;
-    s->h[0] = 0x67452301;
-    s->h[1] = 0xEFCDAB89;
-    s->h[2] = 0x98BADCFE;
-    s->h[3] = 0x10325476;
-    s->h[4] = 0xC3D2E1F0;
+    sha1_start(s);
     return s;
 }
 
@@ -498,4 +710,62 @@ DWORD WINAPI XCalculateSignatureEnd(HANDLE hCalcSig, PXCALCSIG_SIGNATURE pSignat
     s->magic = 0;
     free(s);
     return ERROR_SUCCESS;
+}
+
+/* A session's own saves to the disk (savestore.c) ------------------------- */
+
+/* path from data, crash-safe: written as path.tmp, then put in place with
+ * the copy before kept as path.bak (hostfs.c gdl_host_commit). */
+static int put_safe(const char *path, const unsigned char *data, size_t n)
+{
+    char tmp[GDL_PATH_MAX + 8], bak[GDL_PATH_MAX + 8];
+    FILE *f;
+    int ok;
+
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    snprintf(bak, sizeof(bak), "%s.bak", path);
+    if (!(f = fopen(tmp, "wb")))
+        return -1;
+    ok = (!n || fwrite(data, 1, n, f) == n);
+    gdl_host_sync(f);
+    if (fclose(f) != 0 || !ok) {
+        remove(tmp);
+        return -1;
+    }
+    gdl_xapi_saves_changed();
+    return gdl_host_commit(tmp, path, bak);
+}
+
+int gdl_save_put_real(int slot, const unsigned char *meta, size_t meta_n, const unsigned char *xsv,
+                      size_t xsv_n)
+{
+    WCHAR name[2] = {(WCHAR)('0' + slot), 0};
+    char dir[13], host[GDL_PATH_MAX], path[GDL_PATH_MAX + 16];
+
+    if (slot < 0 || slot > 9)
+        return -1;
+    gdl_save_dir_name(name, dir);
+    if (save_host_dir("U:\\", dir, host, sizeof(host)) != 0 || gdl_host_mkdirs(host) != 0)
+        return -1;
+    gdl_xapi_saves_changed();
+    gdl_host_join_ci(path, sizeof(path), host, META_NAME);
+    if (meta && meta_n ? put_safe(path, meta, meta_n) != 0 : write_meta(host, name) != 0)
+        return -1;
+    gdl_host_join_ci(path, sizeof(path), host, "Game.xsv");
+    return put_safe(path, xsv, xsv_n);
+}
+
+int gdl_save_put_real_file(const char *xbox_path, const unsigned char *data, size_t n)
+{
+    GdlPath p;
+    char dir[GDL_PATH_MAX], *slash;
+
+    if (gdl_xapi_resolve(xbox_path, &p) != 0 || p.kind != GDL_PATH_HOST || p.disc)
+        return -1;
+    snprintf(dir, sizeof(dir), "%s", p.host_path);
+    if ((slash = strrchr(dir, '/')) != NULL) {
+        *slash = 0;
+        gdl_host_mkdirs(dir);
+    }
+    return put_safe(p.host_path, data, n);
 }

@@ -7,6 +7,7 @@
  * unless GDL_CONFIG names one, so tests and reference runs don't depend on
  * the player's choices. docs/pc-settings.md lists the settings. */
 #include "gdl_platform.h"
+#include "gdl_server.h"
 
 #include <SDL.h>
 #include <ctype.h>
@@ -30,15 +31,26 @@ GdlConfig gdl_config;
 #define GDL_DEFAULT_ANISOTROPY "16"
 #define GDL_DEFAULT_MSAA "4"
 #endif
+/* The internal resolution: the window's own on the PC. A Mac's GL takes
+ * about 7 ms of GPU a frame at 4x in a 1200x900 Retina window, too much
+ * for 60 pictures a second in A1's big fights; 3x took 4.5 ms
+ * (docs/macos.md). */
+#ifdef __APPLE__
+#define GDL_DEFAULT_SCALE "3"
+#define GDL_DEFAULT_SCALE_N 3
+#else
+#define GDL_DEFAULT_SCALE "0"
+#define GDL_DEFAULT_SCALE_N 0
+#endif
 
 typedef GdlSetting Setting;
 
 static const Setting settings[] = {
-    {"GDL_SETTINGS_VERSION", "settings", "version", "3", "this file's format; leave it as it is"},
+    {"GDL_SETTINGS_VERSION", "settings", "version", "7", "this file's format; leave it as it is"},
     {"GDL_FULLSCREEN", "video", "fullscreen", "0", "0 = window, 1 = desktop fullscreen (Alt+Enter or F11 switches)"},
     {"GDL_WIDTH", "video", "width", "0", "window size at start; 0 = the largest multiple of 640x480 that fits"},
     {"GDL_HEIGHT", "video", "height", "0", NULL},
-    {"GDL_SCALE", "video", "scale", "0", "internal resolution, N x 640x480 (1-8); 0 = fit the window"},
+    {"GDL_SCALE", "video", "scale", GDL_DEFAULT_SCALE, "internal resolution, N x 640x480 (1-8); 0 = fit the window"},
     {"GDL_FILTER", "video", "filter", "linear", "linear (smooth) or nearest (sharp pixels)"},
     {"GDL_ANISOTROPY", "video", "anisotropy", GDL_DEFAULT_ANISOTROPY,
      "anisotropic texture filtering: 1 (off), 2, 4, 8 or 16; sharper floors and walls at a slant"},
@@ -46,22 +58,22 @@ static const Setting settings[] = {
      "anti-aliasing (MSAA): 0 (off), 2, 4 or 8 samples; smoother edges, costs GPU time"},
     {"GDL_ASPECT", "video", "aspect", "auto",
      "auto (as wide as the window or screen), 4:3 (the original), 16:9 or any W:H, or stretch"},
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__APPLE__)
     /* The Switch's screen and TV output are 60 Hz: two vblanks a frame is
-     * a steady 30.00 fps (measured on A1: 33.33 ms a frame, worst 35 ms). */
+     * a steady 30.00 fps (measured on A1: 33.33 ms a frame, worst 35 ms).
+     * A Mac's 120 Hz screen: four, with the frame in between at two, 60.0
+     * pictures a second in A1 against about 54 without vsync. */
     {"GDL_VSYNC", "video", "vsync", "1",
 #else
     {"GDL_VSYNC", "video", "vsync", "0",
 #endif
      "1 = wait for the display (no tearing) if its refresh suits the game's 29.4 fps\n"
      "# (60, 90, 120, 144 or 240 Hz; else it stays off); 0 = off, the game's own timing"},
-#ifdef __SWITCH__
-    /* Off until a hardware run shows the console keeps its frame time
-     * with the second draw (docs/pc-settings.md). */
-    {"GDL_INTERPOLATE", "video", "interpolate", "0",
-#else
+    /* On the Switch too since its frames are timed from the display's
+     * vblanks (#196): A1 and D3 hold 30 game frames, each shown on time.
+     * A gdl.ini from an older Switch build had interpolate = 0 written out:
+     * load_file turns it into 1 (version 4). */
     {"GDL_INTERPOLATE", "video", "interpolate", "1",
-#endif
      "1 = about 60 fps: a picture blended between each two of the game's (shown half a\n"
      "# frame later); the game itself still runs at its own 29.4 fps. 0 = the game's frames only"},
     {"GDL_HD_TEXTURES", "video", "hd_textures", "auto",
@@ -75,6 +87,19 @@ static const Setting settings[] = {
     {"GDL_NX_CPU_BOOST", "switch", "cpu_boost", "1",
      "1 = run the CPU at 1785 MHz while the game runs (the stock clock is back at exit);\n"
      "# 0 = the stock clock, which is too slow for full speed today"},
+    /* src/platform/gl/rt.c, docs/render-thread.md: on the Switch the
+     * drawing gets a core of its own (4 players in A1 at 30 steps and 60
+     * pictures a second only with it). Elsewhere GDL_RENDER_THREAD=1. */
+    {"GDL_RENDER_THREAD", "switch", "render_thread", "1",
+     "1 = draw on a core of its own, so the game's core keeps its time for the game\n"
+     "# (and rollback); 0 = draw on the game's core"},
+#elif defined(__APPLE__)
+    /* A Mac swap waits for its vblank, and without a thread of its own the
+     * held frame's swap held the game's thread half a frame: busy frames
+     * in A1 came 50 ms (docs/macos.md). */
+    {"GDL_RENDER_THREAD", "video", "render_thread", "1",
+     "1 = draw and swap on a thread of their own, so a swap waiting for the display\n"
+     "# never holds the game; 0 = on the game's thread"},
 #endif
     /* The keyboard drives player 1 (src/platform/xdk/xapi/pad.c). */
     {"GDL_KEY_A", "keyboard", "a", "Z",
@@ -154,8 +179,9 @@ static const Setting settings[] = {
      "frames between a press and its move: auto (the host picks 2-8 from the\n"
      "# players' pings) or 1-10, the same for every ping"},
     {"GDL_NET_PORT", "net", "port", "47474", "the UDP port the host listens on"},
-    {"GDL_NET_SERVER", "net", "server", "",
-     "the online server, host:port (port 47475 if left out); empty: online play off"},
+    {"GDL_NET_SERVER", "net", "server", GDL_DEFAULT_SERVER,
+     "the online server: host:port, a name or an address (port 47475 if left out);\n"
+     "# the project's public server at first; off (or empty) = online play off"},
     {"GDL_NET_TIMEOUT", "net", "timeout", "20",
      "seconds without a word from a console before it is dropped (the link shows as lost after 2)"},
     /* Updates (docs/updater.md): the launcher on the PC, the start screen
@@ -171,13 +197,27 @@ static const Setting settings[] = {
     {"GDL_UPDATE_RESTART", "update", "restart", "0",
      "Switch: after an update, 0 = quit to the Homebrew Menu to be started again,\n"
      "# 1 = start the new version straight away (not yet proven on hardware)"},
+    /* Problem reports (docs/report.md): only ever sent when the player
+     * says so, from Report a problem. */
+    {"GDL_REPORT_URL", "report", "url", "",
+     "where Report a problem sends: empty = the project's report service; off = never\n"
+     "# send (the report is saved in this folder instead); or the service's https URL"},
 };
 #define NSETTINGS (sizeof(settings) / sizeof(settings[0]))
 
 /* The file's format: 2 added [settings] version and made auto the
- * default aspect; 3 made auto the default [net] delay. */
-#define SETTINGS_VERSION 3
-#define SETTINGS_VERSION_STR "3"
+ * default aspect; 3 made auto the default [net] delay; 4 made 1 the
+ * Switch's default interpolate; 5 made the project's server the default
+ * [net] server; 6 made 1 the Mac's default vsync; 7 made 3 the Mac's
+ * default scale. */
+#define SETTINGS_VERSION 7
+#define SETTINGS_VERSION_STR "7"
+
+#ifdef __SWITCH__
+int gdl_config_old_interp_off = 1;
+#else
+int gdl_config_old_interp_off = 0;
+#endif
 
 static char *values[NSETTINGS]; /* from the file; NULL when it has none */
 static char config_path[1024];
@@ -222,6 +262,13 @@ const char *gdl_setting_or_default(const char *env)
     const char *v = gdl_setting(env);
 
     return v ? v : gdl_setting_default(env);
+}
+
+const char *gdl_net_server(void)
+{
+    const char *v = gdl_setting_or_default("GDL_NET_SERVER");
+
+    return v && *v && SDL_strcasecmp(v, "off") != 0 ? v : NULL;
 }
 
 int gdl_setting_count(void)
@@ -429,7 +476,9 @@ static void load_file(void)
     size_t i;
     int found, migrated = 0;
     int v_version = index_of("GDL_SETTINGS_VERSION"), v_aspect = index_of("GDL_ASPECT");
-    int v_delay = index_of("GDL_NET_DELAY");
+    int v_delay = index_of("GDL_NET_DELAY"), v_interp = index_of("GDL_INTERPOLATE");
+    int v_server = index_of("GDL_NET_SERVER"), v_vsync = index_of("GDL_VSYNC");
+    int v_scale = index_of("GDL_SCALE");
 
     for (i = 0; i < NSETTINGS; i++) {
         SDL_free(values[i]);
@@ -454,6 +503,37 @@ static void load_file(void)
             SDL_free(values[v_delay]);
             values[v_delay] = SDL_strdup("auto");
         }
+        /* Before 4 a Switch build wrote its default interpolate = 0 out:
+         * it becomes 1, the new default (60 fps), once. Elsewhere the
+         * default was always 1, so a 0 there is a choice. */
+        if (was < 4 && gdl_config_old_interp_off && values[v_interp] && strcmp(values[v_interp], "0") == 0) {
+            SDL_free(values[v_interp]);
+            values[v_interp] = SDL_strdup("1");
+        }
+        /* Before 5 the default server was none, written out empty: it
+         * becomes the project's server, once. From 5 on an empty one is
+         * the player's choice (online play off), as off is. */
+        if (was < 5 && values[v_server] && !*values[v_server]) {
+            SDL_free(values[v_server]);
+            values[v_server] = SDL_strdup(GDL_DEFAULT_SERVER);
+        }
+#ifdef __APPLE__
+        /* Before 6 a Mac build wrote its default vsync = 0 out: it becomes
+         * 1, the new default, once. */
+        if (was < 6 && values[v_vsync] && strcmp(values[v_vsync], "0") == 0) {
+            SDL_free(values[v_vsync]);
+            values[v_vsync] = SDL_strdup("1");
+        }
+        /* Before 7 a Mac build wrote its default scale = 0 (fit the
+         * window) out: it becomes 3, the new default, once. */
+        if (was < 7 && values[v_scale] && strcmp(values[v_scale], "0") == 0) {
+            SDL_free(values[v_scale]);
+            values[v_scale] = SDL_strdup("3");
+        }
+#else
+        (void)v_vsync;
+        (void)v_scale;
+#endif
         SDL_free(values[v_version]);
         values[v_version] = SDL_strdup(SETTINGS_VERSION_STR);
         migrated = 1;
@@ -507,7 +587,7 @@ void gdl_config_load(void)
     gdl_config.fullscreen = setting_int("GDL_FULLSCREEN", 0) != 0;
     /* Headless runs keep the Xbox's own 640x480, so reference frames never
      * change; a window fits its internal resolution to its size. */
-    gdl_config.scale = setting_int("GDL_SCALE", gdl_config.headless ? 1 : 0);
+    gdl_config.scale = setting_int("GDL_SCALE", gdl_config.headless ? 1 : GDL_DEFAULT_SCALE_N);
     if (gdl_config.scale < 0)
         gdl_config.scale = 0;
     {
@@ -532,21 +612,19 @@ void gdl_config_load(void)
     if (gdl_config.msaa > 16)
         gdl_config.msaa = 16;
     /* Headless runs are paced by the fixed clock, never the display. */
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__APPLE__)
     gdl_config.vsync = !gdl_config.headless && setting_int("GDL_VSYNC", 1) != 0;
 #else
     gdl_config.vsync = !gdl_config.headless && setting_int("GDL_VSYNC", 0) != 0;
 #endif
     /* Headless runs keep the game's own frames unless asked, so reference
      * frames never change. */
-#ifdef __SWITCH__
-    gdl_config.interpolate = setting_int("GDL_INTERPOLATE", 0) != 0;
-#else
     gdl_config.interpolate = setting_int("GDL_INTERPOLATE", gdl_config.headless ? 0 : 1) != 0;
-#endif
     /* LAN play: every console steps the same frames, so the game runs on
      * the fixed clock (at 34 ms a frame, set when the session starts) and
-     * the window only shows them. */
+     * the window only shows them. In-between frames (interpolate) are
+     * drawn only, never stepped, so they stay as set; the frame's hold
+     * shows the game's own frame half way (net.c). */
     {
         const char *n = gdl_setting("GDL_NET");
         gdl_config.net = !n                                                                   ? 0
@@ -555,7 +633,6 @@ void gdl_config_load(void)
                                                                                                    : 0;
         if (gdl_config.net) {
             gdl_config.fixed_clock = 1;
-            gdl_config.interpolate = 0;
             gdl_config.vsync = 0;
         }
     }

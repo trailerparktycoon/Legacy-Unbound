@@ -1,8 +1,10 @@
 /* The Direct3D device: creation, surfaces, viewport, transforms, lights,
  * streams and draws, swap, plus the overlay and WMV decoder stubs. */
 #include "d3d_internal.h"
+#include "gdl_rt.h"
 #include "gdl_platform.h"
 
+#include <SDL.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -235,10 +237,18 @@ HRESULT WINAPI D3DDevice_SetMaterial(const D3DMATERIAL8 *pMaterial)
 
 /* ---- Clear and swap ---- */
 
+/* Rollback (src/game/rollback.c, platform.c): a replayed frame is never
+ * shown, so it draws nothing, and nothing of it goes into the in-between
+ * picture's two frames (d3d_interp.c): those stay the frames shown. */
+extern int gdl_frame_replaying;
+
 HRESULT WINAPI D3DDevice_Clear(DWORD Count, const D3DRECT *pRects, DWORD Flags, D3DCOLOR Color, float Z,
                                DWORD Stencil)
 {
-    gdl_interp_record_clear(Count, pRects, Flags, Color, Z, Stencil);
+    if (gdl_frame_replaying)
+        return S_OK;
+    if (!gdl_rt_posting())
+        gdl_interp_record_clear(&g_dev.viewport, Count, pRects, Flags, Color, Z, Stencil);
     gdl_glb_clear(Count, pRects, Flags, Color, Z, Stencil);
     return S_OK;
 }
@@ -255,6 +265,15 @@ void WINAPI D3DDevice_Swap(DWORD Flags)
 void WINAPI D3DDevice_BlockUntilVerticalBlank(void)
 {
     /* Frames are paced by the platform clock and vsync at Swap. */
+}
+
+void gdl_state_now(GdlStateView *sv)
+{
+    sv->rs = D3D__RenderState;
+    sv->ts = (const DWORD *)D3D__TextureState;
+    sv->tex = g_dev.texture;
+    sv->pal = g_dev.palette;
+    sv->vp = &g_dev.viewport;
 }
 
 /* ---- Streams and vertex shaders ---- */
@@ -479,8 +498,27 @@ static struct {
 } last;
 
 /* One draw: `verts` is vertex 0 for the indices (or for first..first+count). */
+static void draw_common_body(DWORD prim, const uint8_t *verts, uint32_t vbytes, DWORD fvf, int first, int count,
+                             const uint32_t *idx, int nidx);
+
+/* GDL_DRAW_STATS (gl_d3d.c): the time in the layer's draws. */
+void gdl_draw_stats_d3d(uint64_t ticks);
+int gdl_draw_stats_on(void);
+
 static void draw_common(DWORD prim, const uint8_t *verts, uint32_t vbytes, DWORD fvf, int first, int count,
                         const uint32_t *idx, int nidx)
+{
+    if (gdl_draw_stats_on()) {
+        uint64_t t0 = SDL_GetPerformanceCounter();
+        draw_common_body(prim, verts, vbytes, fvf, first, count, idx, nidx);
+        gdl_draw_stats_d3d(SDL_GetPerformanceCounter() - t0);
+        return;
+    }
+    draw_common_body(prim, verts, vbytes, fvf, first, count, idx, nidx);
+}
+
+static void draw_common_body(DWORD prim, const uint8_t *verts, uint32_t vbytes, DWORD fvf, int first, int count,
+                             const uint32_t *idx, int nidx)
 {
     struct D3DDevice *d = &g_dev;
     GdlFvfLayout lay;
@@ -490,6 +528,8 @@ static void draw_common(DWORD prim, const uint8_t *verts, uint32_t vbytes, DWORD
     int expand, s, fw, same;
     float sq;
 
+    if (gdl_frame_replaying)
+        return; /* a replayed frame draws nothing (D3DDevice_Clear) */
     if (!verts || count <= 0 || gdl_prim_gl_mode(prim, &mode, &expand) != 0)
         return;
     sq = gdl_glb_x_squeeze();
@@ -553,8 +593,10 @@ static void draw_common(DWORD prim, const uint8_t *verts, uint32_t vbytes, DWORD
     if (expand) {
         int n = gdl_prim_expanded_count(prim, idx ? nidx : count);
         uint32_t *out = scratch_idx(n > 0 ? n : 1);
-        if (!out || n <= 0)
+        if (!out || n <= 0) {
+            last.valid = 0; /* the next draw sends its state again (GDL_RENDER_THREAD) */
             return;
+        }
         if (!idx) {
             /* Expand 0..count-1 relative to `first`. */
             dr.vertices = verts + (size_t)first * (size_t)lay.stride;
@@ -570,7 +612,11 @@ static void draw_common(DWORD prim, const uint8_t *verts, uint32_t vbytes, DWORD
         dr.count = count;
     }
     d->draws++;
-    gdl_interp_record_draw(&dr, same);
+    if (!gdl_rt_posting()) {
+        GdlStateView sv;
+        gdl_state_now(&sv);
+        gdl_interp_record_draw(&dr, same, &sv);
+    }
     gdl_glb_draw(&dr);
 }
 

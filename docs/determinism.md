@@ -80,3 +80,33 @@ Still open:
 - **Host threads.** The game's own `CreateThread` threads run on host
   threads. No difference has shown up yet; if one does, those threads are
   the next suspect.
+
+## One maths library
+
+The C builds (pc64, the Switch, Linux, the Mac) play LAN games with each
+other, so they must compute the same game, bit for bit. Each platform's C
+library rounds `sin`, `cos`, `atan2` and the rest its own way on some
+inputs, and the game keeps the results: in a PC + Switch game in the
+Cemetery (G3, 2026-11-28, 22 minutes in) a monster generator spawned on
+the Switch and not on the PC. Players and the random seed still matched;
+the generator's on-screen test (`ItemVisible`, from the camera, which the
+state hash doesn't cover) had come out differently.
+
+So the game's own code (`gdl_game`) takes `include/gdl_gamemath.h`
+before anything else, which sends `sin`, `cos`, `tan`, `atan`, `atan2`,
+`acos` and `log` to `src/game/gamemath.c`:
+
+- `sin`, `cos` and `acos` are the Xbox's x87 results, in portable integer
+  C (`src/functional/x87math`).
+- `tan` is their quotient; `atan`, `atan2` and `log` are series in plain
+  double arithmetic, within 1e-15 of the true value, with C11's special
+  cases (signed zeros, infinities).
+- `sqrt`, `floor`, `fmod` and `modf` are exact in IEEE arithmetic and stay
+  the C library's.
+- Every non-MSVC build compiles with `-ffp-contract=off` (no FMA
+  contraction; Apple's clang contracts on arm64 by default).
+
+`test_gamemath` (ctest) checks the answers against the C library, the
+special cases, and a hash of the first 1,000 results' bits as the PC
+computes them: a platform that computes another bit fails it. The 32-bit
+MSVC reference build keeps the x87 C runtime, as the original.

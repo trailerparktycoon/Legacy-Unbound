@@ -415,6 +415,40 @@ static void test_hash(void)
           0x85944171F73967E8ull);
 }
 
+/* The fast paths (P8, A8R8G8B8, swizzled and linear) against the generic
+ * decoder, on random texels, palettes, sizes and pitches. */
+static void test_fast_paths(void)
+{
+    static const uint32_t fmts[] = {D3DFMT_P8, D3DFMT_A8R8G8B8, D3DFMT_LIN_A8R8G8B8};
+    static unsigned char src[128 * 128 * 4 + 64 * 4];
+    static uint32_t pal[256], a[128 * 128], b[128 * 128];
+    unsigned seed = 12345;
+
+    for (size_t i = 0; i < sizeof(src); i++) {
+        seed = seed * 1103515245u + 12345u;
+        src[i] = (unsigned char)(seed >> 16);
+    }
+    for (int i = 0; i < 256; i++) {
+        seed = seed * 1103515245u + 12345u;
+        pal[i] = seed ^ (seed << 13);
+    }
+    for (unsigned f = 0; f < sizeof(fmts) / sizeof(fmts[0]); f++)
+        for (int w = 1; w <= 128; w *= 2)
+            for (int h = 1; h <= 128; h *= 2)
+                for (int extra = 0; extra <= 8; extra += 8) {
+                    int pitch = fmts[f] == D3DFMT_LIN_A8R8G8B8 ? w * 4 + extra : 0;
+                    int ra, rb;
+                    if (extra && fmts[f] != D3DFMT_LIN_A8R8G8B8)
+                        continue;
+                    memset(a, 0x5A, sizeof(a));
+                    memset(b, 0xA5, sizeof(b));
+                    ra = gdl_texfmt_decode(fmts[f], src, w, h, pitch, pal, a);
+                    rb = gdl_texfmt_decode_reference(fmts[f], src, w, h, pitch, pal, b);
+                    CHECK(ra == 0 && rb == 0);
+                    CHECK(memcmp(a, b, (size_t)w * h * 4) == 0);
+                }
+}
+
 int main(void)
 {
     test_swizzle_offsets();
@@ -432,6 +466,7 @@ int main(void)
     test_unknown();
     test_xgswizzlerect();
     test_hash();
+    test_fast_paths();
     if (g_fail) {
         fprintf(stderr, "texfmt: %d check(s) failed\n", g_fail);
         return 1;

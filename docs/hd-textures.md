@@ -12,7 +12,9 @@ In the launcher, open **HD textures**.
 
 1. **Get the upscaler** (once, about 80 MB): Real-ESRGAN's ncnn upscaler
    and the models, into `upscaler/` next to the launcher. It runs on any
-   graphics card with Vulkan.
+   graphics card with Vulkan. On Linux and the Steam Deck it is the same
+   release's Linux build, fetched with `curl` and unpacked with `unzip`
+   (both come with SteamOS); the Deck's own GPU (RADV) runs it.
 2. **Build for this PC**: about 15 minutes on a fast graphics card. The
    pack, `hd-textures.gtp`, goes next to `gdl.ini`, where the game finds
    it; the game uses it from its next start. **In the game** turns it off
@@ -168,6 +170,14 @@ to RGBA8 on a GPU without BC7 (`bc7decomp`). It is always sampled through
 its mips, even where the game's original had none, since it is several
 times the size the game drew it at. UVs don't change: the game never
 knows.
+
+### On a Mac
+
+The same page and steps. Get the upscaler fetches Real-ESRGAN's macOS
+build (Apple Silicon, MoltenVK inside: nothing else to install) into
+`upscaler/` in the settings folder; the pack goes next to `gdl.ini`
+there. Apple's OpenGL has no BC7, so the game decodes the pack's textures
+to RGBA8 as they load (docs/macos.md has the numbers).
 
 ## For developers
 

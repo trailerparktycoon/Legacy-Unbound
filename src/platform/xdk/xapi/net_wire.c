@@ -1,6 +1,8 @@
 /* LAN netplay's packets: header, writer and reader (net_wire.h). */
 #include "net_wire.h"
 
+#include <stdio.h>
+
 #include <string.h>
 
 /* Every packet net.c sends, at its largest, within NETW_MAX. */
@@ -167,4 +169,45 @@ size_t netw_proto1_answer(unsigned char *out, size_t cap, unsigned type)
 size_t netw_room(const NetBuf *o)
 {
     return o->n < netw_lim(o) ? netw_lim(o) - o->n : 0;
+}
+
+int netw_bars(int ping_ms, int loss_pct)
+{
+    int b;
+
+    if (ping_ms < 0)
+        return 0;
+    b = ping_ms < 40 ? 4 : ping_ms < 80 ? 3 : ping_ms < 150 ? 2 : 1;
+    if (loss_pct > 2 && b > 1)
+        b--;
+    return b;
+}
+
+uint32_t netw_ping_sample(uint64_t rtt_us, uint64_t held_us, int *clean)
+{
+    *clean = held_us < NETW_PING_CLEAN_US;
+    if (held_us > NETW_PING_HELD_MAX_US)
+        return UINT32_MAX;
+    if (!*clean)
+        rtt_us = held_us / 2 < rtt_us ? rtt_us - held_us / 2 : 0;
+    return rtt_us > 0xFFFFFFFEu ? 0xFFFFFFFEu : (uint32_t)rtt_us;
+}
+
+/* A room's name for the public list: one word from each list and a number,
+ * so no player ever types what strangers read. Both lists are plain and
+ * harmless in any pairing. */
+static const char *const name_a[NETW_NAME_WORDS] = {
+    "Iron", "Silver", "Golden", "Ashen", "Amber", "Crimson", "Azure", "Emerald", "Frozen", "Burning", "Hidden",
+    "Ancient", "Silent", "Stormy", "Misty", "Shadow", "Sunlit", "Moonlit", "Thorny", "Stone", "Copper", "Ivory",
+    "Jade", "Brave", "Lucky", "Wild", "Hollow", "Dusky", "Bright", "Royal", "Rusty", "Mossy"};
+static const char *const name_b[NETW_NAME_WORDS] = {
+    "Keep", "Tower", "Vault", "Forge", "Crypt", "Grove", "Gate", "Hall", "Spire", "Cavern", "Bridge",
+    "Harbor", "Citadel", "Temple", "Garden", "Mine", "Market", "Camp", "Ridge", "Valley", "Peak", "Marsh",
+    "Dungeon", "Library", "Tavern", "Castle", "Fortress", "Watch", "Bastion", "Lantern", "Banner", "Shield"};
+
+void netw_room_name(unsigned a, unsigned b, unsigned n, char *out, size_t cap)
+{
+    if (!cap)
+        return;
+    snprintf(out, cap, "%s %s %u", name_a[a % NETW_NAME_WORDS], name_b[b % NETW_NAME_WORDS], n % 99 + 1);
 }

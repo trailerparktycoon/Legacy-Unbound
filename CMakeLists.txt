@@ -47,9 +47,22 @@ endif()
 # PC. Its own build folder; it doesn't replace the Win32 boot path.
 option(GDL_GAME_C "64-bit Windows: build gdl.exe from the decomp's C, as the Switch's gdl.nro" OFF)
 if(GDL_GAME_C AND NOT NINTENDO_SWITCH)
-  if(NOT (MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8))
-    message(FATAL_ERROR "GDL_GAME_C needs 64-bit MSVC (-A x64); the Switch builds it on its own")
+  if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(GDL_LINUX OFF)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8
+         AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    # 64-bit Linux (docs/linux.md): the same game build with GCC or clang,
+    # for the Steam Deck and other Linux PCs.
+    set(GDL_LINUX ON)
+  elseif(APPLE AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    # macOS on Apple Silicon (docs/macos.md): the same game build with
+    # Apple clang, OpenGL 4.1, Mach-O and Apple's linker.
+    set(GDL_MACOS ON)
+  else()
+    message(FATAL_ERROR "GDL_GAME_C needs 64-bit MSVC (-A x64), x86-64 Linux or arm64 macOS; the Switch builds it on its own")
   endif()
+endif()
+if(GDL_GAME_C AND MSVC)
   # The forwarders to the platform's gdl_ functions are MASM (switch_stubs.py).
   enable_language(ASM_MASM)
   # A release install is this build's gdl.exe and gdl-launcher.exe: the C
@@ -59,7 +72,21 @@ if(GDL_GAME_C AND NOT NINTENDO_SWITCH)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
   set(SDL_FORCE_STATIC_VCRT ON CACHE BOOL "" FORCE)
-  message(STATUS "gdl: GDL_GAME_C, the decomp's C as on the Switch (docs/pc64.md)")
+endif()
+if(GDL_GAME_C AND NOT NINTENDO_SWITCH)
+  message(STATUS "gdl: GDL_GAME_C, the decomp's C as on the Switch (docs/pc64.md, docs/linux.md, docs/macos.md)")
+endif()
+if(GDL_LINUX)
+  # The folder build is handed around (package_linux.py): no builder's home
+  # path in its __FILE__ strings (SDL's asserts) or debug paths. Before
+  # SDL2, so its sources take it too.
+  add_compile_options("-ffile-prefix-map=${CMAKE_BINARY_DIR}=build"
+                      "-ffile-prefix-map=${PROJECT_SOURCE_DIR}=.")
+endif()
+if(GDL_MACOS)
+  # The app is handed around too (package_macos.py): the same mapping.
+  add_compile_options("-ffile-prefix-map=${CMAKE_BINARY_DIR}=build"
+                      "-ffile-prefix-map=${PROJECT_SOURCE_DIR}=.")
 endif()
 find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 
@@ -135,7 +162,9 @@ function(gdl_target_defaults target)
   else()
     target_compile_options(${target} PRIVATE -include "${GDL_COMPAT}" -Wall -Wextra
                            -fno-strict-aliasing)
-    if(NINTENDO_SWITCH)
+    if(NINTENDO_SWITCH OR GDL_LINUX OR GDL_MACOS)
+      # The same flags on 64-bit Linux and macOS, whose game must step exactly as
+      # the Switch's and the PC's (rollback crossplay, docs/linux.md).
       # GCC contracts a * b + c into an FMA on arm64 by default, and the
       # original wrapped signed overflow (docs/lessons, "Float determinism").
       # Plain char is unsigned on arm64 but signed on the Xbox and the PC:
@@ -145,6 +174,16 @@ function(gdl_target_defaults target)
       # backtrace.
       target_compile_options(${target} PRIVATE -ffp-contract=off -fwrapv -fsigned-char
                              -fno-omit-frame-pointer)
+    else()
+      # The same on Linux and the Mac, which play LAN games with PCs and
+      # Switches: Apple's clang contracts into FMAs on arm64 by default.
+      target_compile_options(${target} PRIVATE -ffp-contract=off -fwrapv -fsigned-char)
+    endif()
+    if(GDL_MACOS)
+      # The SDK's headers turn sprintf, strncpy and the rest into
+      # __builtin___*_chk macros, which break the game's own prototypes
+      # for them.
+      target_compile_definitions(${target} PRIVATE _FORTIFY_SOURCE=0)
     endif()
   endif()
 endfunction()
@@ -155,7 +194,14 @@ endfunction()
 # files when the decomp leaves them out; with GDL_DATA_AT_RUNTIME they hold
 # no game values and the game fills them from default.xbe at start-up
 # (docs/data-at-runtime.md). datarun_table.c lists their fill functions.
-option(GDL_DATA_AT_RUNTIME "Game builds: data tables without the game's values, filled from default.xbe at start-up" OFF)
+# A tree whose decomp has no src/rdata but datarun/ (the public one) can
+# only build this way, so there it is the default.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/datarun/src/rdata" AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/decomp/src/rdata")
+  set(GDL_DATA_AT_RUNTIME_DEFAULT ON)
+else()
+  set(GDL_DATA_AT_RUNTIME_DEFAULT OFF)
+endif()
+option(GDL_DATA_AT_RUNTIME "Game builds: data tables without the game's values, filled from default.xbe at start-up" ${GDL_DATA_AT_RUNTIME_DEFAULT})
 set(GDL_GEN_DIR "${CMAKE_BINARY_DIR}/gen")
 set(GDL_DATARUN_TABLE "${CMAKE_BINARY_DIR}/switch-stubs/datarun_table.c")
 set(GDL_GEN_ARGS --datarun-table "${GDL_DATARUN_TABLE}" --rdata-cache "${CMAKE_BINARY_DIR}/gen-rdata")
@@ -172,12 +218,17 @@ add_custom_target(gdl_gen ALL
   VERBATIM)
 
 add_library(gdl_platform STATIC
+  src/platform/sdl/capture.c
   src/platform/sdl/clock.c
   src/platform/sdl/config.c
   src/platform/sdl/fpu.c
+  src/platform/sdl/gamescope.c
+  src/platform/sdl/loadstats.c
   src/platform/sdl/platform.c
   src/platform/sdl/video_options.c
+  src/platform/sdl/vpad.c
   src/platform/gl/gl.c
+  src/platform/gl/rt.c
   src/platform/xdk/xdk_mem.c
   src/platform/xbe.c
   src/platform/button_words.c)
@@ -198,6 +249,12 @@ if(NINTENDO_SWITCH)
                  src/platform/switch/nx_heap.c src/platform/switch/nx_vsync.c)
   target_link_options(gdl_platform INTERFACE "LINKER:-u,userAppInit" "LINKER:-u,userAppExit"
                       "LINKER:-u,__libnx_exception_handler" "LINKER:-u,__libnx_initheap")
+endif()
+
+if(APPLE)
+  # The display's vblanks for the frame clock (a CVDisplayLink).
+  target_sources(gdl_platform PRIVATE src/platform/sdl/mac_vsync.c)
+  target_link_libraries(gdl_platform PUBLIC "-framework CoreVideo" "-framework ApplicationServices")
 endif()
 
 # Before the modules, so their tests register.
@@ -223,7 +280,7 @@ endforeach()
 add_subdirectory(src/platform/boot)
 add_subdirectory(src/recomp)
 
-add_executable(gdl src/platform/sdl/main.c)
+add_executable(gdl src/platform/sdl/main.c src/platform/sdl/disc_find.c)
 gdl_target_defaults(gdl)
 target_link_libraries(gdl PRIVATE gdl_platform)
 # The port owns main(); no SDL2main.
@@ -240,6 +297,8 @@ add_dependencies(gdl gdl_gen)
 
 # The updater's core: version, release feed, SHA-256, HTTP (src/update).
 add_subdirectory(src/update)
+# Problem reports: collect, redact, pack and send (src/report, docs/report.md).
+add_subdirectory(src/report)
 
 # The decomp's C as a library, its stubs and a link check (the Switch, and
 # 64-bit Windows with GDL_GAME_C; src/game/CMakeLists.txt).
@@ -255,6 +314,35 @@ endif()
 # The PC launcher: settings, game files and Play (launcher/, docs/launcher.md).
 if(NOT NINTENDO_SWITCH)
   add_subdirectory(launcher)
+endif()
+
+# The Linux folder build (docs/linux.md, tools/scripts/package_linux.py):
+# gdl and gdl-launcher side by side with the shared libraries in lib/, found
+# through RPATH $ORIGIN/lib wherever the folder is unpacked. `cmake --install`
+# writes that folder (the FFmpeg libraries come from src/platform/movie).
+if(GDL_LINUX)
+  set_target_properties(gdl gdl_launcher PROPERTIES
+    BUILD_RPATH "$ORIGIN/lib"
+    INSTALL_RPATH "$ORIGIN/lib")
+  install(TARGETS gdl gdl_launcher RUNTIME DESTINATION .)
+  # The package's allow-list refuses game files and strays (no build needed).
+  add_test(NAME package_linux_selftest
+    COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/package_linux.py" --self-test)
+  set_tests_properties(package_linux_selftest PROPERTIES PASS_REGULAR_EXPRESSION "self-test PASS")
+endif()
+
+# The Mac's folder build (docs/macos.md): FFmpeg's dylibs in lib/ next to
+# gdl, found through @executable_path/lib; the build tree also finds them
+# where build_ffmpeg.py put them (CMake adds that folder itself).
+if(GDL_MACOS)
+  set_target_properties(gdl gdl_launcher PROPERTIES
+    BUILD_RPATH "@executable_path/lib"
+    INSTALL_RPATH "@executable_path/lib")
+  install(TARGETS gdl gdl_launcher RUNTIME DESTINATION .)
+  # The app's allow-list refuses game files and strays (no build needed).
+  add_test(NAME package_macos_selftest
+    COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/package_macos.py" --self-test)
+  set_tests_properties(package_macos_selftest PROPERTIES PASS_REGULAR_EXPRESSION "self-test PASS")
 endif()
 
 # The platform smoke test (headless ctest here, gdl_smoke.nro on the Switch).
@@ -296,6 +384,23 @@ target_compile_definitions(platform_fpu PRIVATE SDL_MAIN_HANDLED)
 add_test(NAME platform_fpu COMMAND platform_fpu)
 add_test(NAME platform_fpu_env COMMAND platform_fpu 037F)
 set_tests_properties(platform_fpu_env PROPERTIES ENVIRONMENT "GDL_X87_CW=037F")
+
+# The game files next to the game and the launcher: disc/Default.xbe found
+# as disc/default.xbe off Windows, where names keep their case
+# (src/platform/sdl/disc_find.c). The folder holds an empty file, no game file.
+set(GDL_DISC_FIND_DIR "${PROJECT_BINARY_DIR}/test_disc_find")
+file(MAKE_DIRECTORY "${GDL_DISC_FIND_DIR}/disc")
+file(WRITE "${GDL_DISC_FIND_DIR}/disc/Default.xbe" "")
+add_executable(platform_disc_find src/platform/sdl/tests/test_disc_find.c src/platform/sdl/disc_find.c)
+gdl_target_defaults(platform_disc_find)
+target_compile_definitions(platform_disc_find PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME platform_disc_find COMMAND platform_disc_find "${GDL_DISC_FIND_DIR}/")
+
+# gamescope and the Steam Deck from the session's variables, for starting in
+# fullscreen there (src/platform/sdl/gamescope.c).
+add_executable(platform_gamescope src/platform/sdl/tests/test_gamescope.c src/platform/sdl/gamescope.c)
+gdl_target_defaults(platform_gamescope)
+add_test(NAME platform_gamescope COMMAND platform_gamescope)
 
 # The settings file: written with defaults, read back, overridden by the
 # environment, and ignored by headless runs (src/platform/sdl/config.c).

@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include "gdl_button_words.h"
+#include "gdl_loadstats.h"
 #include "gdl_xbe.h"
 #include "xdk/xapi.h"
 
@@ -160,6 +161,7 @@ static uint8_t *xbe_bytes(void *ctx, uint32_t va, uint32_t n)
 int gdl_game_data_fill(void)
 {
     GdlXbe x;
+    uint64_t t0 = gdl_ls_t0(), t1;
     int rc = gdl_xbe_open(&x, getenv("GDL_XBE"));
     unsigned filled = 0, ptrs = 0, zero = 0, flagged = 0, rawaddr = 0, rawaddr_words = 0, structs = 0;
     int unknown = 0, logged = 0;
@@ -169,6 +171,8 @@ int gdl_game_data_fill(void)
                rc == -1 ? "not found" : "not an XBE");
         return -1;
     }
+    gdl_ls_step("data: xbe read", t0);
+    t1 = gdl_ls_t0();
     if (gdl_data_sha1[0] && !sha1_matches(&x)) {
         printf("gdl: data: %s isn't the default.xbe the decomp was made from (SHA-1 %s)\n",
                x.path, gdl_data_sha1);
@@ -178,11 +182,15 @@ int gdl_game_data_fill(void)
     /* The decomp's own tables, with GDL_DATA_AT_RUNTIME (datarun.c): before
      * the word swaps below change the XBE's bytes, so they get what a
      * normal build compiles in. */
+    gdl_ls_step("data: xbe sha-1", t1);
+    t1 = gdl_ls_t0();
     if (gdl_datarun_fill(&x) != 0) {
         printf("gdl: data: %s doesn't fill the game's tables\n", x.path);
         gdl_xbe_close(&x);
         return -1;
     }
+    gdl_ls_step("data: tables (datarun)", t1);
+    t1 = gdl_ls_t0();
     /* START in the game's own strings as the Switch's + (gdl_button_words.h),
      * after the SHA-1 check, before anything is copied. */
     if (gdl_button_words_on())
@@ -314,5 +322,7 @@ int gdl_game_data_fill(void)
            rawaddr_words, flagged);
     fflush(stdout);
     gdl_xbe_close(&x);
+    gdl_ls_step("data: stubs", t1);
+    gdl_ls_step("data fill", t0);
     return 0;
 }

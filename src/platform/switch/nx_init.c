@@ -3,7 +3,8 @@
  * and the rest of the platform layer stay the same as on the PC.
  *
  * - Logs: stdout and stderr go to nxlink when the NRO was sent with
- *   `nxlink -s`, otherwise to sdmc:/switch/gdl/gdl.log.
+ *   `nxlink -s`, otherwise to sdmc:/switch/gdl/gdl.log (the run before's
+ *   is previous-run.log).
  * - Settings: the PC reads GDL_* environment variables; Horizon has none,
  *   so they come from sdmc:/switch/gdl/env.txt (KEY=VALUE lines, # for
  *   comments), then the defaults below fill in what is left.
@@ -72,6 +73,10 @@ static void open_log(void)
         if (nxlink_sock >= 0)
             return;
     }
+    /* The last run's log stays as previous-run.log, so a problem report
+     * after a crash still has it (docs/report.md). */
+    remove(gdl_nx_path("/previous-run.log"));
+    rename(gdl_nx_path("/gdl.log"), gdl_nx_path("/previous-run.log"));
     if (freopen(gdl_nx_path("/gdl.log"), "w", stdout))
         dup2(fileno(stdout), fileno(stderr));
     setvbuf(stdout, NULL, _IOLBF, 0);

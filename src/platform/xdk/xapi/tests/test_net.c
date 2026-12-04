@@ -1,6 +1,7 @@
-/* net: LAN play's packets (net_wire.c). Protocol 2's header as bytes and
+/* net: LAN play's packets (net_wire.c). Protocol 5's header as bytes and
  * read back, other protocols and stray datagrams told apart, the answer an
  * old build gets, and every packet within the 1,200-byte cap. */
+#include "../net_sim.h"
 #include "../net_wire.h"
 
 #include <string.h>
@@ -11,7 +12,7 @@ static void header_bytes(void)
 {
     NetBuf o, i;
     NetHeader h;
-    static const unsigned char want[NETW_HEADER] = {'G', 'D', 'L', 'N', 2, T_MERGED, 3,
+    static const unsigned char want[NETW_HEADER] = {'G', 'D', 'L', 'N', 5, T_MERGED, 3,
                                                     0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01};
 
     memset(&o, 0, sizeof(o));
@@ -20,7 +21,7 @@ static void header_bytes(void)
     CHECK(memcmp(o.b, want, sizeof(want)) == 0);
     netw_p32(&o, 0xDEADBEEFu);
     CHECK_EQ(netw_parse(&i, o.b, o.n, &h), 1);
-    CHECK_EQ(h.proto, 2);
+    CHECK_EQ(h.proto, 5);
     CHECK_EQ(h.type, T_MERGED);
     CHECK_EQ(h.peer, 3);
     CHECK(h.key == 0x0102030405060708ull);
@@ -42,17 +43,24 @@ static void not_ours(void)
     NetBuf i;
     NetHeader h;
     unsigned char p1[11] = {'G', 'D', 'L', 'N', 1, T_HELLO, 1, 2, 3, 4, 5};
-    unsigned char p3[20] = {'G', 'D', 'L', 'N', 3, T_FIND};
-    unsigned char junk[20] = {'X', 'D', 'L', 'N', 2, T_FIND};
-    unsigned char shortp[14] = {'G', 'D', 'L', 'N', 2, T_FIND};
+    unsigned char p2[20] = {'G', 'D', 'L', 'N', 2, T_FIND};
+    unsigned char p4[20] = {'G', 'D', 'L', 'N', 4, T_FIND};
+    unsigned char p6[20] = {'G', 'D', 'L', 'N', 6, T_FIND};
+    unsigned char junk[20] = {'X', 'D', 'L', 'N', 5, T_FIND};
+    unsigned char shortp[14] = {'G', 'D', 'L', 'N', 5, T_FIND};
 
-    /* Protocol 1 (the 32-bit session, no peer) and a newer one: -1, with
-     * the protocol and type to answer by. */
+    /* Protocol 1 (the 32-bit session, no peer), 2 (before rollback's
+     * window was agreed), 4 (before host migration) and a newer one: -1, with the
+     * protocol and type to answer by. */
     CHECK_EQ(netw_parse(&i, p1, sizeof(p1), &h), -1);
     CHECK_EQ(h.proto, 1);
     CHECK_EQ(h.type, T_HELLO);
-    CHECK_EQ(netw_parse(&i, p3, sizeof(p3), &h), -1);
-    CHECK_EQ(h.proto, 3);
+    CHECK_EQ(netw_parse(&i, p2, sizeof(p2), &h), -1);
+    CHECK_EQ(h.proto, 2);
+    CHECK_EQ(netw_parse(&i, p4, sizeof(p4), &h), -1);
+    CHECK_EQ(h.proto, 4);
+    CHECK_EQ(netw_parse(&i, p6, sizeof(p6), &h), -1);
+    CHECK_EQ(h.proto, 6);
     /* Not "GDLN", or cut short: dropped. */
     CHECK_EQ(netw_parse(&i, junk, sizeof(junk), &h), 0);
     CHECK_EQ(netw_parse(&i, shortp, sizeof(shortp), &h), 0);
@@ -180,8 +188,209 @@ static void size_cap(void)
     }
 }
 
+/* The lobby's signal bars, at each edge. */
+static void bars(void)
+{
+    CHECK_EQ(netw_bars(-1, 0), 0);
+    CHECK_EQ(netw_bars(0, 0), 4);
+    CHECK_EQ(netw_bars(39, 2), 4);
+    CHECK_EQ(netw_bars(39, 3), 3);
+    CHECK_EQ(netw_bars(40, 0), 3);
+    CHECK_EQ(netw_bars(79, -1), 3);
+    CHECK_EQ(netw_bars(80, 0), 2);
+    CHECK_EQ(netw_bars(149, 50), 1);
+    CHECK_EQ(netw_bars(150, 0), 1);
+    CHECK_EQ(netw_bars(900, 100), 1);
+}
+
+/* The lobby's packets fit, and the new types and reasons keep the old
+ * numbers in place. */
+static void lobby_packets(void)
+{
+    NetBuf o;
+    CHECK_EQ(T_PONG, 15);
+    CHECK_EQ(T_READY, 16);
+    CHECK_EQ(T_ROSTER, 17);
+    CHECK_EQ(NETW_BYE_CANCEL, 5);
+    CHECK_EQ(NETW_REJECT_PROTO, 3);
+    netw_header(&o, T_ROSTER, 0, 1);
+    for (int i = 0; i < NETW_ROSTER_BYTES; i++)
+        netw_p8(&o, 0);
+    CHECK_EQ(o.full, 0);
+    CHECK_EQ((int)o.n, NETW_HEADER + NETW_ROSTER_BYTES);
+    /* The room's settings after it (net.c, room_put). */
+    CHECK_EQ(NETW_REJECT_LOCKED, 7);
+    CHECK_EQ(NETW_ROOM_BYTES, 10);
+    for (int i = 0; i < NETW_ROOM_BYTES + 1; i++)
+        netw_p8(&o, 0);
+    CHECK_EQ(o.full, 0);
+    /* Protocol 4's mesh: the roster's addresses and round trips after the
+     * settings, and a full window of peer pads, fit online too. */
+    for (int i = 0; i < NETW_ROSTER_MESH_BYTES; i++)
+        netw_p8(&o, 0);
+    CHECK_EQ(o.full, 0);
+    CHECK_EQ(T_CHARSACK, 19);
+    CHECK_EQ(T_PEERPADS, 20);
+    CHECK_EQ(NETW_PROTO, 5);
+    CHECK_EQ(T_MIGRATE, 21);
+    CHECK_EQ(NETW_BYE_HANDOVER, 8);
+    netw_header(&o, T_PEERPADS, 1, 1);
+    o.lim = NETW_MAX - NETW_RELAY_PREFIX;
+    for (int i = 0; i < NETW_PEERPADS_HEAD + 16 * NETW_PAD_BYTES; i++)
+        netw_p8(&o, 0);
+    CHECK_EQ(o.full, 0);
+}
+
+/* A room's name: two words and a number from 1 to 99, whatever the
+ * numbers that came (a stranger's room may send any). */
+static void room_names(void)
+{
+    char s[64];
+    netw_room_name(0, 0, 26, s, sizeof(s));
+    CHECK(strcmp(s, "Iron Keep 27") == 0);
+    netw_room_name(31, 31, 98, s, sizeof(s));
+    CHECK(strcmp(s, "Mossy Shield 99") == 0);
+    netw_room_name(0xFFFF, 32 + 1, 99, s, sizeof(s));
+    CHECK(strcmp(s, "Mossy Tower 1") == 0);
+    netw_room_name(1, 2, 3, s, 6);
+    CHECK(strcmp(s, "Silve") == 0);
+}
+
+/* The sim settings (net_sim.c): a test environment for netsim_local. */
+static const char *sim_env[8][2];
+
+static const char *sim_get(const char *name)
+{
+    for (int i = 0; i < 8 && sim_env[i][0]; i++)
+        if (strcmp(sim_env[i][0], name) == 0)
+            return sim_env[i][1];
+    return NULL;
+}
+
+static void sim(void)
+{
+    char host[NETS_MAX], join[NETS_MAX], env[40], hv[64], jv[64], v[64];
+
+    /* Nothing set: movies on with a screen, skipped headless. */
+    memset((void *)sim_env, 0, sizeof(sim_env));
+    netsim_local(host, sizeof(host), sim_get, 0);
+    CHECK(strcmp(host, "movies=1;start_wave=off;no_damage=0;video=1;rollback=1;rollback_window=4") == 0);
+    netsim_local(join, sizeof(join), sim_get, 1);
+    CHECK(strcmp(join, "movies=skip;start_wave=off;no_damage=0;video=1;rollback=1;rollback_window=4") == 0);
+    /* Movies are the host's: they never keep a joiner out. */
+    CHECK_EQ(netsim_differs(host, join, env, sizeof(env), hv, sizeof(hv), jv, sizeof(jv)), 0);
+    CHECK(strcmp(netsim_get(join, "movies", v, sizeof(v)), "skip") == 0);
+    sim_env[0][0] = "GDL_MOVIES";
+    sim_env[0][1] = "0";
+    netsim_local(join, sizeof(join), sim_get, 0);
+    CHECK(strcmp(netsim_get(join, "movies", v, sizeof(v)), "skip") == 0);
+    sim_env[0][1] = "movieA1,opening";
+    netsim_local(join, sizeof(join), sim_get, 1);
+    CHECK(strcmp(netsim_get(join, "movies", v, sizeof(v)), "movieA1,opening") == 0);
+    /* The start wave as the patch reads it (strtol, base 0); the same wave
+     * written two ways is the same. */
+    sim_env[0][0] = "GDL_START_WAVE";
+    sim_env[0][1] = "0x203";
+    netsim_local(join, sizeof(join), sim_get, 0);
+    CHECK_EQ(netsim_differs(host, join, env, sizeof(env), hv, sizeof(hv), jv, sizeof(jv)), 1);
+    CHECK(strcmp(env, "GDL_START_WAVE") == 0);
+    CHECK(strcmp(hv, "off") == 0);
+    CHECK(strcmp(jv, "0x203") == 0);
+    CHECK(strcmp(netsim_value_of(join, "GDL_START_WAVE", v, sizeof(v)), "0x203") == 0);
+    sim_env[0][1] = "515";
+    netsim_local(host, sizeof(host), sim_get, 0);
+    CHECK_EQ(netsim_differs(host, join, env, sizeof(env), hv, sizeof(hv), jv, sizeof(jv)), 0);
+    sim_env[0][1] = "0";
+    netsim_local(join, sizeof(join), sim_get, 0);
+    CHECK(strcmp(netsim_get(join, "start_wave", v, sizeof(v)), "off") == 0);
+    /* Rollback is always on; off only by a test setting on every console
+     * (GDL_ROLLBACK=0): a console that differs is refused, by name. */
+    memset((void *)sim_env, 0, sizeof(sim_env));
+    netsim_local(host, sizeof(host), sim_get, 0);
+    sim_env[0][0] = "GDL_ROLLBACK";
+    sim_env[0][1] = "0";
+    netsim_local(join, sizeof(join), sim_get, 0);
+    CHECK(strcmp(netsim_get(join, "rollback", v, sizeof(v)), "0") == 0);
+    CHECK(strcmp(netsim_get(join, "rollback_window", v, sizeof(v)), "0") == 0);
+    CHECK_EQ(netsim_differs(host, join, env, sizeof(env), hv, sizeof(hv), jv, sizeof(jv)), 1);
+    CHECK(strcmp(env, "GDL_ROLLBACK") == 0);
+    sim_env[0][1] = "1";
+    netsim_local(join, sizeof(join), sim_get, 0);
+    CHECK_EQ(netsim_differs(host, join, env, sizeof(env), hv, sizeof(hv), jv, sizeof(jv)), 0);
+    CHECK(strcmp(netsim_get(join, "rollback", v, sizeof(v)), "1") == 0);
+    /* Its window, told too (the session takes every console's smallest):
+     * this platform's own, or GDL_ROLLBACK_WINDOW. Windows that differ are
+     * no refusal either. */
+    CHECK(strcmp(netsim_get(join, "rollback_window", v, sizeof(v)), "4") == 0);
+    sim_env[1][0] = "GDL_ROLLBACK_WINDOW";
+    sim_env[1][1] = "2";
+    netsim_local(host, sizeof(host), sim_get, 0);
+    CHECK(strcmp(netsim_get(host, "rollback_window", v, sizeof(v)), "2") == 0);
+    CHECK_EQ(netsim_differs(host, join, env, sizeof(env), hv, sizeof(hv), jv, sizeof(jv)), 0);
+    /* A local test run's ID (tools/scripts/netports.py): another run's
+     * joiner is refused, by name. */
+    memset((void *)sim_env, 0, sizeof(sim_env));
+    sim_env[0][0] = "GDL_NET_TEST_ID";
+    sim_env[0][1] = "1a2b";
+    netsim_local(host, sizeof(host), sim_get, 0);
+    sim_env[0][1] = "3c4d";
+    netsim_local(join, sizeof(join), sim_get, 0);
+    CHECK_EQ(netsim_differs(host, join, env, sizeof(env), hv, sizeof(hv), jv, sizeof(jv)), 1);
+    CHECK(strcmp(env, "GDL_NET_TEST_ID") == 0);
+    sim_env[0][1] = "1a2b";
+    netsim_local(join, sizeof(join), sim_get, 0);
+    CHECK_EQ(netsim_differs(host, join, env, sizeof(env), hv, sizeof(hv), jv, sizeof(jv)), 0);
+    /* No damage and the video standard must match too; a bad standard is
+     * NTSC-M, as XGetVideoStandard takes it. */
+    memset((void *)sim_env, 0, sizeof(sim_env));
+    netsim_local(host, sizeof(host), sim_get, 0);
+    sim_env[0][0] = "GDL_NO_DAMAGE";
+    sim_env[0][1] = "1";
+    netsim_local(join, sizeof(join), sim_get, 0);
+    CHECK_EQ(netsim_differs(host, join, env, sizeof(env), hv, sizeof(hv), jv, sizeof(jv)), 1);
+    CHECK(strcmp(env, "GDL_NO_DAMAGE") == 0);
+    sim_env[0][0] = "GDL_VIDEO_STANDARD";
+    sim_env[0][1] = "9";
+    netsim_local(join, sizeof(join), sim_get, 0);
+    CHECK_EQ(netsim_differs(host, join, env, sizeof(env), hv, sizeof(hv), jv, sizeof(jv)), 0);
+    sim_env[0][1] = "3";
+    netsim_local(join, sizeof(join), sim_get, 0);
+    CHECK_EQ(netsim_differs(host, join, env, sizeof(env), hv, sizeof(hv), jv, sizeof(jv)), 1);
+    CHECK(strcmp(env, "GDL_VIDEO_STANDARD") == 0);
+    /* A joiner from a build without the field (GDL_NET_ANY_BUILD): told
+     * what the host has. A value can't break the format. */
+    CHECK_EQ(netsim_differs(host, "", env, sizeof(env), hv, sizeof(hv), jv, sizeof(jv)), 1);
+    CHECK(strcmp(jv, "(none)") == 0);
+    sim_env[0][0] = "GDL_MOVIES";
+    sim_env[0][1] = "a;b=c";
+    netsim_local(join, sizeof(join), sim_get, 0);
+    CHECK(strcmp(netsim_get(join, "movies", v, sizeof(v)), "a_b_c") == 0);
+    CHECK((int)strlen(join) < NETS_MAX);
+}
+
+/* Lobby pings: exact, halved, or dropped after a stall (a 4.4 s stall in a
+ * LAN lobby once counted as a 2.2 s round trip, 2026-12-03). */
+static void ping_samples(void)
+{
+    int clean = -1;
+
+    CHECK_EQ(netw_ping_sample(10600, 500, &clean), 10600u);
+    CHECK_EQ(clean, 1);
+    CHECK_EQ(netw_ping_sample(40000, 30000, &clean), 25000u);
+    CHECK_EQ(clean, 0);
+    CHECK_EQ(netw_ping_sample(5000, 30000, &clean), 0u);
+    CHECK_EQ(netw_ping_sample(4420000, 4410000, &clean), UINT32_MAX);
+    CHECK_EQ(netw_ping_sample(150000, NETW_PING_HELD_MAX_US, &clean), 100000u);
+    CHECK_EQ(netw_ping_sample(150000, NETW_PING_HELD_MAX_US + 1, &clean), UINT32_MAX);
+}
+
 int main(void)
 {
+    sim();
+    bars();
+    ping_samples();
+    lobby_packets();
+    room_names();
     header_bytes();
     not_ours();
     proto1_answers();

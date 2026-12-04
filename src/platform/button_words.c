@@ -121,28 +121,33 @@ int gdl_button_words_xbe(uint8_t *(*at)(void *ctx, uint32_t va, uint32_t n), voi
 #else
 #define HERE(sw, pc) pc
 #endif
+#ifdef __APPLE__
+#define THIS_PC "Mac"
+#else
+#define THIS_PC "PC"
+#endif
 static const struct {
     uint32_t va, room;
     const char *text, *here;
 } platform_strings[] = {
     {0x00117938, 0x44, "Your Xbox HardDisk doesn't have enough\nfree blocks to save games.\n",
      HERE("Your SD Card doesn't have enough\nfree blocks to save games.\n",
-          "Your PC HardDisk doesn't have enough\nfree blocks to save games.\n")},
-    {0x0012619C, 8, "Xbox", HERE("Switch", "PC")},          /* The Xbox HardDisk */
+          "Your " THIS_PC " HardDisk doesn't have enough\nfree blocks to save games.\n")},
+    {0x0012619C, 8, "Xbox", HERE("Switch", THIS_PC)},          /* The Xbox HardDisk */
     {0x001261A4, 12, "HardDisk", HERE("SD Card", NULL)},     /* will now be accessed. */
-    {0x001261EC, 8, "Xbox", HERE("Switch", "PC")},          /* Please do not turn off your */
+    {0x001261EC, 8, "Xbox", HERE("Switch", THIS_PC)},          /* Please do not turn off your */
     {0x001261F4, 12, "console.", HERE(NULL, "or quit.")},
     {0x0012621C, 12, "HardDisk", HERE("SD Card", NULL)},     /* No Gauntlet save data on */
     {0x00126274, 12, "HardDisk", HERE("SD Card", NULL)},     /* Unformatted */
     {0x0012631C, 12, "HardDisk", HERE("SD Card", NULL)},     /* Unformatted */
     {0x00126330, 12, "HardDisk", HERE("SD Card", NULL)},     /* Format */
-    {0x0012637C, 8, "XBOX", HERE("SWITCH", "PC")},          /* No Gauntlet save data on */
+    {0x0012637C, 8, "XBOX", HERE("SWITCH", THIS_PC)},          /* No Gauntlet save data on */
     {0x00126384, 12, "HardDisk.", HERE("SD Card.", NULL)},
-    {0x0012640C, 8, "Xbox", HERE("Switch", "PC")},          /* Please do not turn off your */
+    {0x0012640C, 8, "Xbox", HERE("Switch", THIS_PC)},          /* Please do not turn off your */
     {0x00126414, 12, "console.", HERE(NULL, "or quit.")},
-    {0x001264AC, 8, "Xbox", HERE("Switch", "PC")},          /* Loading from */
+    {0x001264AC, 8, "Xbox", HERE("Switch", THIS_PC)},          /* Loading from */
     {0x001264B4, 12, "HardDisk.", HERE("SD Card.", NULL)},
-    {0x001264DC, 12, "your Xbox", HERE("your Switch", "your PC")}, /* Please do not turn off */
+    {0x001264DC, 12, "your Xbox", HERE("your Switch", "your " THIS_PC)}, /* Please do not turn off */
     {0x001264E8, 12, "console.", HERE(NULL, "or quit.")},
 };
 

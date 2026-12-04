@@ -39,14 +39,36 @@ static uintptr_t module_base(void)
  * load address, for the PDB. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#define GDL_FATAL_FILE "fatal.txt"
+#include "gdl_run.h"
+#define GDL_FATAL_FILE gdl_run_path("fatal.txt")
 #define GDL_MODULE_BASE ((uintptr_t)GetModuleHandleA(NULL))
-#else
+#elif defined(__APPLE__)
+/* The macOS game build (docs/macos.md): offsets from the executable's
+ * Mach-O header, as mac_crash.c gives them (atos -l 0x100000000). */
+#include <mach-o/ldsyms.h>
 #define GDL_FATAL_FILE "fatal.txt"
+#define GDL_MODULE_BASE ((uintptr_t)&_mh_execute_header)
+#elif defined(__linux__)
+/* The Linux game build (docs/linux.md): offsets from gdl's load address
+ * (a PIE), for addr2line on the unstripped gdl. */
+extern char __executable_start[];
+#define GDL_FATAL_FILE "fatal.txt"
+#define GDL_MODULE_BASE ((uintptr_t)__executable_start)
+#else
+#include "gdl_run.h"
+#define GDL_FATAL_FILE gdl_run_path("fatal.txt")
 #define GDL_MODULE_BASE ((uintptr_t)0)
 #endif
 
 #define GDL_FATAL_FRAMES 8
+
+/* The build's version for tools/symbolize.py: entry.c sets it from
+ * gdl_version() (src/update/update_version.c) at start. This file can't
+ * call that itself: gdl_game_link links it without gdl_update, and weak
+ * references to an undefined symbol don't link on macOS. Defined in
+ * fatal_version.c, so entry.c's reference never pulls this object in. */
+extern const char *gdl_fatal_version;
+#define GDL_FATAL_VERSION() (gdl_fatal_version ? gdl_fatal_version : "unknown")
 
 #ifdef _MSC_VER
 /* MSVC keeps no frame pointers on x64, so the chain comes from the unwind
@@ -91,10 +113,12 @@ GDL_NOINLINE static void fatal(const char *what, const char *msg, void *const *f
     FILE *f = fopen(GDL_FATAL_FILE, "w");
 
     fprintf(stderr, "gdl: fatal: %s: %s\n", what, msg ? msg : "(null)");
+    fprintf(stderr, "gdl: fatal: version %s\n", GDL_FATAL_VERSION());
     put_frames(stderr, fp);
     fflush(stderr);
     if (f) {
         fprintf(f, "%s: %s\n", what, msg ? msg : "(null)");
+        fprintf(f, "version %s\n", GDL_FATAL_VERSION());
         put_frames(f, fp);
         fclose(f);
     }

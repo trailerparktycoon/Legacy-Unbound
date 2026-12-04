@@ -1,0 +1,22 @@
+name: An idea
+description: Something you'd like the port to do. Short is fine.
+labels: ["type: idea"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What would you like, and what would it help with?
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where you play
+      multiple: true
+      options:
+        - Windows
+        - Switch
+        - Linux
+        - Steam Deck
+        - Mac

@@ -1,20 +1,23 @@
 # Updates
 
 Release builds update themselves from the project's GitHub releases: the
-PC launcher replaces its own files, and gdl.nro on the Switch replaces
-itself from the start screen. Dev builds never look and never offer an
+PC launcher replaces its own files, gdl.nro on the Switch replaces
+itself from the start screen, and the Linux folder build swaps in its new
+files from the start screen or the launcher. Dev builds never look and never offer an
 update. Releases are prebuilt binaries with no game data.
 
 Updates replace program files only. They never delete, overwrite or move
-anything else: saves, `gdl.ini`, `env.txt`, the player's disc, HD texture
-packs, and the data tables built from the player's disc on first run,
-wherever those live (the user folder, `%APPDATA%\gdl-port\gdl` on the PC;
+anything else: saves, `gdl.ini`, `env.txt`, the player's disc and HD
+texture packs, wherever those live (the user folder, `%APPDATA%\gdl-port\gdl` on the PC;
 beside a portable install; `sdmc:/switch/gdl/` and its `user/` on the
 Switch, even when gdl.nro sits in that folder). This holds by
 construction: the PC writes only the allow-listed names below in the
 launcher's folder plus its own `update\`, and the Switch writes only
 `gdl.nro.new` beside the running NRO and then swaps that one file.
-First-run data must never use one of those names.
+Nothing the game or the launcher writes at run time may use one of those
+names. (The game's data tables need no such file: they are filled from the
+player's `default.xbe` at every start and never written out,
+docs/data-at-runtime.md.)
 
 ## Versions
 
@@ -58,8 +61,11 @@ A release holds, as assets:
 |---|---|
 | gdl-launcher.exe, gdl.exe, SDL2.dll (when SDL2 is a DLL) and FFmpeg's avformat-61.dll, avcodec-61.dll, avutil-59.dll, swresample-5.dll (if the build made them) | the PC, next to the launcher |
 | gdl.nro | the Switch, in place of the running NRO |
+| legacy-unbound-linux-x86_64.tar.gz | Linux and the Steam Deck: unpacked, and its program files swapped in (below) |
+| legacy-unbound-macos-arm64.zip | a Mac, in place of the running Legacy Unbound.app (docs/macos.md) |
 | LICENSE.txt, NOTICE.md, Lato-OFL.txt, NewRocker-OFL.txt, LICENSE-bc7enc.txt, SDL2-LICENSE.txt, THIRD_PARTY.md, FFmpeg-LGPL-2.1.txt | the PC |
 | ffmpeg-7.1.5.tar.xz (when a build used FFmpeg) | not installed: the LGPL's source, carried with the release (THIRD_PARTY.md) |
+| THIRD_PARTY-switch.txt (when the release has gdl.nro) | not installed: the notices of the libraries gdl.nro links statically (THIRD_PARTY.md) |
 | SHA256SUMS | checked against, never installed |
 
 Every downloaded file must be listed in SHA256SUMS with a matching hash,
@@ -91,6 +97,34 @@ stands in for the build's version (tests only).
 
 Play prefers `gdl.exe` next to the launcher (a release install's 64-bit
 game build, docs/pc64.md) and otherwise finds gdlboot.exe as before.
+
+## Linux and the Steam Deck
+
+The folder build (docs/linux.md) updates from its start screen, as the
+Switch does, and from the launcher. A release build's start screen looks
+for a newer release while the menu shows, when the game's folder can be
+written; the banner offers it on Y. Confirming (or the launcher's Update)
+runs `gdl_update_linux_apply` (src/update/update_linux.c):
+
+1. `legacy-unbound-linux-x86_64.tar.gz` downloads into `update/` in the
+   game's folder and is checked against SHA256SUMS.
+2. The system's `tar` unpacks it into `update/stage/`. Every entry is
+   checked: gdl and gdl-launcher there and executable, the other names
+   package_linux.py's, `lib/` only libraries and links to a library beside
+   them. One wrong entry stops it with nothing changed.
+3. Each of gdl, gdl-launcher, README-linux.txt, the licence texts, the
+   FFmpeg source and `lib/` that the tarball has goes in: the old one to
+   `.old`, the new one in its place. A running program keeps its own copy
+   of a renamed file, so this works while the game or the launcher runs.
+   Any failure puts every one back.
+4. `update/` and the `.old` names are removed.
+
+The start screen then says "Updated" and the game closes on a button; the
+launcher starts itself again. Only those names are ever written in the
+game's folder: the disc, `gdl.iso` and anything else there are never
+touched, and saves and settings live in `~/.local/share/gdl-port/gdl/`.
+HTTP is the system's libcurl (`libcurl.so.4`); a build without its
+headers never updates (docs/linux.md, "A build for playing").
 
 ## The Switch
 
@@ -126,7 +160,7 @@ Sphaira) session used to crash in its start screen's first drawing, on
 fresh heap memory. The cause was the update check: its thread was
 detached, so it was never cleaned up at exit, and libcurl's TLS was
 never released. Both are now cleaned up at exit, and a second launch
-works (lite-1, 2026-11-26; docs/switch.md, "Starting again from the
+works (a test Switch, 2026-11-26; docs/switch.md, "Starting again from the
 Homebrew Menu"). The "Updated" page still says to close the Homebrew
 Menu, and restart mode stays off, until a console run of an update
 followed by a second launch in the same session passes.
@@ -142,6 +176,8 @@ Each request's User-Agent in the log names the build that asked
 
 ## Releasing
 
+docs/release.md is the checklist for the dry run on every platform.
+
 `tools/release.py` stages a release from fresh release builds. The pc64
 build, which makes gdl.exe and gdl-launcher.exe:
 
@@ -156,11 +192,36 @@ cmake --build build/pc64r --config RelWithDebInfo --target gdl gdl_launcher
 Quote the version argument in Windows PowerShell 5.1: unquoted, it passes
 `-DGDL_VERSION=1.2.0` to CMake as `-DGDL_VERSION=1`. The Switch build takes
 the same two `-D` options on its own configure line (docs/switch.md).
-Then:
+The Linux folder build is built and packaged in Linux or WSL with the same
+two options (docs/linux.md, "A build for playing"). The Mac app is built
+and packaged on the Mac (docs/macos.md), in a checkout at the same commit:
+
+```sh
+cmake -S . -B build/macr -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGDL_GAME_C=ON \
+  -DGDL_DATA_AT_RUNTIME=ON -DGDL_FETCH_SDL2=ON -DGDL_VERSION=1.2.0
+ninja -C build/macr
+python3 tools/scripts/package_macos.py --build build/macr --out build/macr/dist
+```
+
+and `build/macr/dist/legacy-unbound-macos-arm64.zip` copied to the PC.
+Then, with every platform's files:
 
 ```powershell
-python tools/release.py --version 1.2.0 --pc-dir build/pc64r --switch-dir build/nxr
+python tools/release.py --version 1.2.0 --pc-dir build/pc64r --switch-dir build/nxr --linux-tarball <dist>\legacy-unbound-linux-x86_64.tar.gz --linux-dir <the Linux build folder> --mac-zip <where you copied it>\legacy-unbound-macos-arm64.zip --xbe <the player's default.xbe>
 ```
+
+Every release carries the Mac zip: without `--mac-zip` release.py stops,
+unless `--no-mac` says to leave the Mac out. It checks the zip holds only
+`Legacy Unbound.app/`, no game file type, the Info.plist at the version
+and both executables carrying `GDL_VERSION=1.2.0`. Keep `build/macr/gdl`
+(unstripped) to name the addresses in Mac players' crash reports.
+
+From Windows, WSL's folders are under `\\wsl.localhost\<distribution>\`.
+For the Linux tarball, release.py checks its build folder's CMakeCache.txt
+as the others', and every entry in the tarball: only package_linux.py's
+names under its one folder, `lib/` only libraries and links beside them,
+no game file's name or folder, and gdl and gdl-launcher carrying the
+version.
 
 Both builds must be configured with `GDL_VERSION=1.2.0` and
 `GDL_DATA_AT_RUNTIME=ON` (docs/data-at-runtime.md), so no binary holds the
@@ -168,7 +229,10 @@ game's data tables. It checks each build's CMakeCache.txt for both and
 that each binary carries `GDL_VERSION=1.2.0`, copies
 only the allow-listed files above into `build/release/<version>`, writes
 SHA256SUMS, and refuses anything else in that folder (no game data, no
-texture packs). The default is a dry run that prints what would be
+texture packs). `--xbe` scans every shipped executable, the Mac app's and the
+Linux folder's included, for the game's data tables (`--publish` needs it),
+and gdl.nro's NACP must name Legacy Unbound at the version with an empty
+romfs. The default is a dry run that prints what would be
 uploaded. `--publish` uploads them as a draft release through gh, for
 the owner to publish by hand.
 
@@ -178,7 +242,17 @@ the owner to publish by hand.
   JSON scan, SHA-256 vectors, SHA256SUMS, which URLs may get the token,
   and the file swap.
 - `release_selftest` (ctest): release.py's allow-list and version checks
-  on fake builds.
+  on fake builds, and the Linux tarball's: one with the disc in it, a file
+  not on its list, a `lib/` link out, another version, a build with the
+  data tables compiled in, all refused.
+- `update_e2e_linux` (ctest on Linux, tools/scripts/update_e2e_linux.py):
+  an older Linux install updated from the mock feed through
+  `test_update linux-apply`: a bad hash and a tarball whose `lib/` links
+  out are refused with nothing changed and nothing left behind; the
+  release's tarball puts in its gdl, gdl-launcher, `lib/` and licence texts,
+  while `disc/Default.xbe`, `gdl.iso`, `gdl.ini`, a save and a file of the
+  player's stay as they were; the same version again does nothing; no
+  request carried the token. `--tarball` runs it on a real package.
 - `launcher_update_e2e` (ctest on Windows,
   tools/scripts/update_e2e.py): an older install in the build folder
   updated from tools/update_mock_server.py on localhost: a dev build never

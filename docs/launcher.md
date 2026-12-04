@@ -18,7 +18,10 @@ The Win32 build puts it at the top of the build folder, next to `boot/`:
   next to the launcher (as the Switch keeps them in `sdmc:/switch/gdl/`),
   else `assets\disc` in a checkout. gdl.exe looks in the same places next
   to itself when started on its own. The game's
-  output goes to `last-run.log` next to `gdl.ini`, and the launcher closes.
+  output goes to `last-run.log` next to `gdl.ini` (the run before's becomes
+  `previous-run.log`), and the launcher closes. **Report a problem**, under
+  the cards, sends a problem report when the game won't start
+  (docs/report.md).
   If the game files or the build are missing, it says what to do instead.
 - **Graphics** edits the `[video]` and `[audio]` settings: display (window
   or fullscreen), window size, picture shape (4:3 or widescreen), vsync,

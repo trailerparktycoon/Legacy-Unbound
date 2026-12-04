@@ -40,6 +40,7 @@
 void *calloc(size_t n, size_t size);
 void free(void *p);
 void abort(void);
+char *getenv(const char *name);
 #ifdef _MSC_VER
 void *memcpy(void *dst, const void *src, size_t n);
 #pragma intrinsic(memcpy)
@@ -116,6 +117,10 @@ void gdl_model_reload(int model)
 
 #define AT(blob, off) ((void *)((unsigned char *)(blob) + (uintptr_t)(off)))
 
+/* Models set up so far: a rollback can't go back across one, since the
+ * host copies here aren't in a snapshot (src/game/netstate.c). */
+unsigned gdl_model_setups;
+
 void SetupModel(int model, char *name)
 {
     PBGLOBAL *pbg_p = pbg;
@@ -126,6 +131,13 @@ void SetupModel(int model, char *name)
     unsigned int i;
     int j;
 
+    {
+        /* Rollback: a load can't be gone back across; first every pad
+         * before it must be the real one (src/game/rollback.c). */
+        void gdl_rollback_barrier(void);
+        gdl_rollback_barrier();
+    }
+    gdl_model_setups++;
     if (model < 0 || model >= GDL_MODEL_SLOTS) {
         printf("gdl: SetupModel: model %d out of range\n", model);
         return;
@@ -184,7 +196,51 @@ void SetupModel(int model, char *name)
 
     slots[model].blob = blob;
     slots[model].header = mh;
+    if (model < 0x15) {
+        /* Rollback (src/game/netstate.c): the game writes these in play. */
+        void gdl_netstate_host_block(int id, void *p, size_t n); /* netstate_mark.c */
+        gdl_netstate_host_block(8 + 2 * model, mh, sizeof(*mh));
+        gdl_netstate_host_block(9 + 2 * model, mh->romobjs,
+                                (size_t)(mh->romobj_cnt ? mh->romobj_cnt : 1) * gdl_layout_ROMOBJECT.hsize);
+        if (getenv("GDL_NETSTATE_ROMTEX")) /* an experiment */
+            gdl_netstate_host_block(40 + model, mh->romtexs,
+                                    (size_t)(mh->romtex_cnt ? mh->romtex_cnt : 1) * gdl_layout_ROMTEX.hsize);
+    }
     slots[model].romobjs = mh->romobjs;
     slots[model].romtexs = mh->romtexs;
     info->header = mh;
+}
+
+/* Rollback (src/game/netstate.c): model i's texture bits (a byte per ROM
+ * texture, which page it was loaded on), which the draw keeps in step with
+ * the texture manager, so a restore leaves them as they are. 0 when slot i
+ * holds no model this file set up. */
+int gdl_model_texbits(int i, unsigned char **p, unsigned *n)
+{
+    MBV_MODELINFO *info;
+
+    if (i < 0 || i >= 0x15 || !pbg)
+        return 0;
+    info = &MODELS(pbg)->info[i];
+    if (!info->header || info->header != slots[i].header || !slots[i].header->texbits)
+        return 0;
+    *p = slots[i].header->texbits;
+    *n = slots[i].header->romtex_cnt;
+    return 1;
+}
+
+/* Rollback: where model i's header holds its texture table (texinfo, the
+ * texture manager's video-space nodes, made again when the model's
+ * textures are set up again), which a restore leaves as it is. 0 when slot
+ * i holds no model this file set up. */
+void *gdl_model_texinfo_at(int i)
+{
+    MBV_MODELINFO *info;
+
+    if (i < 0 || i >= 0x15 || !pbg)
+        return 0;
+    info = &MODELS(pbg)->info[i];
+    if (!info->header || info->header != slots[i].header)
+        return 0;
+    return &slots[i].header->texinfo;
 }

@@ -81,17 +81,19 @@ tracked tree.
 ## The game's data from your default.xbe
 
 The game's code comes with tables of numbers and pointers (`.data` and
-`.rdata`) that are part of the original game. They are not meant to be in
-the public source or in the release downloads. Instead, the game will make
-them from the player's own `default.xbe` on its first run, check that every
-table comes out byte for byte the same as the original, and keep the
-result for later starts. The released `gdl.exe` and `gdl.nro` hold no game
-data.
+`.rdata`) that are part of the original game. Neither this source nor the
+release downloads hold their values: the tables are built with zeros in
+place of every value, and the game fills them from your own `default.xbe`
+each time it starts, after checking it is the US release. That takes under
+a second, and nothing is written out. The released `gdl.exe` and `gdl.nro`
+are built this way too.
 
-Where it stands: this is being finished. Until it lands, the tables still
-come from the decomp's own sources at build time, so the private
-repositories build as before, and the public source and the first release
-wait for it. This section will give the details once it's in.
+Nothing needs doing for it. A checkout whose `decomp/` has no `src/rdata`
+(this public one) builds the game this way by default
+(`-DGDL_DATA_AT_RUNTIME=ON`); the tables' layouts, without their values,
+are in `datarun/` and `decomp/config/xbox/data_recipes/`. The details,
+and the checks that every value lands where the original had it, are in
+[data-at-runtime.md](data-at-runtime.md).
 
 ## Build for Windows
 
@@ -126,8 +128,9 @@ $env:GDL_DISC_DIR = "C:\path\to\gdl-port\assets\disc"
 C:\path\to\gdl-port\build\pc64\RelWithDebInfo\gdl.exe
 ```
 
-Run it from a folder of your choice: the log files and any crash report
-land in the current folder. Alt+Enter or F11 toggles fullscreen; close the
+Run it from a folder of your choice. Any crash report and the other run
+files land in the settings folder, `%APPDATA%\gdl-port\gdl\`, where Report
+a problem finds them (docs/report.md). Alt+Enter or F11 toggles fullscreen; close the
 window to quit. Settings and saves live in `%APPDATA%\gdl-port\gdl\`.
 Every setting is in [pc-settings.md](pc-settings.md), and running and
 debugging pc64 (headless runs, crash reports, AddressSanitizer) is in
@@ -204,16 +207,18 @@ network with `nxlink` are in
 
 ## Other builds
 
-These are for development; each has its own build folder and doc.
+These are for development, except the Linux one, which is released too;
+each has its own build folder and doc.
 
 | Build | Configure | Doc |
 | --- | --- | --- |
+| Linux and the Steam Deck (`gdl`, `gdl-launcher`, a `.tar.gz`) | `-DGDL_GAME_C=ON -DGDL_DATA_AT_RUNTIME=ON` on Linux or WSL; `tools/scripts/linux_sysroot.py --configure` for a playable one without sudo | [linux.md](linux.md) |
 | `gdlrc.nro`: the game's x86 recompiled to C, on the Switch | `-DGDL_RECOMP=ON` on the Switch line | [recomp.md](recomp.md) |
 | `gdlrc.exe`: the recompiled game on 64-bit Windows | `-A x64 -DGDL_RECOMP=ON`, target `gdlrc` | [recomp.md](recomp.md#64-bit-windows-gdlrcexe) |
 | Win32 boot path with the recompiled C | `-A Win32 -DGDL_RECOMP=ON` | [recomp.md](recomp.md#on-the-win32-boot-path) |
 | Functional C on the boot path | `-DGDL_FUNCTIONAL_C=ON` | [functional-c-experiment.md](functional-c-experiment.md) |
 | Against another gdl-decomp checkout | `-DGDL_DECOMP_DIR=<path>` | `CMakeLists.txt` |
-| A release (version, update mode, `tools/release.py`) | `-DGDL_VERSION=<version>` on the pc64 and Switch lines | [updater.md](updater.md#releasing) |
+| A release (version, update mode, `tools/release.py`) | `-DGDL_VERSION=<version>` on the pc64, Switch and Linux lines | [updater.md](updater.md#releasing) |
 
 `gdlrc.nro` and `gdlrc.exe` are made from your own `default.xbe`, so they
 contain game code: keep them on your PC and SD card, and never share them.
@@ -241,6 +246,11 @@ rest.
 | `build/` | Build output | no |
 
 ## Contributing
+
+For now the project takes issues, not pull requests:
+[CONTRIBUTING.md](../CONTRIBUTING.md) says how to report a problem and the
+rules for anything you build or share. To build it yourself, follow this page
+(Windows and the Switch) or [linux.md](linux.md).
 
 Once per clone, enable the hooks that keep personal details and game files
 out of commits:

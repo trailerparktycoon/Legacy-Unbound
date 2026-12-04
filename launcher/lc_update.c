@@ -17,6 +17,13 @@
 #include <unistd.h>
 #define SEP "/"
 #endif
+#ifdef __APPLE__
+#include <errno.h>
+#include <removefile.h>
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
+#endif
 
 /* tools/release.py's PC files; the release's gdl.nro and SHA256SUMS are
  * not installed. */
@@ -29,8 +36,11 @@ const char *lc_update_off(void)
 {
     const char *on = gdl_setting("GDL_UPDATE_CHECK");
 
-#ifndef _WIN32
-    return "updates are for the Windows build";
+#if defined(__APPLE__)
+    if (!lc_app_bundle()[0])
+        return "updates are for the app (" LC_MAC_APP "), not a build folder";
+#elif !defined(_WIN32) && !defined(__linux__)
+    return "updates are for the Windows and Linux builds";
 #endif
     if (!gdl_version_is_release(gdl_update_current()))
         return "this is a dev build (GDL_VERSION=dev), which never updates";
@@ -100,11 +110,67 @@ static void clear_update_dir(void)
 #endif
 }
 
+#ifdef __APPLE__
+/* macOS (docs/macos.md): a release carries the whole app as one zip
+ * (LC_MAC_ASSET, made by package_macos.py with ditto). It is downloaded
+ * and checked into a folder beside the app, unpacked there with ditto,
+ * and swapped in for the running app, which goes aside as <app>.old until
+ * the new launcher's first start removes it. The bundle is renamed, never
+ * written into, so its signature stays whole. */
+static const char *mac_stage(void)
+{
+    static char d[1100];
+    char parent[1024];
+    size_t n;
+
+    snprintf(parent, sizeof parent, "%s", lc_app_bundle());
+    n = strlen(parent);
+    while (n > 0 && parent[n - 1] != '/')
+        n--;
+    parent[n > 1 ? n - 1 : n] = 0;
+    snprintf(d, sizeof d, "%s/.legacy-unbound-update", parent);
+    return d;
+}
+
+static void rm_tree(const char *p)
+{
+    removefile(p, NULL, REMOVEFILE_RECURSIVE);
+}
+
+static int run_wait(const char *exe, char *const argv[])
+{
+    pid_t pid;
+    int st = 0;
+
+    if (posix_spawn(&pid, exe, NULL, NULL, argv, environ) != 0)
+        return -1;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+        ;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+#endif
+
 void lc_update_cleanup(void)
 {
     char p[1200];
     int i, tries;
 
+#ifdef __APPLE__
+    if (lc_app_bundle()[0]) {
+        snprintf(p, sizeof p, "%s.old", lc_app_bundle());
+        rm_tree(p);
+        rm_tree(mac_stage());
+    }
+    (void)i;
+    (void)tries;
+    return;
+#endif
+#ifdef __linux__
+    /* The Linux build swaps everything in at once and leaves nothing
+     * running from the old files (gdl_update_linux_apply). */
+    gdl_update_linux_cleanup(lc_exe_dir());
+    return;
+#endif
     for (i = 0; lc_update_files[i]; i++) {
         path_in(p, sizeof p, lc_exe_dir(), lc_update_files[i]);
         snprintf(p + strlen(p), sizeof p - strlen(p), ".old");
@@ -161,8 +227,81 @@ static int fail(LcUpdate *u, const char *why)
     return -1;
 }
 
+#ifdef __APPLE__
+static int mac_fail(LcUpdate *u, const char *why)
+{
+    snprintf(u->err, sizeof u->err, "%s", why);
+    rm_tree(mac_stage());
+    u->state = LU_FAILED;
+    return -1;
+}
+
+static int mac_apply(LcUpdate *u)
+{
+    const char *token = gdl_update_token(user_dir());
+    const char *app = lc_app_bundle();
+    char zip[1200], out[1200], fresh[1300], old[1100], probe[1400], why[512];
+    char *sums;
+
+    if (!app[0])
+        return mac_fail(u, "the launcher isn't running from " LC_MAC_APP "; get the release by hand");
+    if (lc_update_notify_only())
+        return mac_fail(u, "updates are set to notify only ([update] mode); get it from the release page");
+    if (!gdl_release_asset(&u->rel, LC_MAC_ASSET))
+        return mac_fail(u, "the release has no " LC_MAC_ASSET);
+    u->files = 1;
+    u->file = 1;
+    sums = gdl_update_fetch_sums(&u->rel, token, u->err, (int)sizeof u->err);
+    if (!sums) {
+        snprintf(why, sizeof why, "%s", u->err);
+        return mac_fail(u, why);
+    }
+    /* 1. The zip, checked against SHA256SUMS, then unpacked beside the
+     *    app (the same volume, so the swap is a rename). */
+    rm_tree(mac_stage());
+    mkdir(mac_stage(), 0755);
+    snprintf(zip, sizeof zip, "%s/%s", mac_stage(), LC_MAC_ASSET);
+    snprintf(out, sizeof out, "%s/x", mac_stage());
+    if (gdl_update_download(&u->rel, sums, LC_MAC_ASSET, zip, token, progress, u, why, (int)sizeof why) != 0) {
+        free(sums);
+        snprintf(u->err, sizeof u->err, "%s; nothing was changed", why);
+        snprintf(why, sizeof why, "%s", u->err);
+        return mac_fail(u, why);
+    }
+    free(sums);
+    {
+        char *argv[] = {"ditto", "-x", "-k", zip, out, NULL};
+        if (run_wait("/usr/bin/ditto", argv) != 0)
+            return mac_fail(u, "couldn't unpack " LC_MAC_ASSET "; nothing was changed");
+    }
+    snprintf(fresh, sizeof fresh, "%s/" LC_MAC_APP, out);
+    snprintf(probe, sizeof probe, "%s/Contents/MacOS/gdl-launcher", fresh);
+    if (!exists(probe))
+        return mac_fail(u, LC_MAC_ASSET " holds no " LC_MAC_APP "; nothing was changed");
+    /* 2. The running app aside, the new one in its place; a failure puts
+     *    the old one back. */
+    snprintf(old, sizeof old, "%s.old", app);
+    rm_tree(old);
+    if (rename(app, old) != 0)
+        return mac_fail(u, "couldn't move the app aside; nothing was changed");
+    if (rename(fresh, app) != 0) {
+        rename(old, app);
+        return mac_fail(u, "couldn't put the new app in place; the old one was put back");
+    }
+    rm_tree(mac_stage());
+    snprintf(u->applied, sizeof u->applied, "%s", LC_MAC_APP);
+    u->state = LU_DONE;
+    return 0;
+}
+#endif
+
 int lc_update_apply(LcUpdate *u)
 {
+#ifdef __APPLE__
+    u->state = LU_APPLYING;
+    u->err[0] = u->applied[0] = 0;
+    return mac_apply(u);
+#else
     const char *token = gdl_update_token(user_dir());
     const char *names[16];
     char *sums;
@@ -173,6 +312,20 @@ int lc_update_apply(LcUpdate *u)
     u->err[0] = u->applied[0] = 0;
     if (lc_update_notify_only())
         return fail(u, "updates are set to notify only ([update] mode); get it from the release page");
+#ifdef __linux__
+    /* One tarball, unpacked and swapped in as a whole (src/update/update_linux.c). */
+    u->files = 1;
+    u->file = 1;
+    u->got = 0;
+    u->total = -1;
+    if (gdl_update_linux_apply(&u->rel, lc_exe_dir(), token, progress, u, u->applied, (int)sizeof u->applied, u->err,
+                               (int)sizeof u->err) != 0) {
+        u->state = LU_FAILED;
+        return -1;
+    }
+    u->state = LU_DONE;
+    return 0;
+#endif
     for (i = 0; lc_update_files[i] && n < 16; i++)
         if (gdl_release_asset(&u->rel, lc_update_files[i]))
             names[n++] = lc_update_files[i];
@@ -241,6 +394,7 @@ int lc_update_apply(LcUpdate *u)
     clear_update_dir();
     u->state = LU_DONE;
     return 0;
+#endif
 }
 
 int lc_update_restart(char *err, int errsz)
@@ -261,6 +415,42 @@ int lc_update_restart(char *err, int errsz)
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    return 0;
+#elif defined(__APPLE__)
+    /* The new app's launcher, from the same path the swap put it at. */
+    char exe[1200];
+    char *argv[2];
+    pid_t pid;
+    int rc;
+
+    snprintf(exe, sizeof exe, "%s/Contents/MacOS/gdl-launcher", lc_app_bundle());
+    if (!lc_app_bundle()[0] || !exists(exe)) {
+        snprintf(err, (size_t)errsz, "Start the launcher again to use the new version.");
+        return -1;
+    }
+    argv[0] = exe;
+    argv[1] = NULL;
+    rc = posix_spawn(&pid, exe, NULL, NULL, argv, environ);
+    if (rc != 0) {
+        snprintf(err, (size_t)errsz, "Couldn't start %s (%s). Start it again by hand.", exe, strerror(rc));
+        return -1;
+    }
+    return 0;
+#elif defined(__linux__)
+    char exe[1100];
+    pid_t pid;
+
+    path_in(exe, sizeof exe, lc_exe_dir(), "gdl-launcher");
+    pid = fork();
+    if (pid == 0) {
+        if (chdir(lc_exe_dir()) == 0)
+            execl(exe, exe, (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0) {
+        snprintf(err, (size_t)errsz, "Couldn't start %s. Start it again by hand.", exe);
+        return -1;
+    }
     return 0;
 #else
     snprintf(err, (size_t)errsz, "Start the launcher again to use the new version.");

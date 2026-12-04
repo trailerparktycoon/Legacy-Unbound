@@ -64,7 +64,15 @@ static void gen_vs(Buf *b, const GdlShaderKey *k)
     put(b, "out vec4 v_dif, v_spc;\nout float v_fog;\n");
     for (i = 0; i < ntex; i++)
         put(b, "out vec4 v_t%d;\n", i);
+    if (k->tex0_slots)
+        put(b, "uniform int u_vbase;\nuniform int u_rstart[%d], u_rslot[%d];\nflat out int v_slot;\n", GDL_TEX0_RUNS,
+            GDL_TEX0_RUNS);
     put(b, "void main() {\n");
+    if (k->tex0_slots) {
+        /* the run this vertex's draw is in, and its texture's slot */
+        put(b, "  int vid = gl_VertexID - u_vbase;\n  v_slot = u_rslot[0];\n");
+        put(b, "  for (int i = 1; i < %d; i++)\n    if (vid >= u_rstart[i]) v_slot = u_rslot[i];\n", GDL_TEX0_RUNS);
+    }
     put(b, "  vec4 dif = %s;\n", lay.diffuse_off >= 0 ? "a_dif.zyxw" : "vec4(1.0)");
     put(b, "  vec4 spc = %s;\n", lay.specular_off >= 0 ? "a_spc.zyxw" : "vec4(0.0)");
     put(b, "  vec3 ep = vec3(0.0);\n");
@@ -219,12 +227,25 @@ static void gen_fs(Buf *b, const GdlShaderKey *k)
     for (s = 0; s < GDL_MAX_STAGES; s++)
         if (k->stage[s].has_tex)
             put(b, "uniform sampler2D u_tex%d;\n", s);
+    if (k->tex0_slots) {
+        put(b, "flat in int v_slot;\n");
+        for (i = 1; i < GDL_TEX0_SLOTS; i++)
+            put(b, "uniform sampler2D u_tex0s%d;\n", i);
+    }
     put(b, "out vec4 o_color;\nvoid main() {\n  vec4 cur = v_dif, tmp = vec4(0.0), a0, a1, a2, r;\n");
     for (s = 0; s < GDL_MAX_STAGES; s++) {
         const GdlStageKey *st = &k->stage[s];
         if (!st->colorop)
             break;
-        if (st->has_tex)
+        if (st->has_tex && s == 0 && k->tex0_slots) {
+            /* derivatives outside the branches: the slot can differ
+             * between neighbouring pixels, and the mip choice must not */
+            put(b, "  vec2 uv0 = v_t%d.xy, gx0 = dFdx(uv0), gy0 = dFdy(uv0);\n  vec4 t0;\n", st->texcoord);
+            put(b, "  if (v_slot == 0) t0 = textureGrad(u_tex0, uv0, gx0, gy0);\n");
+            for (i = 1; i < GDL_TEX0_SLOTS; i++)
+                put(b, "  else if (v_slot == %d) t0 = textureGrad(u_tex0s%d, uv0, gx0, gy0);\n", i, i);
+            put(b, "  else t0 = vec4(1.0);\n");
+        } else if (st->has_tex)
             put(b, "  vec4 t%d = texture(u_tex%d, v_t%d.xy);\n", s, s, st->texcoord);
         else
             put(b, "  vec4 t%d = vec4(1.0);\n", s);

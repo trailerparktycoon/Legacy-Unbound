@@ -7,6 +7,10 @@ builds of `gdl.exe` (pc64) and `gdl.nro` ship with none of them: with
 `GDL_DATA_AT_RUNTIME` the tables are compiled with zeros where the values
 were, and the game fills them from the player's `default.xbe` at start-up.
 
+The public tree builds this way with nothing from the player at build
+time: src/data from the decomp's recipes, src/rdata from `datarun/`,
+which tools/publish/export.py writes there (below, "The public tree").
+
 ## Building without the units
 
 `tools/scripts/gen_game.py` copies the decomp into `build/<dir>/gen` and
@@ -119,3 +123,28 @@ fill functions and says which mode the units were made in.
 ci.py doesn't build the runtime mode itself: a second pc64 game build would
 take as long as the first, and `GDL_DATA_VERIFY` already checks every row
 the runtime build would use. Build it as above before a release.
+
+## The public tree
+
+The public repository's decomp has neither src/data nor src/rdata. src/data
+comes from the decomp's recipes as above, which need no XBE in runtime
+mode. src/rdata has no recipes, and generating it (rdataunit.py) needs the
+DIA2Dump dumps of `shell3D.pdb`, so the public tree carries the rdata
+units already converted instead: `datarun/src/rdata/...`, exactly what
+`gen_game.py --data-at-runtime` makes from the committed units, every
+value a `GDL_XBE_VALUE` and every fill row an Xbox address. They hold the
+same as the tables compiled into a release `gdl.exe`, no more.
+
+- `tools/publish/export.py` writes them on every export (`datarun_dir` in
+  `publish.jsonc`, while `rdata_tables` is excluded): it runs the
+  exported tree's own `gen_game.py --data-at-runtime` over the exported
+  decomp plus the committed rdata units, keeps the units the public
+  splits.txt names, and fails unless `datagen.py --audit` (with the XBE
+  when the machine has one) finds no value, game text or `.data` words in
+  them.
+- `gen_game.py` takes a unit from `datarun/` when the decomp lacks it and
+  the build is a runtime one, as it is; a normal build refuses with the
+  flag to set.
+- CMake defaults `GDL_DATA_AT_RUNTIME` to on when `datarun/src/rdata`
+  exists and `decomp/src/rdata` doesn't, so the public tree's documented
+  build commands need no extra flag.

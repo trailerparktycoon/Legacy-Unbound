@@ -20,6 +20,10 @@ int gdl_host_list(const char *dir, int (*fn)(const char *name, int is_dir, void 
 /* Appends name to dir/, matching an existing entry case-insensitively, so
  * Xbox paths work on case-sensitive hosts. Returns 1 if the entry exists. */
 int gdl_host_join_ci(char *out, size_t n, const char *dir, const char *name);
+/* gdl_host_join_ci for a folder that never changes (the disc): each
+ * folder is listed once and kept, so a name costs no file system call
+ * after that. Not thread-safe: the caller serialises. */
+int gdl_host_join_ro(char *out, size_t n, const char *dir, const char *name);
 int gdl_host_seek(FILE *f, int64_t pos);
 int64_t gdl_host_size(FILE *f);
 
@@ -68,6 +72,10 @@ int gdl_xapi_resolve(const char *xbox_path, GdlPath *out);
 int gdl_host_copy(const char *from, const char *to);
 void gdl_host_sync(FILE *f);
 int gdl_host_commit(const char *tmp, const char *path, const char *bak);
+/* Goes up whenever the port changes a save or the user folder (file.c,
+ * save.c), so save.c's list of saves knows when to read the folder again. */
+unsigned gdl_xapi_saves_generation(void);
+void gdl_xapi_saves_changed(void);
 const char *gdl_xapi_user_dir(void);
 GdlXiso *gdl_xapi_disc_image(void);
 

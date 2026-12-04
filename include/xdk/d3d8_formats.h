@@ -118,6 +118,10 @@ uint32_t gdl_texfmt_level_size(uint32_t fmt, int w, int h);
  * bad arguments or a swizzled size that is not a power of two. */
 int gdl_texfmt_decode(uint32_t fmt, const void *src, int w, int h, int pitch,
                       const uint32_t *palette_argb, uint32_t *rgba_out);
+/* The same, a texel at a time through the generic decoder: for checking
+ * the fast paths (texfmt_test.c). */
+int gdl_texfmt_decode_reference(uint32_t fmt, const void *src, int w, int h, int pitch,
+                                const uint32_t *palette_argb, uint32_t *rgba_out);
 
 /* Name without the D3DFMT_ prefix ("A8R8G8B8", "LIN_L8", "DXT3"), or NULL
  * for an unknown code. Shared codes give DXT1, DXT3 and DXT5. */

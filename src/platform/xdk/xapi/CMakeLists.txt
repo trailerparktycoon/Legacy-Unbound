@@ -3,11 +3,14 @@ add_library(gdl_xdk_xapi STATIC
   file.c
   hostfs.c
   net.c
+  net_sim.c
   net_wire.c
   os.c
   pad.c
   bindings.c
+  charrec.c
   save.c
+  savestore.c
   timer.c
   xiso.c)
 gdl_target_defaults(gdl_xdk_xapi)
@@ -17,8 +20,17 @@ target_link_libraries(gdl_xdk_xapi PUBLIC gdl_platform)
 # LAN play (net.c): the build both ends must share, from the port's and the
 # decomp's commits when this was configured.
 find_package(Git QUIET)
-set(GDL_NET_BUILD "unknown")
-if(GIT_FOUND)
+# -DGDL_NET_BUILD=<port>/<decomp> when this git can't read the checkout:
+# WSL's git on a Windows worktree, whose .git names a Windows path
+# (tools/scripts/linux_sysroot.py passes it). A build that says "unknown"
+# can't join or host a session with any other build.
+set(GDL_NET_BUILD "" CACHE STRING "LAN build id <port rev>/<decomp rev>; empty: from git")
+if(GDL_NET_BUILD)
+  set(GDL_NET_BUILD_ID "${GDL_NET_BUILD}")
+else()
+  set(GDL_NET_BUILD_ID "unknown")
+endif()
+if(GIT_FOUND AND NOT GDL_NET_BUILD)
   execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=10 HEAD
                   WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" OUTPUT_VARIABLE gdl_port_rev
                   OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
@@ -26,10 +38,14 @@ if(GIT_FOUND)
                   WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/decomp" OUTPUT_VARIABLE gdl_decomp_rev
                   OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
   if(gdl_port_rev AND gdl_decomp_rev)
-    set(GDL_NET_BUILD "${gdl_port_rev}/${gdl_decomp_rev}")
+    set(GDL_NET_BUILD_ID "${gdl_port_rev}/${gdl_decomp_rev}")
   endif()
 endif()
-set_source_files_properties(net.c PROPERTIES COMPILE_DEFINITIONS "GDL_NET_BUILD=\"${GDL_NET_BUILD}\"")
+if(GDL_NET_BUILD_ID STREQUAL "unknown")
+  message(WARNING "gdl: no build id (git couldn't read this checkout): netplay only with other "
+                  "\"unknown\" builds; pass -DGDL_NET_BUILD=<port rev>/<decomp rev>")
+endif()
+set_source_files_properties(net.c PROPERTIES COMPILE_DEFINITIONS "GDL_NET_BUILD=\"${GDL_NET_BUILD_ID}\"")
 if(WIN32)
   target_link_libraries(gdl_xdk_xapi PUBLIC ws2_32)
 endif()
@@ -64,6 +80,10 @@ foreach(mode dir image)
   set_tests_properties(xapi_file_${mode} PROPERTIES ENVIRONMENT "GDL_HEADLESS=1;SDL_AUDIODRIVER=dummy")
 endforeach()
 gdl_xapi_test(save)
+# A character from another console: its checks (charrec.c).
+gdl_xapi_test(charrec)
+# A session's saves in memory, saved only by their owner (savestore.c).
+gdl_xapi_test(store)
 # LAN play's packets: protocol 2's header and the 1,200-byte cap (net_wire.c).
 gdl_xapi_test(net)
 gdl_xapi_test(timer)

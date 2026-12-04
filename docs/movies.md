@@ -105,9 +105,17 @@ Movies play in sessions too, on every console, in lockstep
   sound.
 - The game's state doesn't change in the loop beyond the controls, which
   are the same everywhere, so the state hashes still match after it.
-- A headless session without `GDL_MOVIES` skips every movie at once, as
-  before, so the netplay tests' frame counts are as they were. Both
-  consoles of a headless test must agree on `GDL_MOVIES`.
+- Whether movies play at all is the host's setting, for every console in
+  the session (docs/netplay.md, "Settings every console shares"): the
+  host's `GDL_MOVIES` goes to each joiner in the welcome. When the host
+  skips them (`movies = 0`, or headless without `GDL_MOVIES`) every console
+  skips every movie at once; when it plays them every console runs the
+  movie's frames as above, whatever its own setting, so the consoles can't
+  come apart over it. A headless session without `GDL_MOVIES` on the host
+  still skips every movie at once, so the netplay tests' frame counts are
+  as they were. (Before this, a host with movies and a joiner without
+  `GDL_MOVIES` headless came apart at the first state check after the
+  first movie, frame 30.)
 
 `tools/scripts/net_movie_test.py` runs two headless pc64 peers on
 localhost through a movie with the barrier and with a skip.

@@ -68,9 +68,9 @@ int any_level(int mask);
 #define AUDIO_STALL_US 500000 /* no progress for this long: the clock alone */
 #define AUDIO_CARRY_US 100000 /* how far the clock carries the audio position */
 
-static int movies_on(const char *name)
+/* s: GDL_MOVIES, or in a session the session's (the host's). */
+static int movies_on(const char *name, const char *s)
 {
-    const char *s = gdl_setting("GDL_MOVIES");
     size_t n = strlen(name);
 
     if (!s || !*s)
@@ -248,6 +248,7 @@ void PlayVQMovie(char *strFilename)
 {
     const char *name = strFilename ? strFilename : "";
     int net = gdl_net_active();
+    const char *session = net ? gdl_net_movies() : NULL;
     char path[300];
     GdlMovie *m = NULL;
     GdlMovieInfo info;
@@ -269,13 +270,17 @@ void PlayVQMovie(char *strFilename)
     if (skip_held(MOVIE_SKIP_START))
         return;
     snprintf(path, sizeof(path), "d:\\MOVIES\\%s.wmv", name);
-    /* A headless session (two test runs) without GDL_MOVIES: at once on
-     * every console, as the port always ran them. */
-    if (net && gdl_config.headless && !setting_set("GDL_MOVIES")) {
+    /* In a session the host's movies setting is every console's
+     * (net_sim.h): skipped, every console goes on at once. */
+    if (session && strcmp(session, "skip") == 0) {
+        fprintf(stderr, "gdl: movie %s skipped (the session skips movies: the host's setting)\n", path);
+        return;
+    }
+    if (net && !session && gdl_config.headless && !setting_set("GDL_MOVIES")) {
         fprintf(stderr, "gdl: movie %s skipped (headless; GDL_MOVIES unset)\n", path);
         return;
     }
-    if (!movies_on(name)) {
+    if (!movies_on(name, session ? session : gdl_setting("GDL_MOVIES"))) {
         why = "GDL_MOVIES";
     } else {
         /* A test aid: GDL_MOVIE_AS=<name> plays that movie wherever the

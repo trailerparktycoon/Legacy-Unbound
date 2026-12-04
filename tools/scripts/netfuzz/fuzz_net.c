@@ -33,6 +33,10 @@ const char *gdl_setting(const char *env)
 {
     return getenv(env);
 }
+const char *gdl_config_path(void)
+{
+    return ""; /* no gdl.ini: the last good server isn't kept */
+}
 int gdl_platform_poll(void)
 {
     return 1;

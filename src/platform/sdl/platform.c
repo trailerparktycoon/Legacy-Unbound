@@ -1,13 +1,26 @@
+#include "gdl_gamescope.h"
+#include "gdl_loadstats.h"
 #include "gdl_platform.h"
 #include "gdl_net.h"
+#include "gdl_rt.h"
 
 #include <SDL.h>
+#ifdef __APPLE__
+#include <SDL_syswm.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #ifdef __SWITCH__
 #include "../switch/nx_platform.h"
+#endif
+#ifdef __APPLE__
+/* mac_vsync.c */
+int gdl_mac_vsync_start(SDL_Window *win);
+void gdl_mac_vsync_stop(void);
 #endif
 
 static SDL_Window *window;
@@ -71,11 +84,29 @@ static int open_window(void)
 {
     Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE;
     int w = gdl_config.width, h = gdl_config.height;
+    const char *whole_screen = NULL;
 
 #ifdef __SWITCH__
     /* The whole screen, at the mode the console starts in; docking
      * resizes it (handle_host). */
     gdl_nx_screen_size(&w, &h);
+#endif
+#ifdef __linux__
+    /* gamescope (the Steam Deck's Game Mode) shows one app on the whole
+     * screen and scales a smaller window up: desktop fullscreen at the
+     * display's size there, and on the Deck's own screen, unless the
+     * settings ask for a size or GDL_FULLSCREEN is set (gdl_gamescope.h).
+     * Not written to gdl.ini. */
+    if (!gdl_config.headless && !gdl_config.fullscreen && w <= 0 && h <= 0 &&
+        !(getenv("GDL_FULLSCREEN") && *getenv("GDL_FULLSCREEN")))
+        whole_screen = gdl_gamescope();
+    if (whole_screen) {
+        SDL_Rect r;
+        if (SDL_GetDisplayBounds(0, &r) == 0 && r.w > 0 && r.h > 0) {
+            w = r.w;
+            h = r.h;
+        }
+    }
 #endif
     if (gdl_config.headless)
         flags |= SDL_WINDOW_HIDDEN;
@@ -107,10 +138,56 @@ static int open_window(void)
     }
     /* Headless runs are paced by the fixed clock, not by vsync. */
     SDL_GL_SetSwapInterval(gdl_config.headless ? 0 : 1);
-    if (gdl_config.fullscreen)
+    if (gdl_config.fullscreen || whole_screen)
         gdl_platform_set_fullscreen(1);
+    if (whole_screen) {
+        SDL_GL_GetDrawableSize(window, &w, &h);
+        fprintf(stderr, "gdl: %s: fullscreen at %dx%d\n", whole_screen, w, h);
+    }
     return gdl_gl_init();
 }
+
+#ifdef __APPLE__
+/* The NSWindow, for its own fullscreen (a Space of its own): the green
+ * button, Cmd+Ctrl+F and the Window menu's item put the window there
+ * without SDL's fullscreen flag. */
+static id mac_nswindow(void)
+{
+    SDL_SysWMinfo wm;
+
+    SDL_VERSION(&wm.version);
+    if (!window || !SDL_GetWindowWMInfo(window, &wm) || wm.subsystem != SDL_SYSWM_COCOA)
+        return NULL;
+    return (id)wm.info.cocoa.window;
+}
+
+static int mac_native_fullscreen(void)
+{
+    id w = mac_nswindow();
+    unsigned long mask;
+
+    if (!w)
+        return 0;
+    mask = ((unsigned long (*)(id, SEL))objc_msgSend)(w, sel_registerName("styleMask"));
+    return (mask & (1ul << 14)) != 0; /* NSWindowStyleMaskFullScreen */
+}
+
+/* After each resize: take the window's own state, so the next toggle
+ * leaves fullscreen and the pointer is hidden there as with the keys. */
+static void mac_sync_fullscreen(void)
+{
+    int on;
+
+    if (gdl_config.headless || (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP))
+        return;
+    on = mac_native_fullscreen();
+    if (on == fullscreen)
+        return;
+    fullscreen = on;
+    SDL_ShowCursor(on ? SDL_DISABLE : SDL_ENABLE);
+    fprintf(stderr, "gdl: fullscreen %s (the Mac's own)\n", on ? "on" : "off");
+}
+#endif
 
 void gdl_platform_set_fullscreen(int on)
 {
@@ -125,6 +202,13 @@ void gdl_platform_set_fullscreen(int on)
             SDL_SetWindowSize(window, r.w, r.h);
         else if (!on)
             SDL_SetWindowSize(window, window_w, window_h);
+#ifdef __APPLE__
+    } else if (!on && mac_native_fullscreen() &&
+               !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP)) {
+        /* In the Mac's own fullscreen, which SDL doesn't know it is in. */
+        id w = mac_nswindow();
+        ((void (*)(id, SEL, id))objc_msgSend)(w, sel_registerName("toggleFullScreen:"), NULL);
+#endif
     } else if (SDL_SetWindowFullscreen(window, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0) {
         fprintf(stderr, "gdl: fullscreen: %s\n", SDL_GetError());
         return;
@@ -146,6 +230,7 @@ int gdl_platform_fullscreen(void)
 
 uint64_t gdl_platform_set_vsync(int on)
 {
+    gdl_rt_release(); /* the swap interval is the context's */
     SDL_DisplayMode mode;
     uint64_t period = 0;
     int hz = 0, n = 0;
@@ -182,6 +267,13 @@ uint64_t gdl_platform_set_vsync(int on)
     if (period)
         gdl_nx_vsync_start();
 #endif
+#ifdef __APPLE__
+    /* The same from a display link (mac_vsync.c). */
+    if (period)
+        gdl_mac_vsync_start(window);
+    else
+        gdl_mac_vsync_stop();
+#endif
     gdl_clock_set_vsync(period);
     return period;
 }
@@ -191,9 +283,23 @@ int gdl_platform_init(void)
     if (gdl_config.headless) {
         /* Before SDL_Init: dummy audio, and no pads or haptics opened. */
         SDL_SetHint(SDL_HINT_AUDIODRIVER, "dummy");
+#ifdef __APPLE__
+        /* The hidden window's app takes no focus and has no Dock icon
+         * (docs/macos.md). */
+        SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+#endif
     }
     /* Alt+Tab out of fullscreen leaves the game where it is. */
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+#ifdef __APPLE__
+    /* A swap after a resize updates the GL context on the main thread; from
+     * the render thread SDL would wait for the main thread there, while the
+     * main thread waits for the render thread's frame: any resize (the
+     * fullscreen keys, the green button, dragging the window's edge) hung
+     * the game. Asynchronously, the update lands on the main thread's next
+     * event poll. */
+    SDL_SetHint(SDL_HINT_MAC_OPENGL_ASYNC_DISPATCH, "1");
+#endif
 #ifdef __SWITCH__
     gdl_nx_applet_init();
 #endif
@@ -206,6 +312,7 @@ int gdl_platform_init(void)
     }
     if (!gdl_config.headless)
         SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+    gdl_vpad_init();
     open_audio();
     /* After the GL context and audio, whose drivers may set their own. */
     gdl_fpu_init();
@@ -289,6 +396,7 @@ static void check_freeze(void)
         printf("gdl: frozen %llu ms with no applet message; the clock skips it\n",
                (unsigned long long)(us / 1000));
         gdl_clock_skip_us(us - 1000000u / GDL_FRAME_RATE);
+        gdl_timer_clock_skipped(us - 1000000u / GDL_FRAME_RATE);
         gdl_nx_rumble_resume();
         /* It may have been a sleep: a session's socket is made again. */
         gdl_net_wake();
@@ -336,29 +444,87 @@ static int handle_host(void)
 }
 #endif
 
-/* Alt+Enter (either Alt, either Enter) and F11. */
+/* Alt+Enter (either Alt, either Enter) and F11. On a Mac, Cmd+Ctrl+F is
+ * SDL's Window menu item, the Mac's own fullscreen (as the green button);
+ * the menu is greyed out in SDL's fullscreen, so the key comes here then
+ * and leaves it. */
 static int is_fullscreen_key(const SDL_KeyboardEvent *k)
 {
     SDL_Keycode sym = k->keysym.sym;
 
     if (sym == SDLK_F11)
         return 1;
+#ifdef __APPLE__
+    if (sym == SDLK_f && (k->keysym.mod & KMOD_GUI) && (k->keysym.mod & KMOD_CTRL))
+        return window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP);
+#endif
     return (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) && (k->keysym.mod & KMOD_ALT);
+}
+
+int (*gdl_event_hook)(const void *ev);
+
+/* GDL_FULLSCREEN_TEST=<secs>:<how>,...: at each time since start, switch
+ * fullscreen as a player would, for checking it in a window without
+ * sending keys. <how> is `key` (an F11 press through the keys' path) or,
+ * on a Mac, `mac` (the green button: the window's own toggleFullScreen:). */
+static void fullscreen_test(void)
+{
+    static const char *next;
+    static int started;
+    char *end;
+    double at;
+
+    if (!started) {
+        started = 1;
+        next = getenv("GDL_FULLSCREEN_TEST");
+    }
+    if (!next || !*next)
+        return;
+    at = strtod(next, &end);
+    if (end == next || *end != ':' || SDL_GetTicks() < at * 1000)
+        return;
+    next = end + 1;
+    if (strncmp(next, "key", 3) == 0) {
+        SDL_Event ev;
+        SDL_zero(ev);
+        ev.type = SDL_KEYDOWN;
+        ev.key.keysym.sym = SDLK_F11;
+        SDL_PushEvent(&ev);
+        ev.type = SDL_KEYUP;
+        SDL_PushEvent(&ev);
+#ifdef __APPLE__
+    } else if (strncmp(next, "mac", 3) == 0 && mac_nswindow()) {
+        ((void (*)(id, SEL, id))objc_msgSend)(mac_nswindow(), sel_registerName("toggleFullScreen:"),
+                                              NULL);
+#endif
+    }
+    fprintf(stderr, "gdl: fullscreen test: %.*s at %.1f s\n", 3, next, at);
+    next = strchr(next, ',');
+    if (next)
+        next++;
 }
 
 int gdl_platform_poll(void)
 {
     SDL_Event ev;
 
+    fullscreen_test();
+    gdl_vpad_frame();
     for (;;) {
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT)
                 return 0;
+            if (gdl_event_hook && gdl_event_hook(&ev))
+                continue;
             if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && is_fullscreen_key(&ev.key)) {
                 if (ev.type == SDL_KEYDOWN && !ev.key.repeat)
                     gdl_platform_set_fullscreen(!fullscreen);
                 continue;
             }
+#ifdef __APPLE__
+            if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
+                mac_sync_fullscreen();
+#endif
             gdl_pad_event(&ev);
         }
         /* Suspended: no frames, presents or game time until focus is back. */
@@ -433,40 +599,203 @@ static int have_gl_thread;
  * frame mid-frame (ticks), [2] and [3] their counts (GDL_FRAME_STATS=2). */
 uint64_t gdl_swap_ticks[4];
 
+/* GDL_FRAME_STATS: the time between pictures sent to the window (each
+ * frame end's swap and, with GDL_INTERPOLATE, the held frame's), so the
+ * rate the screen gets is seen, not only the game's. */
+static Uint64 picture_last;
+static uint64_t picture_sum_us, picture_worst_us;
+static unsigned picture_n, picture_over;
+
+static void picture_sent(void)
+{
+    Uint64 now = SDL_GetPerformanceCounter();
+    if (picture_last) {
+        uint64_t d = (uint64_t)((now - picture_last) * 1000000u / SDL_GetPerformanceFrequency());
+        picture_sum_us += d;
+        picture_n++;
+        if (d > picture_worst_us)
+            picture_worst_us = d;
+        if (d > 25000u) /* a picture missed at 60 fps */
+            picture_over++;
+    }
+    picture_last = now;
+}
+
+unsigned gdl_platform_picture_stats(uint64_t *sum_us, uint64_t *worst_us, unsigned *over)
+{
+    unsigned n = picture_n;
+    *sum_us = picture_sum_us;
+    *worst_us = picture_worst_us;
+    *over = picture_over;
+    picture_n = picture_over = 0;
+    picture_sum_us = picture_worst_us = 0;
+    return n;
+}
+
+/* GDL_REALTIME=1: with the fixed clock, hold each picture until its time
+ * comes on the wall clock (frame N's at N steps, an in-between picture half
+ * a step earlier), so a windowed run on the fixed clock plays at the game's
+ * own speed: a person can play it while GDL_PAD_RECORD records a run that
+ * replays frame for frame. GDL_REALTIME=1@<frame> holds from that frame on
+ * (the menus a script drives run at full speed). Not in netplay, which
+ * holds frames itself. */
+static void realtime_hold(double frac)
+{
+    static int on = -1;
+    static Uint64 t0, from;
+    double target, now;
+
+    if (on < 0) {
+        const char *e = getenv("GDL_REALTIME");
+        on = e && e[0] == '1' && gdl_config.fixed_clock;
+        from = e && e[0] == '1' && e[1] == '@' ? strtoull(e + 2, NULL, 10) : 0;
+        t0 = SDL_GetPerformanceCounter();
+    }
+    if (!on || gdl_config.net || gdl_clock_frame() < from)
+        return;
+    if (gdl_clock_frame() == from && frac == 1.0) /* the wall clock starts here */
+        t0 = SDL_GetPerformanceCounter() - (Uint64)((double)SDL_GetPerformanceFrequency() * 1.0 *
+                                                     (double)(gdl_clock_frame_us() ? gdl_clock_frame_us() : 16667) /
+                                                     1e6 * (double)from);
+    target = ((double)gdl_clock_frame() + frac) * (double)(gdl_clock_frame_us() ? gdl_clock_frame_us() : 16667);
+    for (;;) {
+        now = (double)(SDL_GetPerformanceCounter() - t0) * 1e6 / (double)SDL_GetPerformanceFrequency();
+        if (now >= target)
+            break;
+        if (target - now > 2000)
+            SDL_Delay((Uint32)((target - now - 1000) / 1000));
+    }
+    /* far behind (a load): start counting again from here, no rush after */
+    if (now - target > 100000)
+        t0 += (Uint64)((now - target) * (double)SDL_GetPerformanceFrequency() / 1e6);
+}
+
+/* Rollback (src/game/rollback.c): the frame is a replay. It is never shown
+ * and its sound isn't heard again: no picture (the in-between picture's
+ * poses stay those of the frames shown), no swap, no audio frame. */
+int gdl_frame_replaying;
+
 /* GDL_INTERPOLATE: the game's own frame, held back at its end while the
  * in-between frame was shown, goes to the window now (from GetTickCount,
  * half a frame on). Only the thread that draws may; any other returns.
  * With GDL_SHOT_WINDOW it is saved as window-<N>-game.ppm: frame N as the
  * game drew it, where window-<N>.ppm is then the one between N-1 and N. */
+typedef struct MidGl {
+    int w, h;
+    uint64_t frame;
+} MidGl;
+
+/* With GDL_RENDER_THREAD the held frame is posted once a frame, from the
+ * game's wait, and the render thread shows it after the frame end's. */
+static int mid_posted;
+
+static void mid_frame_gl(void *p);
+
 void gdl_platform_mid_frame(void)
 {
-    int w, h;
+    MidGl m;
 
-    if (!window || !gdl_gl_ready() || !have_gl_thread || SDL_ThreadID() != gl_thread)
+    if (!window || !gdl_gl_ready() || !have_gl_thread || SDL_ThreadID() != gl_thread || gdl_frame_replaying)
         return;
-    SDL_GL_GetDrawableSize(window, &w, &h);
+    SDL_GL_GetDrawableSize(window, &m.w, &m.h);
+    m.frame = gdl_clock_frame();
+    if (gdl_rt_engaged()) {
+        if (!mid_posted && gdl_config.interpolate) {
+            mid_posted = 1;
+            gdl_rt_post(mid_frame_gl, &m, sizeof(m));
+        }
+        return;
+    }
+    mid_frame_gl(&m);
+}
+
+static void mid_frame_gl(void *p)
+{
+    const MidGl *m = (const MidGl *)p;
+    int w = m->w, h = m->h;
+
     if (!gdl_d3d_present_held(w, h))
         return;
-    shot_window(w, h, gdl_clock_frame(), "-game");
+    shot_window(w, h, m->frame, "-game");
+    gdl_capture_picture(w, h, 1);
+    if (!gdl_rt_here())
+        realtime_hold(0.5);
     {
         Uint64 t0 = SDL_GetPerformanceCounter();
+        unsigned was = gdl_gl_swap_begin();
         SDL_GL_SwapWindow(window);
+        gdl_gl_swap_end(was);
         gdl_swap_ticks[1] += SDL_GetPerformanceCounter() - t0;
         gdl_swap_ticks[3]++;
+        picture_sent();
     }
 }
 
 int gdl_platform_end_frame_polls;
 uint64_t gdl_gpu_wait_us;
 
+/* The frame end's GL part: present, shots, capture and swap. With
+ * GDL_RENDER_THREAD it runs on the render thread (rt.c). */
+typedef struct FrameGl {
+    int w, h;
+    uint64_t frame;
+} FrameGl;
+
+static void end_frame_gl(void *p);
+
+void gdl_glb_flush(void); /* gl_d3d.c */
+
 void gdl_platform_end_frame(void)
 {
     int w = gdl_config.width, h = gdl_config.height;
 
-    if (window && gdl_gl_ready()) {
+    if (window && gdl_gl_ready() && !gdl_frame_replaying) {
+        FrameGl f;
         gl_thread = SDL_ThreadID();
         have_gl_thread = 1;
         SDL_GL_GetDrawableSize(window, &w, &h);
+        f.w = w;
+        f.h = h;
+        f.frame = gdl_clock_frame();
+        if (gdl_rt_engaged()) {
+            gdl_glb_flush();
+            realtime_hold(1.0);
+            mid_posted = 0;
+            gdl_rt_frame(end_frame_gl, &f, sizeof(f));
+            gdl_rt_report();
+        } else {
+            end_frame_gl(&f);
+        }
+        if (gdl_rt_wanted() && !gdl_rt_engaged())
+            gdl_rt_engage(window, gl_context);
+    }
+    check_fpu();
+#ifdef __SWITCH__
+    gdl_nx_rumble_frame();
+#endif
+    if (!gdl_frame_replaying)
+        gdl_audio_frame();
+    gdl_timer_frame();
+    gdl_clock_advance_frame();
+    if (gdl_platform_end_frame_polls && !gdl_platform_poll()) {
+        printf("gdl: the window was closed\n");
+        fflush(stdout);
+        exit(0);
+    }
+    /* Netplay: this console's pad goes out, and the frame waits for every
+     * console's (src/platform/xdk/xapi/net.c). */
+    gdl_net_frame();
+    gdl_ls_frame(gdl_clock_frame());
+    if (gdl_frame_hook)
+        gdl_frame_hook();
+}
+
+static void end_frame_gl(void *p)
+{
+    const FrameGl *f = (const FrameGl *)p;
+    int w = f->w, h = f->h;
+
+    {
         gdl_gl_begin_frame(w, h);
         /* Paced by the vblanks (the Switch): the compositor shows a
          * picture only once the GPU is done with it, and in A1 with
@@ -486,29 +815,18 @@ void gdl_platform_end_frame(void)
                 finish();
             gdl_gpu_wait_us += gdl_clock_us() - t0;
         }
-        shot_window(w, h, gdl_clock_frame() + 1, "");
+        shot_window(w, h, f->frame + 1, "");
+        gdl_capture_picture(w, h, 0);
+        if (!gdl_rt_here())
+            realtime_hold(1.0);
         {
             Uint64 t0 = SDL_GetPerformanceCounter();
+            unsigned was = gdl_gl_swap_begin();
             SDL_GL_SwapWindow(window);
+            gdl_gl_swap_end(was);
             gdl_swap_ticks[0] += SDL_GetPerformanceCounter() - t0;
             gdl_swap_ticks[2]++;
+            picture_sent();
         }
     }
-    check_fpu();
-#ifdef __SWITCH__
-    gdl_nx_rumble_frame();
-#endif
-    gdl_audio_frame();
-    gdl_timer_frame();
-    gdl_clock_advance_frame();
-    if (gdl_platform_end_frame_polls && !gdl_platform_poll()) {
-        printf("gdl: the window was closed\n");
-        fflush(stdout);
-        exit(0);
-    }
-    /* Netplay: this console's pad goes out, and the frame waits for every
-     * console's (src/platform/xdk/xapi/net.c). */
-    gdl_net_frame();
-    if (gdl_frame_hook)
-        gdl_frame_hook();
 }

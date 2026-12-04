@@ -14,6 +14,14 @@ unchanged (a stamp file holds it).
 
     python tools/scripts/build_ffmpeg.py --target pc64     # MSVC x64, DLLs
     python tools/scripts/build_ffmpeg.py --target switch   # devkitA64, static
+    python tools/scripts/build_ffmpeg.py --target linux    # x86-64 Linux, shared (docs/linux.md)
+    python tools/scripts/build_ffmpeg.py --target macos    # arm64 macOS 13+, dylibs (docs/macos.md)
+    python tools/scripts/build_ffmpeg.py --target tool     # the ffmpeg program for the tests' clips
+
+The tool target is only for movie_decode's clip (make_clip.py, through
+GDL_TEST_FFMPEG) on a host without an ffmpeg program: the same release,
+static, with the WMV1/WMA v2 encoders, the ASF muxer and lavfi's colour
+and tone sources. It is never linked into or shipped with the game.
 
 Both run FFmpeg's configure and make in devkitPro's MSYS shell on Windows
 (it has make, sed and awk); pc64 runs it inside the Visual Studio x64
@@ -139,10 +147,47 @@ def unpack(tarball, top):
     return src
 
 
+# A neutral --prefix for the builds whose libraries are handed around:
+# FFmpeg keeps its configure line in each library (avutil_configuration),
+# and the package must not carry the builder's path (package_linux.py,
+# package_macos.py). build() installs through DESTDIR into the usual folder.
+NEUTRAL_PREFIX = {"linux": "/ffmpeg-linux", "macos": "/ffmpeg-macos"}
+
+# The tool target's own list, in place of COMMON's decoders-only one.
+TOOL = [
+    "--disable-everything", "--disable-autodetect", "--disable-doc", "--disable-network",
+    "--enable-avdevice", "--disable-debug", "--disable-ffplay", "--disable-ffprobe",
+    "--enable-ffmpeg", "--enable-avfilter", "--enable-swscale", "--enable-swresample",
+    "--enable-protocol=file", "--enable-muxer=asf", "--enable-encoder=wmv1",
+    "--enable-encoder=wmav2", "--enable-decoder=wrapped_avframe",
+    "--enable-decoder=pcm_s16le", "--enable-indev=lavfi", "--enable-filter=color",
+    "--enable-filter=sine", "--enable-filter=scale", "--enable-filter=format",
+    "--enable-filter=aformat", "--enable-filter=aresample", "--enable-filter=null",
+    "--enable-filter=anull", "--enable-static", "--disable-shared",
+]
+
+
 def target_args(target, prefix):
+    if target == "tool":
+        return ["--prefix=" + host_path(prefix)]
     if target == "pc64":
         return ["--prefix=" + host_path(prefix), "--toolchain=msvc", "--arch=x86_64",
                 "--target-os=win64", "--enable-shared", "--disable-static", "--disable-x86asm"]
+    if target == "linux":
+        # Shared, as on Windows, so a player can swap in their own build
+        # (LGPL); gdl finds them next to itself (RPATH $ORIGIN/lib).
+        return ["--prefix=" + NEUTRAL_PREFIX["linux"], "--arch=x86_64", "--target-os=linux",
+                "--enable-shared", "--disable-static", "--enable-pic", "--disable-x86asm"]
+    if target == "macos":
+        # Dylibs, as on Linux, named @rpath/lib*.dylib so gdl finds them
+        # next to itself (@executable_path/lib) or in the build tree.
+        # Apple clang, arm64 with NEON, macOS 13 or newer.
+        # A neutral prefix (NEUTRAL_PREFIX).
+        mmin = "-mmacosx-version-min=13.0"
+        return ["--prefix=" + NEUTRAL_PREFIX["macos"], "--arch=aarch64", "--target-os=darwin",
+                "--cc=clang", "--enable-shared", "--disable-static", "--enable-pic",
+                "--install-name-dir=@rpath",
+                "--extra-cflags=-arch arm64 " + mmin, "--extra-ldflags=-arch arm64 " + mmin]
     dkp = find_devkitpro()
     if not dkp:
         sys.exit("build_ffmpeg: no devkitPro (DEVKITPRO) for the Switch build")
@@ -184,7 +229,7 @@ def build(target, top, jobs):
     work = os.path.join(top, target + "-build")
     stamp = os.path.join(prefix, "configure-line.txt")
     src = unpack(fetch(os.path.join(top, "dl")), top)
-    args = COMMON + target_args(target, prefix)
+    args = (TOOL if target == "tool" else COMMON) + target_args(target, prefix)
     line = "ffmpeg-%s configure %s" % (VERSION, " ".join(args))
     try:
         with open(stamp, encoding="utf-8") as f:
@@ -222,7 +267,15 @@ def build(target, top, jobs):
     p = shell_run("%s %s" % (q(host_path(os.path.join(src, "configure"))), " ".join(q(a) for a in args)),
                   env, work)
     if p.returncode == 0:
-        p = shell_run("make -j%d && make install" % jobs, env, work)
+        if target in NEUTRAL_PREFIX:
+            dest = os.path.join(top, target + "-destdir")
+            shutil.rmtree(dest, ignore_errors=True)
+            p = shell_run("make -j%d && make install DESTDIR=%s" % (jobs, q(host_path(dest))), env, work)
+            if p.returncode == 0:
+                shutil.move(dest + NEUTRAL_PREFIX[target], prefix)
+                shutil.rmtree(dest, ignore_errors=True)
+        else:
+            p = shell_run("make -j%d && make install" % jobs, env, work)
     if p.returncode:
         sys.exit("build_ffmpeg: the %s build failed (see %s/ffbuild/config.log)" % (target, work))
     # The licence configure settled on, from the headers it installed.
@@ -241,7 +294,7 @@ def build(target, top, jobs):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--target", choices=("pc64", "switch"), required=True)
+    ap.add_argument("--target", choices=("pc64", "switch", "linux", "macos", "tool"), required=True)
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "ffmpeg"),
                     help="the folder for the tarball, source and installs (default build/ffmpeg)")
     ap.add_argument("--jobs", type=int, default=4)

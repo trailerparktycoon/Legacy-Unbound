@@ -48,10 +48,13 @@ def main():
     ap.add_argument("b")
     ap.add_argument("--dump", nargs=2, metavar=("A_DUMP", "B_DUMP"))
     ap.add_argument("--fields", type=int, default=20, help="field lines to show")
+    ap.add_argument("--upto", type=int, default=None,
+                    help="compare frames up to this one only (with rollback a run's last frames were hashed "
+                         "on predicted pads when it stopped)")
     a = ap.parse_args()
 
     ha, hb = read(a.a), read(a.b)
-    common = sorted(set(ha) & set(hb))
+    common = sorted(f for f in set(ha) & set(hb) if a.upto is None or f <= a.upto)
     if not common:
         sys.exit("statehash_diff: no frames in common")
     print("%d frames in common, %d to %d" % (len(common), common[0], common[-1]))

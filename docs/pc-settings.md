@@ -272,6 +272,30 @@ to four players each have theirs.
   console plays the same presses. During a LAN game the page only shows
   the buttons; a console uses the bindings of the player it is.
 
+### Testing controllers headless
+
+`GDL_VPAD=<script>` (src/platform/sdl/vpad.c) plugs in SDL's own virtual
+game controllers (`SDL_JoystickAttachVirtualEx`, an Xbox pad or a Switch
+Pro Controller's ids) and holds keys, by frame, so a headless run takes
+the path a person's controller does: the hot-plug events, the ports in the
+order pads arrive (the first joins the keyboard on port 0), the player's
+bindings, and the keyboard state player 1 reads. Their rumble is logged
+(`gdl: vpad: pad N rumble <low> <high>`). Lines: `<frame> plug <n>
+[xbox|switch]`, `unplug <n>`, `pad <n> <SDL names>|NONE` (axes as
+`leftx=-32767`), `key <SDL key names>|NONE` (`Left_Shift` for "Left
+Shift").
+
+`tools/scripts/vpad_check.py --exe <gdl> --disc <disc>` runs
+four_players_pad.txt both ways and wants the same state hashes: four
+virtual pads; a and x swapped in `[controller]` with x pressed for a;
+player 1 on the keyboard with `a = Space`; a pad unplugged and plugged in
+again mid-level (back on its port); and, with `GDL_BOT` fighting, the
+game's rumble reaching the virtual pads and stopping (39321/0 for 21
+frames, the first hit). ci.py's mac step runs it when the disc is there.
+Virtual pads take SDL's mapping for their buttons, so what a real Switch
+pad's labels do (`SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS`) still needs
+a real pad.
+
 ## Aspect ratio and widescreen
 
 | Variable | Default | Meaning |
@@ -395,6 +419,14 @@ and off-centre keeps its size but moves outward with the stretch.
 setting) wrote every default out, so their `aspect = 4:3` was the old
 default rather than a choice: reading one turns it into `auto` and
 rewrites the file as version 2. In a version 2 file `4:3` stays 4:3.
+Version 3 made `auto` the default `[net] delay`, so an older file's
+`delay = 2` becomes `auto`. Version 4 made 1 the Switch's default
+`interpolate`: on the Switch an older file's `interpolate = 0` (written
+out as the old default) becomes 1. A PC file's 0 was always a choice and
+stays. Version 6 made 1 the Mac's default `vsync`: on a Mac an older
+file's `vsync = 0` becomes 1. Version 7 made 3 the Mac's default `scale`:
+on a Mac an older file's `scale = 0` becomes 3 (docs/macos.md). Each change happens once, as the file is rewritten at the new
+version; after that the file keeps what it says.
 
 `stretch` keeps 4:3 rendering and fills the window instead of pillarboxing.
 Headless runs default to 4:3 and give the same frames as before.
@@ -405,9 +437,9 @@ Headless runs default to 4:3 and give the same frames as before.
 The game keeps its own rate, whatever the display: `MBEndFrame` (through
 `pbPulseTime`) waits until 34 ticks of `GetTickCount` have passed since
 the last frame, so it runs at 29.4 fps and counts two 60 Hz fields a
-frame. By default vsync is off, so a 60, 120 or 144 Hz monitor changes
-nothing; the cost is tearing. Plain vsync would end a frame only at a
-vblank after its 34 ms: 50 ms at 60 Hz, 41.7 ms (five vblanks) at 120 Hz,
+frame. By default vsync is off (on a Mac and the Switch, on), so a 60,
+120 or 144 Hz monitor changes nothing; the cost is tearing. Plain vsync
+would end a frame only at a vblank after its 34 ms: 50 ms at 60 Hz, 41.7 ms (five vblanks) at 120 Hz,
 34.7 ms at 144 Hz, so two of those three would slow the game.
 
 | Variable | Default | Meaning |
@@ -448,12 +480,29 @@ mean includes level loads, which take longer frames.
   under 62-100 ms), so the busy wait stays.
 - `GDL_FRAME_STATS=1` prints the wall time between frames at the stop:
   mean, fps, median, 99th percentile, min and max, in 0.5 ms steps.
+- `GDL_DRAW_STATS=1` prints, every 300 frames, where a frame's drawing
+  goes: the draw window (the frame's first draw to the end of its
+  present), the time in the D3D layer's draw and clear calls, the time in
+  the GL backend (draws, clears, viewports, flushes and the present, each
+  counted once; the GL submits within it), the swap and GPU waits, texture
+  uploads, and texture and palette locks and resources freed. The present
+  can block on the window's next buffer: with vsync on that wait shows in
+  the backend's time, not as a wait (docs/render-thread.md).
+- `GDL_RENDER_THREAD=1` does all the GL work, interpolation included, on a
+  thread of its own, so the game's thread only runs the game and its own
+  draw code (docs/render-thread.md). Off by default on the PC, on by
+  default on the Switch (`render_thread` under `[switch]` in gdl.ini).
+  With it and interpolation, a helper thread blends the in-between
+  picture's vertices (`GDL_INTERP_HELPER=0` turns it off), and
+  `GDL_RT_STATS=1` reports where the render thread's time goes. `GDL_PROFILE=1` (the
+  64-bit Windows build) prints a sampling profile of the game's thread at
+  the stop.
 
 ### About 60 fps: frames in between (`GDL_INTERPOLATE`)
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `GDL_INTERPOLATE` | 1 in a window, 0 headless; 0 on the Switch until a hardware run confirms its cost there | 1: a picture blended between each two of the game's, so the screen shows about 59 a second; 0: the game's own 29.4 |
+| `GDL_INTERPOLATE` | 1 in a window and on the Switch, 0 headless | 1: a picture blended between each two of the game's, so the screen shows about 59 a second; 0: the game's own 29.4 |
 
 The game itself still runs exactly as before: 34 ms frames, the same
 logic, physics, animation and timing, and the same pictures (a headless
@@ -466,17 +515,34 @@ screen gets more:
   half way between where it was and where it is. The game moves every
   vertex itself (its world and view transforms stay identity), so this
   covers the camera, characters, enemies and effects alike.
-- The two frames' draws are paired in order, as a diff would. The game
+- The two frames' draws are paired in order, as a diff would. Where the
+  game draws several alike pieces (the same state, texture and size, such
+  as the tiles of the K5 slime boss's skirt), each takes the nearest of
+  them in the frame before, so one piece coming or going doesn't blend
+  the rest onto their neighbours. The game
   re-strips its characters every frame from the triangles that face the
   camera, so their vertices are paired one by one by texture coordinates
-  within each mesh instead. Anything new, or that moved a fifth of the
-  screen or more (a camera cut), shows the newer frame; a frame that
-  mostly doesn't pair (a new screen) gets no frame in between.
+  within each mesh instead. Draws left over then pair by their geometry
+  alone (layout, vertex count, first texture's contents), nearest first:
+  the game sorts some draws differently from frame to frame and gives the
+  ground under a moving light a second texture stage in one frame and not
+  the next, which used to leave half of a busy frame unpaired and skip
+  its in-between picture every other frame (judder in scripted scenes and
+  big fights; G3: 134 skips in 4,100 frames before, 7 after, all real
+  screen changes). Textures and palettes count by contents, not by
+  object. Anything new, or that moved a fifth of the screen or more (a
+  camera cut), shows the newer frame; a frame that mostly doesn't pair (a
+  new screen) gets no frame in between, and `GDL_INTERP_DEBUG=1` names
+  each one (`interp cut`).
 - The in-between frame is shown at once and the game's own frame is held
   back, to be shown 17 of the game's 34 ticks later, from its wait for the
   next frame (`gdl_platform_mid_frame`, called from `GetTickCount`). So
   the screen shows N-1, N-1/2, N, ... 17 ms apart, half a frame (17 ms)
   later than without it.
+  In LAN and online play the frame's hold for the other consoles shows it
+  instead, 17 ms of real time after the frame end (docs/netplay.md).
+  `GDL_FRAME_STATS=1` also prints the pictures sent to the window: their
+  rate and the longest gap between two.
 - With `vsync = 1` the swap interval is halved (one vblank at 60 Hz), so
   each picture gets its own vblank: 60 fps exactly, the game at 30.
 - The cost is a second draw of every frame on the GPU, plus about 0.5 ms
@@ -501,6 +567,14 @@ installed or only announced; `[update] restart` (`GDL_UPDATE_RESTART`,
 Switch only, default 0) starts the new gdl.nro at once instead of quitting
 to the Homebrew Menu. Dev builds never look. [updater.md](updater.md) has
 the rest.
+
+## Problem reports
+
+`[report] url` (`GDL_REPORT_URL`) is where **Report a problem** sends:
+empty for the project's report service, `off` to never send (the report
+is only saved in the settings folder), or another service's `https://` URL.
+Nothing is sent unless the player confirms it. `GDL_REPORT_PROMPT=0` turns
+off the question after a crash. [report.md](report.md) has the rest.
 
 ## Checking it headless
 
