@@ -16,10 +16,14 @@ docs/release.md is the checklist for a release's dry run on every platform.
 The builds must be fresh release builds configured with -DGDL_VERSION=<the
 same version> (each CMakeCache.txt says so, and each binary carries the
 version's mark) and -DGDL_DATA_AT_RUNTIME=ON, so no binary holds the game's
-data tables (docs/data-at-runtime.md). Only the allow-listed files below are ever staged: the
-PC's gdl-launcher.exe, gdl.exe (the 64-bit game build, GDL_GAME_C),
-SDL2.dll and FFmpeg's DLLs when the build made them, the Switch's gdl.nro,
-the licence texts, the FFmpeg source tarball when a build used FFmpeg
+data tables (docs/data-at-runtime.md). A release is one download per
+platform. Only these are ever staged: the Windows zip (legacy-unbound-
+windows-x64.zip: gdl-launcher.exe, gdl.exe (the 64-bit game build,
+GDL_GAME_C), SDL2.dll and FFmpeg's DLLs when the build made them, and the
+licence texts, in one "Legacy Unbound" folder, which the PC launcher's
+update unpacks), the Switch zip (legacy-unbound-switch.zip: gdl.nro and its
+licence texts and notices under switch/gdl/) with gdl.nro beside it for
+gdl.nro's own update, the FFmpeg source tarball when a build used FFmpeg
 (THIRD_PARTY.md), the Linux folder build's tarball when given
 (tools/scripts/package_linux.py: every entry checked against its list,
 its gdl and gdl-launcher carrying the version, its build folder's
@@ -32,9 +36,9 @@ which reach players on their own, must carry the licence texts (and
 FFmpeg's source beside FFmpeg's libraries).
 
 --xbe (the player's default.xbe, read only) runs tools/scripts/datascan.py
---want none over every shipped executable: gdl.exe, gdl-launcher.exe,
-gdl.nro, and the Mac app's and the Linux folder's gdl and gdl-launcher,
-unpacked from their packages, so artifacts built on the Mac or in
+--want none over every shipped executable: the Windows zip's gdl.exe and
+gdl-launcher.exe, gdl.nro, and the Mac app's and the Linux folder's gdl
+and gdl-launcher, unpacked from their packages, so artifacts built on the Mac or in
 Linux/WSL are scanned on the PC that combines them. --publish needs it.
 
 The default is a dry run: the files are staged in --out (default
@@ -114,14 +118,28 @@ LINUX_TOP = "legacy-unbound-linux-x86_64"
 LINUX_EXECUTABLES = ("gdl", "gdl-launcher")
 LINUX_FILES = set(LINUX_EXECUTABLES) | set(LICENCES) | {SDL_LICENCE, FFMPEG_SOURCE, "README-linux.txt"}
 LINUX_LIB_RE = re.compile(r"^lib[A-Za-z0-9_+-]+\.so(\.[0-9]+)*$")
-ALLOWED = (set(BINARIES) | set(OPTIONAL) | set(FFMPEG_DLLS) | set(LICENCES) | set(SWITCH_NOTICES) |
-           {SDL_LICENCE, FFMPEG_SOURCE, LINUX_ASSET, MAC_ZIP, "SHA256SUMS"})
+# The PC's files in one zip (launcher/lc_update.h's LC_WIN_ASSET), all in one
+# folder: what a player unzips, and what the PC launcher's update unpacks.
+# Stored, not deflated (the launcher's reader, lc_zip.c, takes stored entries
+# only), with fixed times, so the same files make the same zip.
+WIN_ZIP = "legacy-unbound-windows-x64.zip"
+WIN_TOP = "Legacy Unbound"
+# The Switch's gdl.nro with its licence texts, laid out as the SD card's
+# switch/gdl/ folder. The loose gdl.nro beside it is what gdl.nro's own
+# update downloads (src/game/net_screen.c).
+SWITCH_ZIP = "legacy-unbound-switch.zip"
+SWITCH_TOP = "switch/gdl"
+ZIP_TIME = (2026, 1, 1, 0, 0, 0)
+# What a release carries: one download per platform, gdl.nro for the Switch's
+# updater, FFmpeg's source (LGPL) and the hashes.
+ALLOWED = {WIN_ZIP, SWITCH_ZIP, "gdl.nro", LINUX_ASSET, MAC_ZIP, FFMPEG_SOURCE, "SHA256SUMS"}
+PACKAGES = (WIN_ZIP, SWITCH_ZIP, MAC_ZIP)
 # Never shipped, whatever the name: game files and HD texture packs.
 FORBIDDEN_EXT = (".xbe", ".iso", ".xiso", ".pdb", ".gtp", ".bin", ".img", ".dol", ".elf", ".rvz", ".zip")
 
 
 def forbidden(name):
-    return name.lower().endswith(FORBIDDEN_EXT) and name != MAC_ZIP
+    return name.lower().endswith(FORBIDDEN_EXT) and name not in PACKAGES
 
 
 class ReleaseError(Exception):
@@ -327,9 +345,19 @@ def check_linux_tarball(path, version):
 
 def scan_targets(files, tmp):
     """Every executable a release ships, as files on disk: [(label, path)].
-    The Mac app's and the Linux folder's are unpacked from their packages
-    into tmp, since those are built on other machines."""
-    out = [(n, files[n]) for n in ("gdl.exe", "gdl-launcher.exe", "gdl.nro") if n in files]
+    files is what is staged (package()): the PC's are unpacked from the
+    Windows zip, the Mac app's and the Linux folder's from their packages,
+    into tmp."""
+    out = []
+    if WIN_ZIP in files:
+        with zipfile.ZipFile(files[WIN_ZIP]) as z:
+            for exe in ("gdl.exe", "gdl-launcher.exe"):
+                p = os.path.join(tmp, "win-" + exe)
+                with open(p, "wb") as f:
+                    f.write(z.read(WIN_TOP + "/" + exe))
+                out.append((exe, p))
+    if "gdl.nro" in files:
+        out.append(("gdl.nro", files["gdl.nro"]))
     if MAC_ZIP in files:
         with zipfile.ZipFile(files[MAC_ZIP]) as z:
             for exe in ("gdl", "gdl-launcher"):
@@ -457,6 +485,65 @@ def collect(version, pc_dir, switch_dir, linux_tarball=None, linux_dir=None, mac
             raise ReleaseError("licence text %s is missing" % rel)
         files[name] = p
     return files
+
+
+def write_zip(path, top, members, deflate):
+    """members: name in top/ -> source file. Sorted entries, fixed times and
+    modes, so the same files always make the same bytes."""
+    method = zipfile.ZIP_DEFLATED if deflate else zipfile.ZIP_STORED
+    with zipfile.ZipFile(path, "w", method) as z:
+        parts = top.split("/")
+        for i in range(len(parts)):
+            d = zipfile.ZipInfo("/".join(parts[:i + 1]) + "/", ZIP_TIME)
+            d.create_system = 3
+            d.external_attr = (0o40755 << 16) | 0x10
+            z.writestr(d, b"")
+        for name in sorted(members):
+            zi = zipfile.ZipInfo(top + "/" + name, ZIP_TIME)
+            zi.create_system = 3
+            zi.external_attr = 0o100644 << 16
+            zi.compress_type = method
+            with open(members[name], "rb") as f:
+                z.writestr(zi, f.read())
+
+
+def check_zip(path, top, members):
+    """The zip holds top/ and exactly members, byte for byte."""
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        files = sorted(n[len(top) + 1:] for n in names if not n.endswith("/"))
+        if files != sorted(members) or any(not n.startswith(top.split("/")[0] + "/") for n in names):
+            raise ReleaseError("%s holds %s, not %s" % (path, ", ".join(names), ", ".join(sorted(members))))
+        for n, src in members.items():
+            with open(src, "rb") as f:
+                if z.read(top + "/" + n) != f.read():
+                    raise ReleaseError("%s's %s isn't %s" % (path, n, src))
+
+
+def package(files, tmp):
+    """collect()'s files -> what is staged: the PC's files in the Windows zip,
+    gdl.nro and its notices in the Switch zip (and gdl.nro alone for its
+    updater), the Linux tarball, the Mac zip and FFmpeg's source as they are.
+    The zips are made in tmp."""
+    notices = {n: files[n] for n in list(LICENCES) + [SDL_LICENCE] if n in files}
+    pub = {}
+    if "gdl-launcher.exe" in files:
+        pc = {n: p for n, p in files.items()
+              if BINARIES.get(n) == "pc" or OPTIONAL.get(n) == "pc" or n in FFMPEG_DLLS}
+        pc.update(notices)
+        pub[WIN_ZIP] = os.path.join(tmp, WIN_ZIP)
+        write_zip(pub[WIN_ZIP], WIN_TOP, pc, deflate=False)
+        check_zip(pub[WIN_ZIP], WIN_TOP, pc)
+    if "gdl.nro" in files:
+        nx = dict(notices, **{n: files[n] for n in ["gdl.nro"] + list(SWITCH_NOTICES)})
+        pub[SWITCH_ZIP] = os.path.join(tmp, SWITCH_ZIP)
+        write_zip(pub[SWITCH_ZIP], SWITCH_TOP, nx, deflate=True)
+        check_zip(pub[SWITCH_ZIP], SWITCH_TOP, nx)
+        pub["gdl.nro"] = files["gdl.nro"]
+    for n in (LINUX_ASSET, MAC_ZIP, FFMPEG_SOURCE):
+        if n in files:
+            pub[n] = files[n]
+    return pub
 
 
 def tar_member(tarball, name):
@@ -670,12 +757,20 @@ def run(args):
                            "scanned for the game's data tables first")
     files = collect(version, pc, nx, args.linux_tarball and os.path.abspath(args.linux_tarball),
                     args.linux_dir and os.path.abspath(args.linux_dir), mac and os.path.abspath(mac))
+    ztmp = tempfile.mkdtemp(prefix="gdl-release-zip-")
+    try:
+        return run_packaged(args, version, pc, nx, out, xbe, files, package(files, ztmp))
+    finally:
+        shutil.rmtree(ztmp, ignore_errors=True)
+
+
+def run_packaged(args, version, pc, nx, out, xbe, files, pub):
     if xbe:
         # Any build's gen folder will do: the tables are the same source.
         gen = getattr(args, "gen", None) or next(
             (os.path.join(b, "gen") for b in (pc, nx, args.linux_dir and os.path.abspath(args.linux_dir))
              if b and os.path.isdir(os.path.join(b, "gen"))), None)
-        for ln in data_scan(files, os.path.abspath(xbe), gen and os.path.abspath(gen),
+        for ln in data_scan(pub, os.path.abspath(xbe), gen and os.path.abspath(gen),
                             getattr(args, "scanner", DATASCAN)):
             print(ln)
     sym_dir = None
@@ -685,11 +780,11 @@ def run(args):
         sym_dir = os.path.abspath(args.symbols_dir or os.path.join(ROOT, "build", "symbols", version))
     elif args.symbols_upload:
         raise ReleaseError("--symbols-upload needs the symbols (drop --no-symbols)")
-    names = stage(version, files, out)
+    names = stage(version, pub, out)
     print("staged v%s in %s:" % (version, out))
     for n in names:
         p = os.path.join(out, n)
-        print("  %-20s %10d  %s" % (n, os.path.getsize(p), sha256(p)[:16]))
+        print("  %-34s %10d  %s" % (n, os.path.getsize(p), sha256(p)[:16]))
     if sym_dir:
         kept = write_symbols(version, entries, sym_dir, out)
         print("symbols for v%s in %s (private, not staged):" % (version, sym_dir))
@@ -808,9 +903,26 @@ def self_test():
                                 no_symbols=False, symbols_upload=False, mac_dsym=[])
         assert run(ns) == 0
         got = sorted(os.listdir(ns.out))
-        want = sorted(["gdl-launcher.exe", "gdl.exe", "gdl.nro", LINUX_ASSET, "SHA256SUMS"] + list(LICENCES) +
-                      list(SWITCH_NOTICES))
+        want = sorted([WIN_ZIP, SWITCH_ZIP, "gdl.nro", LINUX_ASSET, "SHA256SUMS"])
         assert got == want, got
+        # The Windows zip: the PC's files and the licence texts in one
+        # folder, stored, and the same bytes from the same files.
+        with zipfile.ZipFile(os.path.join(ns.out, WIN_ZIP)) as z:
+            infos = z.infolist()
+            win = {i.filename: z.read(i) for i in infos}
+        assert sorted(win) == sorted([WIN_TOP + "/"] + [WIN_TOP + "/" + n for n in
+                                     ["gdl-launcher.exe", "gdl.exe"] + list(LICENCES)]), sorted(win)
+        assert all(i.compress_type == zipfile.ZIP_STORED and i.date_time == ZIP_TIME for i in infos)
+        with open(os.path.join(pc, "gdl-launcher.exe"), "rb") as f:
+            assert win[WIN_TOP + "/gdl-launcher.exe"] == f.read()
+        first = sha256(os.path.join(ns.out, WIN_ZIP))
+        assert run(ns) == 0 and sha256(os.path.join(ns.out, WIN_ZIP)) == first, "the Windows zip isn't reproducible"
+        # The Switch zip: gdl.nro and its notices under switch/gdl/; the loose
+        # gdl.nro is the same file.
+        with zipfile.ZipFile(os.path.join(ns.out, SWITCH_ZIP)) as z:
+            sw = sorted(n for n in z.namelist() if not n.endswith("/"))
+            assert z.read(SWITCH_TOP + "/gdl.nro") == open(os.path.join(ns.out, "gdl.nro"), "rb").read()
+        assert sw == sorted(SWITCH_TOP + "/" + n for n in ["gdl.nro"] + list(LICENCES) + list(SWITCH_NOTICES)), sw
         # The symbols: beside, never in, the staging folder; each matched.
         with open(os.path.join(sym, SYMBOLS_LIST)) as f:
             rows = [ln.split("  ") for ln in f.read().splitlines() if not ln.startswith("#")]
@@ -822,7 +934,7 @@ def self_test():
         by = {r[1]: r for r in rows}
         assert by["switch/gdl.elf"][4] == "build-id:" + "11" * 20
         assert by["switch/gdl.elf"][3] == sha256(os.path.join(ns.out, "gdl.nro"))
-        assert by["pc/gdl.pdb"][3] == sha256(os.path.join(ns.out, "gdl.exe"))
+        assert by["pc/gdl.pdb"][3] == hashlib.sha256(win[WIN_TOP + "/gdl.exe"]).hexdigest()
         assert by["linux/gdl"][4] == "build-id:" + "22" * 20
         assert not any(n.lower().endswith((".pdb", ".elf")) for n in os.listdir(ns.out))
         with open(os.path.join(ns.out, "SHA256SUMS")) as f:
@@ -888,7 +1000,7 @@ def self_test():
         scan = dict(xbe=xbe, gen=None, scanner=fake_scan)
         files = collect("1.2.0", pc, nx, lx, lx_dir)
         stmp = tempfile.mkdtemp(dir=tmp)
-        labels = [t[0] for t in scan_targets(files, stmp)]
+        labels = [t[0] for t in scan_targets(package(files, stmp), stmp)]
         assert labels == ["gdl.exe", "gdl-launcher.exe", "gdl.nro", "linux/gdl", "linux/gdl-launcher"], labels
         assert run(argparse.Namespace(**dict(vars(ns), **scan))) == 0
         refused("a Linux gdl holding the game's data",
@@ -988,11 +1100,16 @@ def self_test():
         refused("a Mac app with FFmpeg's libraries but not its source",
                 mac_zip=mac("mac-nosrc", "1.2.0", skip=(FFMPEG_SOURCE,)))
         # The Mac app's executables are scanned too.
-        labels = [t[0] for t in scan_targets(collect("1.2.0", pc, nx, lx, lx_dir, ns.mac_zip),
-                                             tempfile.mkdtemp(dir=tmp))]
+        mtmp = tempfile.mkdtemp(dir=tmp)
+        labels = [t[0] for t in scan_targets(package(collect("1.2.0", pc, nx, lx, lx_dir, ns.mac_zip), mtmp),
+                                             mtmp)]
         assert labels[-2:] == ["linux/gdl", "linux/gdl-launcher"] and "mac/gdl" in labels, labels
         refused("a Mac gdl holding the game's data", mac_zip=mac("mac-tables", "1.2.0", gdl_body=b"GAMEVALUES"),
                 **scan)
+        refused("a PC gdl.exe holding the game's data (scanned inside the Windows zip)",
+                pc_dir=build("pc-tables", "1.2.0", {"gdl-launcher.exe": pe("1.2.0", "gdl-launcher.pdb"),
+                                                    os.path.join("RelWithDebInfo", "gdl.exe"):
+                                                    pe("1.2.0", "gdl.pdb") + b"GAMEVALUES"}), **scan)
         # The Mac's dSYMs: each matched by LC_UUID to the zip's binary.
         uu = {"gdl": b"\x66" * 16, "gdl-launcher": b"\x77" * 16}
         mzip = mac("mac-uuid", "1.2.0", uuids=uu)
@@ -1014,6 +1131,8 @@ def self_test():
             return m.group(1)
         assert define("launcher/lc_update.h", "LC_MAC_ASSET") == MAC_ZIP
         assert define("launcher/lc_update.h", "LC_MAC_APP") == MAC_APP
+        assert define("launcher/lc_update.h", "LC_WIN_ASSET") == WIN_ZIP
+        assert define("launcher/lc_update.h", "LC_WIN_TOP") == WIN_TOP
         assert define("include/gdl_update.h", "GDL_UPDATE_LINUX_ASSET") == LINUX_ASSET
         assert define("src/update/update_linux.c", "TOP_DIR") == LINUX_TOP
         with open(os.path.join(ROOT, "launcher", "lc_update.c"), encoding="utf-8") as f:
@@ -1024,12 +1143,12 @@ def self_test():
                    set(LICENCES) | {SDL_LICENCE})
         assert pc_names == pc_want, "the PC launcher's file list differs: %s" % sorted(pc_names ^ pc_want)
         assert not (pc_names & set(SWITCH_NOTICES)), "the PC launcher would install the Switch's notices"
-        # The Switch's notices ship beside gdl.nro, and only then.
+        # The Switch's zip and gdl.nro ship only with a Switch build.
         pc_only = argparse.Namespace(**dict(vars(ns), no_switch=True, mac_zip=None, no_mac=True,
                                             linux_tarball=None, linux_dir=None, mac_dsym=[],
                                             out=os.path.join(tmp, "out-pc")))
         assert run(pc_only) == 0
-        assert not set(os.listdir(pc_only.out)) & set(SWITCH_NOTICES), os.listdir(pc_only.out)
+        assert sorted(os.listdir(pc_only.out)) == sorted([WIN_ZIP, "SHA256SUMS"]), os.listdir(pc_only.out)
         print("release.py self-test: PASS")
         return 0
     except AssertionError as e:

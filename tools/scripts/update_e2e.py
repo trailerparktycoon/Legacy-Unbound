@@ -7,14 +7,17 @@ no window and no network beyond localhost (docs/updater.md).
 In DIR (emptied first) it makes an install of an "older" build (the launcher
 under test, GDL_UPDATE_CURRENT=1.0.0 standing in for its version), a user
 folder with a planted gdl.ini, save, first-run data and texture pack, a
-gdl.ini, save and first-run data planted in the install folder too, and a v1.1.0 release whose files differ. Then:
+gdl.ini, save and first-run data planted in the install folder too, and a v1.1.0 release whose files differ,
+in its Windows zip (tools/release.py's write_zip). Then:
 
   - a dev build never asks the feed;
   - `update check` sees v1.1.0, and nothing newer at 1.1.0;
   - against the bad feed (a wrong hash in SHA256SUMS) `update apply` fails
     and changes nothing;
   - in notify mode `update apply` only names the release page;
-  - `update apply` swaps in exactly the release's PC files, leaves the
+  - a release whose zip holds a file off the launcher's list, or one that
+    climbs out of the folder, is refused and changes nothing;
+  - `update apply` swaps in exactly the zip's PC files, leaves the
     running launcher as gdl-launcher.exe.old and the planted files alone;
   - the new launcher's next start removes the .old;
   - a token set in the environment never reaches the mock (it is not
@@ -30,8 +33,11 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import release  # noqa: E402
 NOWINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 
 
@@ -87,23 +93,48 @@ def main():
     for p, data in planted.items():
         write(p, data)
     # The release: a launcher that still runs (bytes after a PE image are
-    # ignored), a new game and licence, and the Switch's file, which the PC
-    # must not install.
-    write(os.path.join(rel, "gdl-launcher.exe"), launcher + b"\n#gdl-port update test 1.1.0\n")
-    write(os.path.join(rel, "gdl.exe"), b"game 1.1.0\n")
-    write(os.path.join(rel, "LICENSE.txt"), b"licence 1.1.0\n")
+    # ignored), a new game and licence in the Windows zip, as release.py
+    # makes it, and the Switch's file, which the PC must not install.
+    pcsrc = os.path.join(work, "pc-1.1.0")
+    write(os.path.join(pcsrc, "gdl-launcher.exe"), launcher + b"\n#gdl-port update test 1.1.0\n")
+    write(os.path.join(pcsrc, "gdl.exe"), b"game 1.1.0\n")
+    write(os.path.join(pcsrc, "LICENSE.txt"), b"licence 1.1.0\n")
+    os.makedirs(rel)
+    release.write_zip(os.path.join(rel, release.WIN_ZIP), release.WIN_TOP,
+                      {n: os.path.join(pcsrc, n) for n in os.listdir(pcsrc)}, deflate=False)
     write(os.path.join(rel, "gdl.nro"), b"switch 1.1.0\n")
+    # Releases whose zip holds more than the launcher installs.
+    evil = {}
+    for kind, extra in (("extra", release.WIN_TOP + "/evil.dll"), ("climb", release.WIN_TOP + "/../evil.exe")):
+        d = os.path.join(work, "release-" + kind)
+        os.makedirs(d)
+        shutil.copy(os.path.join(rel, release.WIN_ZIP), os.path.join(d, release.WIN_ZIP))
+        with zipfile.ZipFile(os.path.join(d, release.WIN_ZIP), "a", zipfile.ZIP_STORED) as z:
+            z.writestr(zipfile.ZipInfo(extra, release.ZIP_TIME), b"not a release file\n")
+        evil[kind] = d
     before = {p: sha(p) for p in planted}
     old_install = {n: sha(os.path.join(install, n)) for n in ("gdl-launcher.exe", "gdl.exe", "LICENSE.txt")}
 
-    mock = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "update_mock_server.py"),
-                             "--assets", rel, "--tag", "v1.1.0", "--log", log],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, **NOWINDOW)
-    try:
-        line = mock.stdout.readline().split()
+    def start_mock(assets, logfile):
+        m = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "update_mock_server.py"),
+                              "--assets", assets, "--tag", "v1.1.0", "--log", logfile],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, **NOWINDOW)
+        line = m.stdout.readline().split()
         if len(line) != 2 or line[0] != "listening":
+            m.kill()
             raise Fail("the mock server didn't start")
-        base = "http://127.0.0.1:%s" % line[1]
+        return m, "http://127.0.0.1:%s" % line[1]
+
+    def stop_mock(m):
+        try:
+            m.stdin.close()
+            m.wait(timeout=10)
+        except Exception:
+            m.kill()
+
+    mock = None
+    try:
+        mock, base = start_mock(rel, log)
         env = dict(os.environ, GDL_HEADLESS="1", GDL_USER_DIR=user, GDL_UPDATE_TOKEN="test-token-never-sent",
                    GDL_UPDATE_URL=base + "/good/releases/latest", SDL_AUDIODRIVER="dummy")
         for k in ("GDL_CONFIG", "GDL_UPDATE_CURRENT", "GDL_EXE", "GDL_UPDATE_MODE"):
@@ -139,6 +170,21 @@ def main():
               not any(n.endswith(".old") for n in os.listdir(install)),
               "apply: after a bad hash no update folder or .old is left")
 
+        for kind, d in sorted(evil.items()):
+            m, b = start_mock(d, os.path.join(work, "mock-%s.log" % kind))
+            try:
+                p = run(exe, ["update", "apply"], GDL_UPDATE_CURRENT="1.0.0", GDL_UPDATE_MODE="apply",
+                        GDL_UPDATE_URL=b + "/good/releases/latest")
+            finally:
+                stop_mock(m)
+            check(p.returncode == 1 and "isn't a file the launcher installs" in p.stderr and
+                  "nothing was changed" in p.stderr, "apply: a zip with a file off the list (%s) is refused" % kind)
+            check({n: sha(os.path.join(install, n)) for n in old_install} == old_install and
+                  not os.path.exists(os.path.join(install, "update")) and
+                  not any(n.endswith(".old") or n.startswith("evil") for n in os.listdir(install)) and
+                  not os.path.exists(os.path.join(work, "evil.exe")),
+                  "apply: after a refused zip (%s) the install is unchanged, nothing left" % kind)
+
         n_before = len(requests())
         p = run(exe, ["update", "apply"], GDL_UPDATE_CURRENT="1.0.0", GDL_UPDATE_MODE="notify")
         check(p.returncode == 0 and "notify only" in p.stdout and "/good/page/v1.1.0" in p.stdout,
@@ -150,8 +196,9 @@ def main():
         p = run(exe, ["update", "apply"], GDL_UPDATE_CURRENT="1.0.0", GDL_UPDATE_MODE="apply")
         check(p.returncode == 0 and "updated to v1.1.0" in p.stdout, "apply: updated to v1.1.0")
         for n in ("gdl-launcher.exe", "gdl.exe", "LICENSE.txt"):
-            check(sha(os.path.join(install, n)) == sha(os.path.join(rel, n)), "apply: %s is the release's" % n)
+            check(sha(os.path.join(install, n)) == sha(os.path.join(pcsrc, n)), "apply: %s is the release's" % n)
         check(not os.path.exists(os.path.join(install, "gdl.nro")), "apply: the Switch's gdl.nro isn't installed")
+        check(not os.path.exists(os.path.join(install, release.WIN_ZIP)), "apply: the zip itself isn't left")
         check(os.path.exists(os.path.join(install, "gdl-launcher.exe.old")),
               "apply: the running launcher was moved aside as .old")
         check(not os.path.exists(os.path.join(install, "update")), "apply: the update folder is gone")
@@ -210,11 +257,8 @@ def main():
         print("update_e2e: FAIL")
         return 1
     finally:
-        try:
-            mock.stdin.close()
-            mock.wait(timeout=10)
-        except Exception:
-            mock.kill()
+        if mock:
+            stop_mock(mock)
     print("update_e2e: PASS")
     return 0
 

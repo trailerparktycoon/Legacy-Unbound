@@ -55,18 +55,21 @@ token goes only to `https://api.github.com`: redirects are followed one
 hop at a time (src/update/update_http.c), and an asset is fetched through
 its API URL, whose redirect to the download host carries no token.
 
-A release holds, as assets:
+A release is one download per platform. It holds, as assets:
 
 | File | Installed on |
 |---|---|
-| gdl-launcher.exe, gdl.exe, SDL2.dll (when SDL2 is a DLL) and FFmpeg's avformat-61.dll, avcodec-61.dll, avutil-59.dll, swresample-5.dll (if the build made them) | the PC, next to the launcher |
-| gdl.nro | the Switch, in place of the running NRO |
+| legacy-unbound-windows-x64.zip: one folder, `Legacy Unbound/`, with gdl-launcher.exe, gdl.exe, SDL2.dll (when SDL2 is a DLL), FFmpeg's avformat-61.dll, avcodec-61.dll, avutil-59.dll, swresample-5.dll (if the build made them) and the licence texts (LICENSE.txt, NOTICE.md, Lato-OFL.txt, NewRocker-OFL.txt, LICENSE-bc7enc.txt, SDL2-LICENSE.txt, THIRD_PARTY.md, FFmpeg-LGPL-2.1.txt) | the PC: unpacked, and its files swapped in next to the launcher (below) |
 | legacy-unbound-linux-x86_64.tar.gz | Linux and the Steam Deck: unpacked, and its program files swapped in (below) |
 | legacy-unbound-macos-arm64.zip | a Mac, in place of the running Legacy Unbound.app (docs/macos.md) |
-| LICENSE.txt, NOTICE.md, Lato-OFL.txt, NewRocker-OFL.txt, LICENSE-bc7enc.txt, SDL2-LICENSE.txt, THIRD_PARTY.md, FFmpeg-LGPL-2.1.txt | the PC |
+| legacy-unbound-switch.zip: `switch/gdl/` with gdl.nro, the licence texts and THIRD_PARTY-switch.txt (the notices of the libraries gdl.nro links statically) | not installed by an update: what a player unzips onto the SD card |
+| gdl.nro | the Switch, in place of the running NRO |
 | ffmpeg-7.1.5.tar.xz (when a build used FFmpeg) | not installed: the LGPL's source, carried with the release (THIRD_PARTY.md) |
-| THIRD_PARTY-switch.txt (when the release has gdl.nro) | not installed: the notices of the libraries gdl.nro links statically (THIRD_PARTY.md) |
 | SHA256SUMS | checked against, never installed |
+
+tools/release.py makes both zips. The Windows zip's entries are stored, not
+deflated, with fixed times, so the same files always make the same zip;
+the launcher's reader (launcher/lc_zip.c) takes nothing else.
 
 Every downloaded file must be listed in SHA256SUMS with a matching hash,
 or nothing changes.
@@ -75,8 +78,13 @@ or nothing changes.
 
 At start a release build looks for a newer release on a thread. When
 there is one, Home shows "Update available: vX" beside PLAY; Update asks
-first, then downloads every PC file into `update\` next to the launcher
-and checks each one. Only when all match are they swapped in: each old
+first, then downloads the release's `legacy-unbound-windows-x64.zip` into
+`update\` next to the launcher and checks it against SHA256SUMS. Its files
+are unpacked there (launcher/lc_zip.c): every entry must be the
+`Legacy Unbound/` folder or a file in it named in `lc_update_files`, stored,
+with a matching CRC-32; anything else (another name, a path out of the
+folder, a compressed, encrypted or damaged entry) stops the update with
+nothing changed. Only then are they swapped in: each old
 file is renamed to `.old` (Windows lets a running program's file be
 renamed, not removed), the new one moved in, and any failure puts the old
 files back. The launcher then starts itself again, and the new one

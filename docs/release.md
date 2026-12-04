@@ -14,8 +14,8 @@ configured with `-DGDL_DATA_AT_RUNTIME=ON` and `-DGDL_VERSION=X`
 
 | Platform | Built on | Packaged as | Taken to the PC |
 | --- | --- | --- | --- |
-| Windows (gdl.exe, gdl-launcher.exe) | the PC (Visual Studio, pc64) | the files themselves | (built there) |
-| Switch (gdl.nro) | the PC (devkitPro's MSYS shell) | `gdl.nro` | (built there) |
+| Windows (gdl.exe, gdl-launcher.exe) | the PC (Visual Studio, pc64) | `legacy-unbound-windows-x64.zip` (release.py makes it) | (built there) |
+| Switch (gdl.nro) | the PC (devkitPro's MSYS shell) | `legacy-unbound-switch.zip` and `gdl.nro` (release.py makes the zip) | (built there) |
 | Linux and the Steam Deck | WSL on the PC, or a Linux box | `legacy-unbound-linux-x86_64.tar.gz` (`package_linux.py`) | the tarball and its build folder (`--linux-dir`: CMakeCache.txt and the unstripped `gdl`, `gdl-launcher` for the symbols) |
 | macOS (Apple Silicon) | the Mac only (Apple clang, codesign) | `legacy-unbound-macos-arm64.zip` (`package_macos.py`) | the zip, and `gdl.dSYM`, `gdl-launcher.dSYM` for the symbols |
 
@@ -90,11 +90,15 @@ python tools/release.py --version X --pc-dir build/pc64r --switch-dir build/nxr 
 It stages into `build/release/X` and prints what `--publish` would
 upload. Expect:
 
-- `datascan: ...: 0 of 20 runs found` for gdl.exe, gdl-launcher.exe,
-  gdl.nro, mac/gdl, mac/gdl-launcher, linux/gdl and linux/gdl-launcher,
+- `datascan: ...: 0 of 20 runs found` for gdl.exe, gdl-launcher.exe
+  (unpacked from the Windows zip), gdl.nro, mac/gdl, mac/gdl-launcher,
+  linux/gdl and linux/gdl-launcher,
   then `datascan: PASS (want none)`. A normal build would show most runs
   found and stop the release.
-- The release's files, each with its hash, and `SHA256SUMS`, which every
+- The release's files, one download per platform, each with its hash:
+  `legacy-unbound-windows-x64.zip`, `legacy-unbound-linux-x86_64.tar.gz`,
+  `legacy-unbound-macos-arm64.zip`, `legacy-unbound-switch.zip`, `gdl.nro`
+  (the Switch's update), `ffmpeg-7.1.5.tar.xz` and `SHA256SUMS`, which every
   updater checks every download against.
 - The symbols in `build/symbols/X`, outside the staging folder.
 
@@ -140,7 +144,7 @@ is read or written: `GDL_USER_DIR=<new folder>`, and on Windows new
 
 | Platform | Install (README) | Disc |
 | --- | --- | --- |
-| Windows | the PC files in one folder | `disc\` (or `gdl.iso`) beside gdl.exe |
+| Windows | unzip the Windows zip | `disc\` (or `gdl.iso`) beside gdl.exe, in `Legacy Unbound\` |
 | Linux, Deck | unpack the tarball | `disc/` (or `gdl.iso`) inside the folder |
 | Mac | unzip, move the app into a folder with the Finder | `disc/` (or `gdl.iso`) beside the app, never inside |
 | Switch | `/switch/gdl/gdl.nro` | `/switch/gdl/disc/` (or `gdl.iso` on exFAT) |

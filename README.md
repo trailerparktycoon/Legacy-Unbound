@@ -61,12 +61,19 @@ on your PC, your Mac, your Steam Deck and your SD card.
 
 Download the latest release from the
 [Releases page](https://github.com/trailerparktycoon/Legacy-Unbound/releases).
-For Windows, download `gdl-launcher.exe`, `gdl.exe` and every `.dll` file in
-the release (the FFmpeg files the movies play with); for Linux and the
-Steam Deck, `legacy-unbound-linux-x86_64.tar.gz`; for a Mac,
-`legacy-unbound-macos-arm64.zip`; for the Switch, `gdl.nro`. The program
-files keep the short name `gdl`, so saves and
-settings from earlier builds carry over. They hold no game data: that comes
+Each platform is one download:
+
+| Platform | Download |
+| --- | --- |
+| Windows | `legacy-unbound-windows-x64.zip` |
+| Linux and the Steam Deck | `legacy-unbound-linux-x86_64.tar.gz` |
+| Mac (Apple Silicon) | `legacy-unbound-macos-arm64.zip` |
+| Switch | `legacy-unbound-switch.zip` |
+
+The release also holds `gdl.nro` on its own (what the Switch's update
+downloads), FFmpeg's source code (the movies play with FFmpeg, whose
+licence asks for it) and `SHA256SUMS`. The program files keep the short
+name `gdl`, so saves and settings from earlier builds carry over. They hold no game data: that comes
 from your own disc. `SHA256SUMS` lets you check the downloads.
 
 **Game data from your disc.** You put your own disc image (`.iso`), or the
@@ -79,8 +86,9 @@ You can also build Legacy Unbound yourself from the source code:
 
 ## Play on Windows
 
-1. Download the Windows files and put them together in a folder of your
-   choice, for example `C:\Games\Legacy Unbound`.
+1. Download `legacy-unbound-windows-x64.zip`, right-click it and choose
+   **Extract All**. It holds one folder, `Legacy Unbound`; put it wherever
+   you like, for example `C:\Games\Legacy Unbound`.
 2. Put your disc image in the same folder and name it `gdl.iso`. Or, if
    you extracted the files from your disc, put them in a folder named
    `disc` there (so that `disc\default.xbe` is next to `gdl.exe`).
@@ -160,12 +168,14 @@ Folder**). Saves copy between a PC and a Mac as they are.
 
 ## Play on a Switch
 
-1. Download the Switch release (`gdl.nro`).
-2. On the SD card, make a folder `/switch/gdl/` and copy into it:
+1. Download `legacy-unbound-switch.zip` and unzip it. It holds a `switch`
+   folder with `gdl/gdl.nro` and the licence texts in it.
+2. Copy that `switch` folder to the root of the SD card (it joins the
+   `switch` folder already there), so that `gdl.nro` is at
+   `/switch/gdl/gdl.nro`. Then copy into `/switch/gdl/`:
 
    | Copy | To |
    | --- | --- |
-   | `gdl.nro` | `/switch/gdl/gdl.nro` |
    | The files extracted from your disc (recommended) | `/switch/gdl/disc/` |
    | *or*, on an exFAT card, your disc image instead | `/switch/gdl/gdl.iso` |
    | Optional: the Switch HD texture pack | `/switch/gdl/hd-textures.gtp` |
@@ -461,7 +471,7 @@ starting the game again.
 **The movies don't play.**
 They come from the `MOVIES` folder of your disc, so check that it's in your
 disc image or in the `disc` folder you extracted. On the PC, the FFmpeg
-`.dll` files from the release must be next to `gdl.exe`.
+`.dll` files from the Windows zip must be next to `gdl.exe`.
 
 **A LAN game doesn't find the host.**
 Make sure everyone is on the same network and the same version. Windows

@@ -13,7 +13,7 @@ is kept in this repository except where a folder below says so.
 | [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library) (C, v1.8.0), Project Nayuki | the problem report's QR code (docs/report.md), in every game and launcher | MIT | "QR Code generator", below; the top of `src/report/third_party/qrcodegen.h` and `.c` |
 | [stb_image](https://github.com/nothings/stb) v2.34 | the game: PNG images for HD textures | public domain (the file's Alternative B, the Unlicense), which this project uses; MIT is its Alternative A | the end of `src/texpack/third_party/stb_image.h` |
 | stb_truetype v1.28, stb_image_write v1.18 | the launcher: its fonts, and PNG writing | public domain (Alternative B, the Unlicense), as above | the end of each file in `launcher/third_party/` |
-| libnx (devkitPro) | the Switch: system services (`gdl.nro`, static) | ISC | `THIRD_PARTY-switch.txt` in a release, from `src/platform/switch/THIRD_PARTY-switch.txt` |
+| libnx (devkitPro) | the Switch: system services (`gdl.nro`, static) | ISC | `THIRD_PARTY-switch.txt` beside `gdl.nro` in a release's Switch zip, from `src/platform/switch/THIRD_PARTY-switch.txt` |
 | libcurl (devkitPro switch-curl 7.69.1) | the Switch: updates and problem reports (`gdl.nro`, static) | curl licence (MIT-style) | `THIRD_PARTY-switch.txt` |
 | Mesa EGL and glapi (devkitPro switch-mesa 20.1.0), libdrm_nouveau (switch-libdrm_nouveau 1.0.1) | the Switch: OpenGL (`gdl.nro`, static) | MIT and related | `THIRD_PARTY-switch.txt` |
 | zlib (devkitPro switch-zlib 1.3.1) | the Switch: compression for libcurl (`gdl.nro`, static) | zlib | `THIRD_PARTY-switch.txt` |
@@ -95,9 +95,9 @@ and for the Switch (`gdl.nro`, static libraries, devkitA64 and libnx):
 `gdl.nro` links devkitPro's libnx, libcurl, Mesa (EGL, glapi),
 libdrm_nouveau, zlib and newlib statically, as well as SDL2 and FFmpeg
 above. Their notices, which their licences ask to go with every copy, are
-in `THIRD_PARTY-switch.txt`, shipped beside `gdl.nro` in every release
-(from `src/platform/switch/THIRD_PARTY-switch.txt`). Each is copied
-verbatim; the file says where each text came from:
+in `THIRD_PARTY-switch.txt`, shipped beside `gdl.nro` in every release's
+Switch zip (from `src/platform/switch/THIRD_PARTY-switch.txt`). Each is
+copied verbatim; the file says where each text came from:
 
 - libnx: https://raw.githubusercontent.com/switchbrew/libnx/master/LICENSE.md,
   fetched 2026-12-04;

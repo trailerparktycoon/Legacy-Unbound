@@ -1,8 +1,8 @@
 /* The launcher's updates (docs/updater.md): look for a newer release, then
- * download its PC files into update\ next to the launcher, check each
- * against SHA256SUMS, and swap them in. Only the files in lc_update_files
- * are ever written; saves, gdl.ini and everything else in the user folder
- * are never touched. */
+ * download its Windows zip into update\ next to the launcher, check it
+ * against SHA256SUMS, unpack its files there (lc_zip.h), and swap them in.
+ * Only the files in lc_update_files are ever written; saves, gdl.ini and
+ * everything else in the user folder are never touched. */
 #ifndef LC_UPDATE_H
 #define LC_UPDATE_H
 
@@ -24,6 +24,10 @@ typedef struct LcUpdate {
  * with ditto, and the app's name in it and on disk. */
 #define LC_MAC_ASSET "legacy-unbound-macos-arm64.zip"
 #define LC_MAC_APP "Legacy Unbound.app"
+/* Windows: the release's one asset for the PC (tools/release.py's WIN_ZIP),
+ * and the folder its files are in. */
+#define LC_WIN_ASSET "legacy-unbound-windows-x64.zip"
+#define LC_WIN_TOP "Legacy Unbound"
 
 /* The release files the PC install may take, and nothing else. */
 extern const char *const lc_update_files[];
@@ -36,7 +40,7 @@ const char *lc_update_off(void);
 void lc_update_cleanup(void);
 /* Fetches the feed: LU_AVAILABLE or LU_NONE, or LU_FAILED with err. */
 int lc_update_check(LcUpdate *u);
-/* After LU_AVAILABLE: downloads and checks every file, then swaps them in
+/* After LU_AVAILABLE: downloads and checks the release, then swaps it in
  * (LU_DONE), or leaves the install as it was (LU_FAILED). */
 int lc_update_apply(LcUpdate *u);
 /* Notify mode (GDL_UPDATE_MODE=notify, [update] mode, or the build's):

@@ -1,5 +1,6 @@
 /* The launcher's updates (lc_update.h, docs/updater.md). */
 #include "lc_update.h"
+#include "lc_zip.h"
 
 #include "gdl_platform.h"
 #include "launcher_core.h"
@@ -25,8 +26,8 @@
 extern char **environ;
 #endif
 
-/* tools/release.py's PC files; the release's gdl.nro and SHA256SUMS are
- * not installed. */
+/* The files in tools/release.py's Windows zip (LC_WIN_ASSET): the only ones
+ * an update unpacks and installs. */
 const char *const lc_update_files[] = {"gdl-launcher.exe", "gdl.exe", "SDL2.dll", "avformat-61.dll", "avcodec-61.dll",
                                        "avutil-59.dll", "swresample-5.dll", "LICENSE.txt", "NOTICE.md", "Lato-OFL.txt",
                                        "NewRocker-OFL.txt", "LICENSE-bc7enc.txt", "SDL2-LICENSE.txt", "THIRD_PARTY.md",
@@ -97,6 +98,10 @@ static void clear_update_dir(void)
     char p[1200];
     int i;
 
+    path_in(p, sizeof p, update_dir(), LC_WIN_ASSET);
+    remove(p);
+    snprintf(p + strlen(p), sizeof p - strlen(p), ".part");
+    remove(p);
     for (i = 0; lc_update_files[i]; i++) {
         path_in(p, sizeof p, update_dir(), lc_update_files[i]);
         remove(p);
@@ -304,8 +309,9 @@ int lc_update_apply(LcUpdate *u)
 #else
     const char *token = gdl_update_token(user_dir());
     const char *names[16];
+    int present[16];
     char *sums;
-    char src[1200], dst[1200], old[1300], why[512];
+    char zip[1200], src[1200], dst[1200], old[1300], why[512];
     int n = 0, i, moved;
 
     u->state = LU_APPLYING;
@@ -326,36 +332,42 @@ int lc_update_apply(LcUpdate *u)
     u->state = LU_DONE;
     return 0;
 #endif
-    for (i = 0; lc_update_files[i] && n < 16; i++)
-        if (gdl_release_asset(&u->rel, lc_update_files[i]))
-            names[n++] = lc_update_files[i];
-    if (!gdl_release_asset(&u->rel, "gdl-launcher.exe"))
-        return fail(u, "the release has no gdl-launcher.exe");
-    u->files = n;
+    if (!gdl_release_asset(&u->rel, LC_WIN_ASSET))
+        return fail(u, "the release has no " LC_WIN_ASSET);
+    u->files = 1;
+    u->file = 1;
+    u->got = 0;
+    u->total = -1;
     sums = gdl_update_fetch_sums(&u->rel, token, u->err, (int)sizeof u->err);
     if (!sums)
         return fail(u, NULL);
 
-    /* 1. Every file into update\, each checked; one bad file stops it all
-     *    before anything in the install changes. */
+    /* 1. The zip into update\, checked against SHA256SUMS, and its files
+     *    unpacked there (only lc_update_files, lc_zip.c); anything wrong
+     *    stops it all before anything in the install changes. */
     clear_update_dir();
 #ifdef _WIN32
     CreateDirectoryA(update_dir(), NULL);
 #else
     mkdir(update_dir(), 0755);
 #endif
-    for (i = 0; i < n; i++) {
-        u->file = i + 1;
-        u->got = 0;
-        u->total = -1;
-        path_in(src, sizeof src, update_dir(), names[i]);
-        if (gdl_update_download(&u->rel, sums, names[i], src, token, progress, u, why, (int)sizeof why) != 0) {
-            free(sums);
-            snprintf(u->err, sizeof u->err, "%s; nothing was changed", why);
-            return fail(u, NULL);
-        }
+    path_in(zip, sizeof zip, update_dir(), LC_WIN_ASSET);
+    if (gdl_update_download(&u->rel, sums, LC_WIN_ASSET, zip, token, progress, u, why, (int)sizeof why) != 0) {
+        free(sums);
+        snprintf(u->err, sizeof u->err, "%s; nothing was changed", why);
+        return fail(u, NULL);
     }
     free(sums);
+    if (lc_zip_unpack(zip, LC_WIN_TOP, lc_update_files, present, update_dir(), why, (int)sizeof why) != 0) {
+        snprintf(u->err, sizeof u->err, "%s; nothing was changed", why);
+        return fail(u, NULL);
+    }
+    remove(zip);
+    for (i = 0; lc_update_files[i] && n < 16; i++)
+        if (present[i])
+            names[n++] = lc_update_files[i];
+    if (!present[0]) /* lc_update_files[0] */
+        return fail(u, LC_WIN_ASSET " has no gdl-launcher.exe; nothing was changed");
 
     /* 2. The old files aside (a running program's file can be renamed,
      *    not removed), then the new ones in; any failure puts it all back. */

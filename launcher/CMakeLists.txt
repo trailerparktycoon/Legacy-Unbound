@@ -16,7 +16,7 @@ add_custom_command(OUTPUT "${GDL_LAUNCHER_FONTS_C}"
   VERBATIM)
 
 add_executable(gdl_launcher WIN32
-  launcher.c launcher_core.c launcher_gui.c lc_update.c ui_draw.c ui_font.c ui_icon.c ui_report.c ui_scene.c
+  launcher.c launcher_core.c launcher_gui.c lc_update.c lc_zip.c ui_draw.c ui_font.c ui_icon.c ui_report.c ui_scene.c
   texpack_build.c texpack_review.c
   "${PROJECT_SOURCE_DIR}/src/platform/sdl/config.c"
   "${PROJECT_SOURCE_DIR}/src/platform/sdl/disc_find.c"
@@ -57,6 +57,20 @@ add_test(NAME launcher_disc_find COMMAND gdl_launcher --cli paths)
 set_tests_properties(launcher_disc_find PROPERTIES
   ENVIRONMENT "GDL_DISC_DIR=${PROJECT_BINARY_DIR}/test_disc_find/disc"
   PASS_REGULAR_EXPRESSION "test_disc_find/disc \\(found\\)")
+
+# The release's Windows zip reader (lc_zip.c): tools/release.py's zip
+# unpacks; a path out, a file off the list, a compressed or damaged entry
+# are refused (tools/scripts/test_lc_zip.py).
+add_executable(test_lc_zip tests/test_lc_zip.c lc_zip.c)
+target_include_directories(test_lc_zip PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+if(MSVC)
+  target_compile_definitions(test_lc_zip PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME launcher_zip
+  COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/test_lc_zip.py"
+          --exe "$<TARGET_FILE:test_lc_zip>" --work "${CMAKE_CURRENT_BINARY_DIR}/test_lc_zip_work")
+set_tests_properties(launcher_zip PROPERTIES PASS_REGULAR_EXPRESSION "test_lc_zip: PASS"
+  FAIL_REGULAR_EXPRESSION "test_lc_zip: FAIL")
 
 # The update end to end against a localhost mock feed: a bad hash refused,
 # the release's files swapped in, saves and settings untouched
