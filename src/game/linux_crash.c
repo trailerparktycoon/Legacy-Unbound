@@ -8,7 +8,8 @@
  *   previous-run.log in the settings folder. Without it the log stays on
  *   the terminal (or the launcher's last-run.log).
  * - exit-state.txt is removed at start and written "clean" at a normal
- *   exit; a crash leaves it missing, the watchdog writes "watchdog".
+ *   exit (gdl_run_exit_state: "no game data" when the disc couldn't be
+ *   used); a crash leaves it missing, the watchdog writes "watchdog".
  * - A fatal signal on any thread (SIGSEGV, SIGBUS, SIGILL, SIGFPE,
  *   SIGABRT) writes crash-<UTC time>.txt and the log with the signal, the
  *   faulting address, the registers and the call chain, each address as
@@ -36,6 +37,7 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#include "gdl_run.h"
 #include "gdl_update.h"
 
 #define GDL_CRASH_FRAMES 32
@@ -156,7 +158,7 @@ static void exit_clean(void)
     FILE *f = fopen(gdl_run_path("exit-state.txt"), "w");
 
     if (f) {
-        fputs("clean\n", f);
+        fprintf(f, "%s\n", gdl_run_exit_state);
         fclose(f);
     }
 }

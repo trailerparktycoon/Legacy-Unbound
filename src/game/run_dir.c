@@ -84,6 +84,8 @@ static int pref_path(char *out, size_t n)
 }
 #endif
 
+const char *gdl_run_exit_state = "clean";
+
 const char *gdl_run_dir(void)
 {
     if (!dir[0]) {

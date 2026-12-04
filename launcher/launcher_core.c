@@ -3,6 +3,7 @@
 
 #include "gdl_disc_find.h"
 #include "gdl_platform.h"
+#include "xapi_internal.h"
 
 #include <SDL.h>
 #include <stdio.h>
@@ -189,6 +190,29 @@ int lc_has_disc(void)
     return lc_has_disc_dir() || lc_disc_image()[0];
 }
 
+/* xiso.c's one call into the game's host layer (hostfs.c there). */
+int gdl_host_seek(FILE *f, int64_t pos)
+{
+#ifdef _MSC_VER
+    return _fseeki64(f, pos, SEEK_SET);
+#else
+    return fseeko(f, (off_t)pos, SEEK_SET);
+#endif
+}
+
+int lc_image_ok(const char *path)
+{
+    GdlXiso iso;
+    GdlXisoEntry e;
+    int ok;
+
+    if (!path || !*path || gdl_xiso_open(&iso, path) != 0)
+        return 0;
+    ok = gdl_xiso_lookup(&iso, "default.xbe", &e) == 0 && !(e.attributes & GDL_XISO_ATTR_DIRECTORY) && e.size > 0;
+    gdl_xiso_close(&iso);
+    return ok;
+}
+
 const char *lc_disc_where(void)
 {
     return lc_has_disc_dir() || !lc_disc_image()[0] ? lc_disc_dir() : lc_disc_image();
@@ -332,6 +356,16 @@ int lc_play(char *err, int errsz, int wait, int *exit_code)
         *exit_code = 0;
     if (!lc_has_disc()) {
         snprintf(err, (size_t)errsz, "The game files weren't found. %s", lc_disc_help());
+        return -1;
+    }
+    /* Any file named gdl.iso passed, and the game then stopped at its own
+     * Play with no word on a Mac (v0.9.0): look inside it first. */
+    if (!lc_has_disc_dir() && !lc_image_ok(lc_disc_image())) {
+        snprintf(err, (size_t)errsz,
+                 "%s isn't an Xbox disc image with the game on it, or it's damaged. Use an image of the US "
+                 "Xbox release (a .iso, not a .cso, .chd or archive), or the files extracted from it in a "
+                 "folder named disc next to it.",
+                 lc_disc_image());
         return -1;
     }
     if (!exe[0]) {

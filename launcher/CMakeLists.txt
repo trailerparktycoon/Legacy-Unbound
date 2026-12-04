@@ -20,6 +20,7 @@ add_executable(gdl_launcher WIN32
   texpack_build.c texpack_review.c
   "${PROJECT_SOURCE_DIR}/src/platform/sdl/config.c"
   "${PROJECT_SOURCE_DIR}/src/platform/sdl/disc_find.c"
+  "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi/xiso.c"
   "${PROJECT_SOURCE_DIR}/src/texpack/texpack.c"
   "${PROJECT_SOURCE_DIR}/src/texpack/texpack_disc.c"
   "${PROJECT_SOURCE_DIR}/src/texpack/third_party/bc7enc.c"
@@ -31,7 +32,7 @@ set_target_properties(gdl_launcher PROPERTIES OUTPUT_NAME gdl-launcher
   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}"
   RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}")
 target_include_directories(gdl_launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/include"
-  "${PROJECT_SOURCE_DIR}/src/texpack")
+  "${PROJECT_SOURCE_DIR}/src/texpack" "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi")
 target_compile_definitions(gdl_launcher PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(gdl_launcher PRIVATE SDL2::SDL2 gdl_report gdl_update)
 if(WIN32)
@@ -57,6 +58,14 @@ add_test(NAME launcher_disc_find COMMAND gdl_launcher --cli paths)
 set_tests_properties(launcher_disc_find PROPERTIES
   ENVIRONMENT "GDL_DISC_DIR=${PROJECT_BINARY_DIR}/test_disc_find/disc"
   PASS_REGULAR_EXPRESSION "test_disc_find/disc \\(found\\)")
+
+# A gdl.iso that isn't an Xbox disc image is refused at Play, before the
+# game starts (lc_image_ok).
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/test_bad_iso/gdl.iso" "not an Xbox disc image\n")
+add_test(NAME launcher_bad_iso COMMAND gdl_launcher --cli play)
+set_tests_properties(launcher_bad_iso PROPERTIES
+  ENVIRONMENT "GDL_DISC_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_bad_iso/disc;GDL_DISC_IMAGE=${CMAKE_CURRENT_BINARY_DIR}/test_bad_iso/gdl.iso;GDL_USER_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_bad_iso/user"
+  PASS_REGULAR_EXPRESSION "isn't an Xbox disc image")
 
 # The release's Windows zip reader (lc_zip.c): tools/release.py's zip
 # unpacks; a path out, a file off the list, a compressed or damaged entry

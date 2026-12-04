@@ -22,6 +22,9 @@ void gdl_run_prune(void);
  * so the run before a crash still has its log when this one reports it.
  * Not for headless runs or one started again after a netplay session. */
 void gdl_run_keep_log(const char *log);
+/* What a normal exit writes in exit-state.txt: "clean", unless the run set
+ * another word, as "no game data" when the disc couldn't be used. */
+extern const char *gdl_run_exit_state;
 
 #ifdef __cplusplus
 }

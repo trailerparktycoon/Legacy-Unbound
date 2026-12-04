@@ -264,15 +264,40 @@ int gdl_game_main(int argc, char **argv)
         gdl_platform_set_vsync(1);
     if (gdl_game_data_fill() != 0) {
         printf("gdl: the game needs its data from default.xbe; stopping\n");
-#ifdef _WIN32
-        /* A player who started gdl.exe sees no log: say it in a box. Not
-         * in headless or scripted (GDL_FRAMES) runs, which nobody watches. */
-        if (!gdl_config.headless && !getenv("GDL_FRAMES"))
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Legacy Unbound",
-                                     "The game files weren't found, or aren't the US Xbox release.\n\n"
-                                     "Put your own disc image next to gdl.exe as gdl.iso, or the files "
-                                     "extracted from it in a folder named disc there.",
-                                     NULL);
+        fflush(stdout);
+        gdl_run_exit_state = "no game data";
+#ifndef __SWITCH__
+        /* A player sees no log: say it in a box, or the window just goes
+         * (a Mac started from the launcher did, v0.9.0). Not in headless or
+         * scripted (GDL_FRAMES) runs, which nobody watches. */
+        if (!gdl_config.headless && !getenv("GDL_FRAMES")) {
+            static const char help[] =
+                "The game files weren't found, or aren't the US Xbox release.\n\n"
+#if defined(_WIN32)
+                "Put your own disc image next to gdl.exe as gdl.iso, or the files extracted from it in a "
+                "folder named disc there.";
+#elif defined(__APPLE__)
+                "Put your own disc image next to Legacy Unbound.app as gdl.iso, or the files extracted from "
+                "it in a folder named disc there. In Documents, Desktop or Downloads, macOS asks first: "
+                "allow Legacy Unbound in System Settings > Privacy & Security > Files and Folders, or use "
+                "another folder.";
+#else
+                "Put your own disc image next to gdl as gdl.iso, or the files extracted from it in a folder "
+                "named disc there.";
+#endif
+            char text[1800];
+            const char *log = getenv("GDL_LOG"), *launched = getenv("GDL_FROM_LAUNCHER");
+            int n = snprintf(text, sizeof text, "%s", help);
+
+            if (n > 0 && (size_t)n < sizeof text) {
+                if (log && *log)
+                    snprintf(text + n, sizeof text - (size_t)n, "\n\nThe reason is in %s.", log);
+                else if (launched && *launched)
+                    snprintf(text + n, sizeof text - (size_t)n, "\n\nThe reason is in %s.",
+                             gdl_run_path("last-run.log"));
+            }
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Legacy Unbound", text, NULL);
+        }
 #endif
         return 71;
     }

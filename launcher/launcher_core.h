@@ -25,6 +25,8 @@ const char *lc_disc_dir(void);
 const char *lc_disc_image(void);
 int lc_has_disc_dir(void);
 int lc_has_disc(void);
+/* 1 when the image is an Xbox disc with default.xbe at its root (xiso.c). */
+int lc_image_ok(const char *path);
 const char *lc_disc_where(void);
 const char *lc_disc_help(void);
 /* The game: GDL_EXE, else gdl.exe next to the launcher (a release

@@ -16,6 +16,7 @@
 
 #include <SDL.h>
 #include <ctype.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1299,7 +1300,11 @@ static FILE *open_disc_file(const char *xbox_path, const char *mode, char **disc
         }
         f = fopen(path.host_path, mode);
         if (!f) {
-            open_failed(xbox_path, mode, path.host_path);
+            /* The reason too: on a Mac, "Operation not permitted" is the
+             * privacy setting for Documents, Desktop or Downloads. */
+            char why[1200];
+            snprintf(why, sizeof why, "%s (%s)", path.host_path, strerror(errno));
+            open_failed(xbox_path, mode, why);
             return NULL;
         }
         if (path.disc) {

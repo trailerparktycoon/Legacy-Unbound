@@ -8,7 +8,8 @@
  *   to sdmc:/switch/gdl/gdl.log; the last run's becomes previous-run.log
  *   in the settings folder. Without it the log stays on the console.
  * - exit-state.txt is removed at start and written "clean" at a normal
- *   exit; a crash leaves it missing, the watchdog writes "watchdog".
+ *   exit (gdl_run_exit_state: "no game data" when the disc couldn't be
+ *   used); a crash leaves it missing, the watchdog writes "watchdog".
  * - An unhandled exception on any thread writes crash-<UTC time>.txt and the
  *   log with the code, the faulting address, the registers and the call
  *   chain, each address as an offset from gdl.exe's base and, from the PDB,
@@ -166,7 +167,7 @@ static void exit_clean(void)
     FILE *f = fopen(gdl_run_path("exit-state.txt"), "w");
 
     if (f) {
-        fputs("clean\n", f);
+        fprintf(f, "%s\n", gdl_run_exit_state);
         fclose(f);
     }
 }
