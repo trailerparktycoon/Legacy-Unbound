@@ -4,8 +4,8 @@
  *
  * - The Switch: sdmc:/switch/gdl/, next to gdl.log (nx_init.c).
  * - The PC, Linux and the Mac: the settings folder, where gdl.ini,
- *   last-run.log and the desync reports are (GDL_USER_DIR, else SDL's
- *   pref path, found here as SDL finds it; gdl-user in the working folder for headless runs, as
+ *   last-run.log and the desync reports are (GDL_USER_DIR, else user-data
+ *   next to the game in portable mode (gdl_portable.h), else SDL's pref path, found here as SDL finds it; gdl-user in the working folder for headless runs, as
  *   src/platform/xdk/xapi/file.c picks it for the saves), so a player and
  *   the problem report (src/report) find them in one place.
  *
@@ -28,6 +28,10 @@
 #else
 #include <dirent.h>
 #include <unistd.h>
+#endif
+#ifndef __SWITCH__
+/* Portable mode, found here as gdl_portable.h finds it (no platform layer). */
+#include "../platform/portable_find.h"
 #endif
 
 #ifdef __SWITCH__
@@ -99,6 +103,8 @@ const char *gdl_run_dir(void)
             snprintf(dir, sizeof dir, "%s", env);
         else if (headless && *headless && atoi(headless) != 0)
             snprintf(dir, sizeof dir, "gdl-user");
+        else if (portable_find(dir, sizeof dir))
+            ; /* portable.txt next to the game: user-data there */
         else if (pref_path(dir, sizeof dir) != 0)
             snprintf(dir, sizeof dir, "gdl-user");
         for (char *s = dir; *s; s++)

@@ -43,7 +43,7 @@ int lc_update_check(LcUpdate *u);
 /* After LU_AVAILABLE: downloads and checks the release, then swaps it in
  * (LU_DONE), or leaves the install as it was (LU_FAILED). */
 int lc_update_apply(LcUpdate *u);
-/* Notify mode (GDL_UPDATE_MODE=notify, [update] mode, or the build's):
+/* Notify mode (the build's, or GDL_UPDATE_MODE=notify for tests):
  * a newer release is only announced, with its page; apply refuses. */
 int lc_update_notify_only(void);
 /* The release's page (html_url), or "" when the feed gave none. */

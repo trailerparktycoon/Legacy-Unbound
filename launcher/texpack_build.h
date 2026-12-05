@@ -17,7 +17,7 @@ extern const TpModel tp_models[];
 extern const int tp_nmodels;
 
 typedef struct TpBuildOpts {
-    const char *disc_dir;     /* the extracted disc */
+    const char *disc_dir;     /* the extracted disc, or its image */
     const char *out_path;     /* the pack to write */
     const char *work_dir;     /* the upscaled images, kept between builds */
     const char *upscaler_dir; /* realesrgan-ncnn-vulkan and its models/ */

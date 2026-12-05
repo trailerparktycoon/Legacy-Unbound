@@ -9,7 +9,7 @@ update. Releases are prebuilt binaries with no game data.
 Updates replace program files only. They never delete, overwrite or move
 anything else: saves, `gdl.ini`, `env.txt`, the player's disc and HD
 texture packs, wherever those live (the user folder, `%APPDATA%\gdl-port\gdl` on the PC;
-beside a portable install; `sdmc:/switch/gdl/` and its `user/` on the
+`portable.txt` and `user-data/` beside a portable install (README, "Portable mode"); `sdmc:/switch/gdl/` and its `user/` on the
 Switch, even when gdl.nro sits in that folder). This holds by
 construction: the PC writes only the allow-listed names below in the
 launcher's folder plus its own `update\`, and the Switch writes only
@@ -30,15 +30,34 @@ newer than `1.9`); a release tag may have a leading `v`. `gdl-launcher
 
 ## Apply or notify
 
-`-DGDL_UPDATE_MODE=apply` (the default) downloads, checks and installs a
-newer release as below. `notify` only says there is one and points at
-its release page (the feed's `html_url`), for releases that ship source
-without prebuilt binaries: the launcher's banner button opens the page
-in the browser, `--cli update apply` prints it and downloads nothing, and
-the Switch's start screen shows the link. `GDL_UPDATE_MODE` or
-`[update] mode` in gdl.ini overrides the build's choice. The check is the
-same in both modes; only `lc_update_apply` (PC) and the start screen's
-update page (Switch) branch on it.
+Every update asks first. A newer release shows the banner; its button
+opens the release's notes (the feed's `body`, as `gdl_release_notes`
+lays them out) with **Update now**, **Release page** and **Not now** in
+the launcher, and **Update** and **Back** on the start screen. Nothing is
+downloaded until the player chooses to update.
+
+`-DGDL_UPDATE_MODE=apply` (the default) is that. `notify` is for builds
+whose releases ship source without prebuilt binaries: the notes, then
+only the release page (the feed's `html_url`); `--cli update apply`
+prints it and downloads nothing, and the Switch's start screen shows the
+link. It is the build's choice, not the player's: gdl.ini's old
+`[update] mode` is no longer read (and drops out of the file the next
+time it is written), so a `notify` there now gets the same ask as
+everyone. The `GDL_UPDATE_MODE` environment variable still overrides
+the build's choice, for tests. Only `lc_update_apply` (PC) and the start
+screen's update page (Switch) branch on it.
+
+## Release notes
+
+The feed's `body` (Markdown, as the release was written) becomes plain
+lines in `GdlRelease.notes` (src/update/update_notes.c,
+`gdl_release_notes`): headings, list items, paragraphs and `**bold**`
+kept; links keep their text; images, comments and tags dropped; a table
+becomes a list. launcher/ui_notes.c draws them in a scrolling panel for
+the launcher's dialog (wheel, arrow keys, Page Up and Down) and the start
+screen's update page (up and down on the pad). The notes are shown as
+written, so write the release's description for players who already
+have the game as well as for new ones.
 
 ## The feed
 
@@ -275,5 +294,11 @@ the owner to publish by hand.
   inside `switch/gdl/`: a bad hash leaves gdl.nro as it was, a good one
   replaces it, and env.txt, gdl.ini, saves, first-run data, the disc and
   the texture pack stay untouched with nothing left beside the NRO.
-- The launcher's `home-update`, `home-update-notify` and `home-updating`
-  screenshots.
+- The launcher's `home-update`, `home-update-notify`, `home-update-notes`,
+  `home-update-notes-notify` and `home-updating` screenshots, and
+  gdl_ui_shots' `update-ask`, `update-ask-notes` and
+  `update-ask-notes-end` pages. `GDL_SHOT_NOTES` (a release body's
+  Markdown) and `GDL_SHOT_VERSION` give them real notes.
+- `test_update` turns release bodies into notes: headings, a bold line
+  as a heading, lists, a table, links, images, comments and the cut at
+  a whole line.

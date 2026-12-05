@@ -8,7 +8,9 @@ image.
 
 ## For players
 
-In the launcher, open **HD textures**.
+In the launcher, open **HD textures**. The build reads the same game files
+the game plays from: `gdl.iso` next to the launcher, or the files extracted
+from it in `disc` (the folder when both are there).
 
 1. **Get the upscaler** (once, about 80 MB): Real-ESRGAN's ncnn upscaler
    and the models, into `upscaler/` next to the launcher. It runs on any
@@ -18,7 +20,9 @@ In the launcher, open **HD textures**.
 2. **Build for this PC**: about 15 minutes on a fast graphics card. The
    pack, `hd-textures.gtp`, goes next to `gdl.ini`, where the game finds
    it; the game uses it from its next start. **In the game** turns it off
-   and on again without deleting it.
+   and on again without deleting it. The upscaler alone changes nothing,
+   so once it's there the card says "Not built yet. Next: Build for this
+   PC" until a pack is.
 3. **Build for the Switch**: a 2x pack, which fits the Switch's memory. It
    is cut from the PC's pack in a few seconds when there is one, or built
    from the disc otherwise. It lands in `switch-sd/switch/gdl/` in the
@@ -126,6 +130,14 @@ addresses or game data to match.
 
 ### Reading the disc
 
+The textures come from the extracted folder or straight from the image
+(`src/texpack/texpack_disc.c`): the image through the game's own XDVDFS
+reader (`src/platform/xdk/xapi/xiso.c`, `gdl_xiso_list` and
+`gdl_xiso_read`). Both walk the folders in the same sorted order, so a
+texture's first folder, and its pick, are the same either way: the US
+image and its extracted files give the same 22,068 keys in the same
+order (2026-12-05).
+
 Each model folder on the disc has `OBJECTS.PS2`, whose model header lists
 the textures (`ROMTEX`, `include/shared/mb_model.h` in the decomp), and
 `TEXTURES.PS2` with their bits: 4- and 8-bit indexed with a 16- or 32-bit
@@ -187,7 +199,8 @@ to RGBA8 as they load (docs/macos.md has the numbers).
   files (texture -1: the folder picker), upscaling it first if needed. `GDL_UPSCALER_DIR` points it
   at another upscaler folder, `GDL_HD_CHOICES` at a choices file, and
   `GDL_USER_DIR` at another settings folder (the work folder and the packs
-  go there).
+  go there). They read the disc the launcher finds, `GDL_DISC_DIR` or
+  `GDL_DISC_IMAGE` as for Play.
 - `GDL_TEX_DUMP=<dir>` makes the game write each texture's top level once,
   as `<key>_<w>x<h>_<format>.tga` with its alpha: to check keys, or to
   look at what a level uses. Never commit what it writes.

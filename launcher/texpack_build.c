@@ -1273,7 +1273,7 @@ int tp_build(const TpBuildOpts *o, TpProgress *pr)
         if (pr->cancel) {
             r = 1;
         } else if (found < 0) {
-            snprintf(pr->err, sizeof pr->err, "No game textures in %s: is the disc extracted there?", o->disc_dir);
+            snprintf(pr->err, sizeof pr->err, "No game textures in %s: is it the US Xbox disc?", o->disc_dir);
             r = -1;
         } else if (b.prep_failed) {
             snprintf(pr->err, sizeof pr->err, "Couldn't write to %s: is the disk full?", o->work_dir);

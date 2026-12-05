@@ -16,9 +16,11 @@ add_custom_command(OUTPUT "${GDL_LAUNCHER_FONTS_C}"
   VERBATIM)
 
 add_executable(gdl_launcher WIN32
-  launcher.c launcher_core.c launcher_gui.c lc_update.c lc_zip.c ui_draw.c ui_font.c ui_icon.c ui_report.c ui_scene.c
+  launcher.c launcher_core.c launcher_gui.c lc_update.c lc_zip.c ui_draw.c ui_font.c ui_icon.c ui_notes.c ui_report.c
+  ui_scene.c
   texpack_build.c texpack_review.c
   "${PROJECT_SOURCE_DIR}/src/platform/sdl/config.c"
+  "${PROJECT_SOURCE_DIR}/src/platform/portable.c"
   "${PROJECT_SOURCE_DIR}/src/platform/sdl/disc_find.c"
   "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi/xiso.c"
   "${PROJECT_SOURCE_DIR}/src/texpack/texpack.c"
@@ -58,6 +60,21 @@ add_test(NAME launcher_disc_find COMMAND gdl_launcher --cli paths)
 set_tests_properties(launcher_disc_find PROPERTIES
   ENVIRONMENT "GDL_DISC_DIR=${PROJECT_BINARY_DIR}/test_disc_find/disc"
   PASS_REGULAR_EXPRESSION "test_disc_find/disc \\(found\\)")
+
+# Portable mode (include/gdl_portable.h): portable.txt in the game's folder
+# (GDL_GAME_DIR stands in for it) puts gdl.ini in user-data/ beside it.
+# Only the reading side: switching copies from the real per-user folder.
+# GDL_HEADLESS=0: a headless run never reads gdl.ini, so prints none.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/test_portable/game/portable.txt" "test\n")
+add_test(NAME launcher_portable COMMAND gdl_launcher --cli paths)
+set_tests_properties(launcher_portable PROPERTIES
+  ENVIRONMENT "GDL_HEADLESS=0;GDL_GAME_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_portable/game;GDL_USER_DIR="
+  PASS_REGULAR_EXPRESSION "test_portable/game/user-data/gdl.ini[\r\n]+portable  on")
+# GDL_USER_DIR wins over portable.txt.
+add_test(NAME launcher_portable_env COMMAND gdl_launcher --cli paths)
+set_tests_properties(launcher_portable_env PROPERTIES
+  ENVIRONMENT "GDL_HEADLESS=0;GDL_GAME_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_portable/game;GDL_USER_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_portable/own"
+  PASS_REGULAR_EXPRESSION "test_portable/own/gdl.ini[\r\n]+portable  off \\(GDL_USER_DIR is set\\)")
 
 # A gdl.iso that isn't an Xbox disc image is refused at Play, before the
 # game starts (lc_image_ok).

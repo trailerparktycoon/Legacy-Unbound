@@ -222,7 +222,7 @@ def main():
 
         n_before = len(requests())
         p = run(["update", "apply"], GDL_UPDATE_CURRENT="1.0.0", GDL_UPDATE_MODE="notify")
-        check(p.returncode == 0 and "notify only" in p.stdout and "/good/page/v1.1.0" in p.stdout,
+        check(p.returncode == 0 and "only points at the release page" in p.stdout and "/good/page/v1.1.0" in p.stdout,
               "notify mode: apply only names the release page")
         check(version_of(app) != "1.1.0" and not any("/dl/" in r for r in requests()[n_before:]),
               "notify mode: nothing downloaded, the app unchanged")

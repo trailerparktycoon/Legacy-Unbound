@@ -49,9 +49,10 @@ typedef struct TrFolder {
 } TrFolder;
 
 /* Reading the disc's index: every texture's key, size and first folder.
+ * disc is the extracted folder or the image (tp_disc_walk).
  * Kept in <work>/review/index.txt so it is read once. Runs on a thread;
  * *done counts textures as they come. 0 on success. */
-int tr_index_build(const char *disc_dir, const char *work_dir, volatile int *done, volatile int *cancel);
+int tr_index_build(const char *disc, const char *work_dir, volatile int *done, volatile int *cancel);
 int tr_index_ready(void);
 int tr_folder_count(void);
 const TrFolder *tr_folder_at(int i);
@@ -68,7 +69,7 @@ typedef struct TrTex {
  * model that has no preview yet (<work>/review/<folder>/<model>/). Runs on
  * a thread; *step and *steps say how far it is. 0 on success, 1 if
  * cancelled, -1 with err set. */
-int tr_folder_load(int i, const char *disc_dir, const char *work_dir, const char *upscaler_dir,
+int tr_folder_load(int i, const char *disc, const char *work_dir, const char *upscaler_dir,
                    const char *const *models, int nmodels, volatile int *step, volatile int *steps,
                    volatile int *cancel, char *err, int errsz);
 /* The loaded folder: its index (or -1) and textures. */

@@ -1,12 +1,14 @@
 /* Player settings: defaults, then the settings file, then the environment.
  *
- * The settings file is gdl.ini in the user folder (GDL_USER_DIR, else SDL's
- * pref path, the same folder the saves are in), or GDL_CONFIG. A windowed
+ * The settings file is gdl.ini in the user folder (GDL_USER_DIR, else
+ * user-data next to the game in portable mode, else SDL's pref path: the
+ * same folder the saves are in), or GDL_CONFIG. A windowed
  * run writes it with every setting at its default when there is none, and
  * adds settings a newer build knows. Headless runs never read or write it
  * unless GDL_CONFIG names one, so tests and reference runs don't depend on
  * the player's choices. docs/pc-settings.md lists the settings. */
 #include "gdl_platform.h"
+#include "gdl_portable.h"
 #include "gdl_server.h"
 
 #include <SDL.h>
@@ -188,12 +190,10 @@ static const Setting settings[] = {
      * on the Switch. Release builds only; saves and settings are never
      * touched. */
     {"GDL_UPDATE_CHECK", "update", "check", "1",
-     "1 = look for a new release at start (release builds only); 0 = never"},
+     "1 = look for a new release at start and offer it, with its notes (nothing is\n"
+     "# installed until you choose Update); 0 = never look"},
     {"GDL_UPDATE_URL", "update", "url", "",
      "the release feed; empty = the project's GitHub releases"},
-    {"GDL_UPDATE_MODE", "update", "mode", "",
-     "apply (download and install a new release) or notify (only say so and show\n"
-     "# its page); empty = the build's choice"},
     {"GDL_UPDATE_RESTART", "update", "restart", "0",
      "Switch: after an update, 0 = quit to the Homebrew Menu to be started again,\n"
      "# 1 = start the new version straight away (not yet proven on hardware)"},
@@ -435,13 +435,14 @@ static int write_file(const char *path)
     return 0;
 }
 
-/* GDL_CONFIG, else gdl.ini in the user folder (GDL_USER_DIR, else SDL's
+/* GDL_CONFIG, else gdl.ini in the user folder (GDL_USER_DIR, else
+ * user-data next to the game in portable mode (gdl_portable.h), else SDL's
  * pref path, as the xapi lane picks it for saves). */
 static int find_file(void)
 {
     const char *env = getenv("GDL_CONFIG");
     const char *dir = getenv("GDL_USER_DIR");
-    char *pref = NULL;
+    char *pref = NULL, portable[1024];
 
     config_path[0] = 0;
     if (env && *env) {
@@ -450,6 +451,8 @@ static int find_file(void)
     }
     if (gdl_config.headless)
         return 0;
+    if (!(dir && *dir) && gdl_portable_dir(portable, sizeof portable))
+        dir = portable;
     if (!(dir && *dir) && (pref = SDL_GetPrefPath("gdl-port", "gdl")) != NULL)
         dir = pref;
     if (dir && *dir) {

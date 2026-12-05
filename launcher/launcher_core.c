@@ -3,9 +3,11 @@
 
 #include "gdl_disc_find.h"
 #include "gdl_platform.h"
+#include "gdl_portable.h"
 #include "xapi_internal.h"
 
 #include <SDL.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +20,10 @@
 #else
 #define SEP "/"
 #define GL_CALL
+#endif
+#ifndef _WIN32
+#include <dirent.h>
+#include <sys/stat.h>
 #endif
 #ifdef __linux__
 #include <errno.h>
@@ -37,6 +43,8 @@ extern char **environ;
 #endif
 
 static char exe_dir[1024], root[1024], disc[1024], image[1024], game[1024];
+/* lc_play set GDL_USER_DIR for the game (portable mode). */
+static int portable_env_ours;
 
 static int exists(const char *path)
 {
@@ -218,6 +226,13 @@ const char *lc_disc_where(void)
     return lc_has_disc_dir() || !lc_disc_image()[0] ? lc_disc_dir() : lc_disc_image();
 }
 
+const char *lc_hd_disc(void)
+{
+    if (lc_has_disc_dir())
+        return lc_disc_dir();
+    return lc_image_ok(lc_disc_image()) ? lc_disc_image() : "";
+}
+
 const char *lc_disc_help(void)
 {
     static char help[1400];
@@ -383,6 +398,22 @@ int lc_play(char *err, int errsz, int wait, int *exit_code)
                  "build the game (docs/build.md).");
 #endif
         return -1;
+    }
+    {
+        /* Portable mode: the game gets the launcher's folder by name, so the
+         * two agree even when they aren't side by side (a build folder). */
+        char pd[1024];
+        int on = !lc_portable_locked() && gdl_portable_dir(pd, sizeof pd);
+#ifdef _WIN32
+        if (on || portable_env_ours)
+            _putenv_s("GDL_USER_DIR", on ? pd : ""); /* "" removes it */
+#else
+        if (on)
+            setenv("GDL_USER_DIR", pd, 1);
+        else if (portable_env_ours)
+            unsetenv("GDL_USER_DIR");
+#endif
+        portable_env_ours = on;
     }
 #ifdef _WIN32
     {
@@ -629,4 +660,255 @@ const char *lc_hd_pack(int nx)
     else
         snprintf(path[0], sizeof path[0], "%s" SEP "hd-textures.gtp", lc_user_dir());
     return path[nx ? 1 : 0];
+}
+
+/* ---- Portable mode (gdl_portable.h) ---- */
+
+int lc_portable_locked(void)
+{
+    const char *u = getenv("GDL_USER_DIR");
+    /* GDL_USER_DIR from outside wins over portable mode; lc_play's own
+     * doesn't count. */
+    return u && *u && !portable_env_ours;
+}
+
+int lc_portable_on(void)
+{
+    char d[1024];
+    return !lc_portable_locked() && gdl_portable_dir(d, sizeof d);
+}
+
+const char *lc_portable_game_dir(void)
+{
+    static char d[1024];
+    if (!gdl_portable_game_dir(d, sizeof d))
+        d[0] = 0;
+    return d;
+}
+
+static int is_dir(const char *p)
+{
+#ifdef _WIN32
+    DWORD a = GetFileAttributesA(p);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat s;
+    return stat(p, &s) == 0 && S_ISDIR(s.st_mode);
+#endif
+}
+
+static int make_dir(const char *p)
+{
+#ifdef _WIN32
+    CreateDirectoryA(p, NULL);
+#else
+    mkdir(p, 0755);
+#endif
+    return is_dir(p) ? 0 : -1;
+}
+
+static int copy_file(const char *from, const char *to)
+{
+    char buf[65536];
+    size_t n;
+    int ok = 1;
+    FILE *in = fopen(from, "rb"), *out;
+
+    if (!in)
+        return -1;
+    out = fopen(to, "wb");
+    if (!out) {
+        fclose(in);
+        return -1;
+    }
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0)
+        if (fwrite(buf, 1, n, out) != n) {
+            ok = 0;
+            break;
+        }
+    ok = ok && !ferror(in);
+    fclose(in);
+    ok = fclose(out) == 0 && ok;
+    return ok ? 0 : -1;
+}
+
+/* Folders a copy leaves out: rebuilt or downloaded again when needed, and
+ * big (docs/hd-textures.md). */
+static int skipped(const char *name)
+{
+    return !strcmp(name, "hd-textures-work") || !strcmp(name, "upscaler") || !strcmp(name, ".") ||
+           !strcmp(name, "..");
+}
+
+/* Every file and folder of from into to (made), but for skipped ones; a
+ * file already in to is left as it is. *files counts the files copied. */
+static int copy_tree(const char *from, const char *to, int *files)
+{
+    char a[1100], b[1100];
+    int rc = 0;
+
+    if (make_dir(to) != 0)
+        return -1;
+#ifdef _WIN32
+    {
+        WIN32_FIND_DATAA fd;
+        HANDLE h;
+        snprintf(a, sizeof a, "%s" SEP "*", from);
+        h = FindFirstFileA(a, &fd);
+        if (h == INVALID_HANDLE_VALUE)
+            return 0;
+        do {
+            const char *name = fd.cFileName;
+            if (skipped(name))
+                continue;
+            snprintf(a, sizeof a, "%s" SEP "%s", from, name);
+            snprintf(b, sizeof b, "%s" SEP "%s", to, name);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                rc |= copy_tree(a, b, files);
+            else if (!exists(b))
+                rc |= copy_file(a, b) == 0 ? (++*files, 0) : -1;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    {
+        DIR *d = opendir(from);
+        struct dirent *e;
+        if (!d)
+            return 0;
+        while ((e = readdir(d)) != NULL) {
+            if (skipped(e->d_name))
+                continue;
+            snprintf(a, sizeof a, "%s" SEP "%s", from, e->d_name);
+            snprintf(b, sizeof b, "%s" SEP "%s", to, e->d_name);
+            if (is_dir(a))
+                rc |= copy_tree(a, b, files);
+            else if (!exists(b))
+                rc |= copy_file(a, b) == 0 ? (++*files, 0) : -1;
+        }
+        closedir(d);
+    }
+#endif
+    return rc;
+}
+
+static int has_settings(const char *dir)
+{
+    char p[1100];
+    snprintf(p, sizeof p, "%s" SEP "gdl.ini", dir);
+    return exists(p);
+}
+
+static int same_dir(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        char x = *a == '\\' ? '/' : *a, y = *b == '\\' ? '/' : *b;
+#ifdef _WIN32
+        x = (char)tolower((unsigned char)x);
+        y = (char)tolower((unsigned char)y);
+#endif
+        if (x != y)
+            return 0;
+    }
+    while (*a == '/' || *a == '\\')
+        a++;
+    while (*b == '/' || *b == '\\')
+        b++;
+    return !*a && !*b;
+}
+
+int lc_portable_set(int on, char *msg, int msgsz)
+{
+    char game[1024], marker[1100], portable[1100], from[1100], to[1100], probe[1200];
+    char *pref;
+    int files = 0, copied, rc;
+    FILE *f;
+
+    msg[0] = 0;
+    if (lc_portable_locked()) {
+        snprintf(msg, (size_t)msgsz, "GDL_USER_DIR is set, so the game uses %s whatever this says.",
+                 getenv("GDL_USER_DIR"));
+        return -1;
+    }
+    if (!gdl_portable_game_dir(game, sizeof game)) {
+        snprintf(msg, (size_t)msgsz, "The game's own folder couldn't be found.");
+        return -1;
+    }
+    snprintf(marker, sizeof marker, "%s" SEP GDL_PORTABLE_MARKER, game);
+    snprintf(portable, sizeof portable, "%s" SEP GDL_PORTABLE_FOLDER, game);
+    pref = SDL_GetPrefPath("gdl-port", "gdl");
+    snprintf(from, sizeof from, "%s", lc_user_dir());
+    if (on) {
+        snprintf(to, sizeof to, "%s", portable);
+    } else {
+        snprintf(to, sizeof to, "%s", pref ? pref : "");
+        {
+            size_t n = strlen(to);
+            while (n > 1 && (to[n - 1] == '/' || to[n - 1] == '\\'))
+                to[--n] = 0;
+        }
+    }
+    SDL_free(pref);
+    if (!to[0]) {
+        snprintf(msg, (size_t)msgsz, "The per-user folder couldn't be found.");
+        return -1;
+    }
+    if (on == lc_portable_on()) {
+        snprintf(msg, (size_t)msgsz, "Already using %s.", from);
+        return 0;
+    }
+    /* 1. The new folder, and a test that it can be written. */
+    snprintf(probe, sizeof probe, "%s" SEP ".write-test", to);
+    if (make_dir(to) != 0 || !(f = fopen(probe, "wb")) || (fclose(f), remove(probe)) != 0) {
+        snprintf(msg, (size_t)msgsz,
+                 on ? "%s can't be written to, so nothing was changed. Move the game to a folder you own "
+                      "(not Program Files or a read-only drive) and try again."
+                    : "%s can't be written to, so nothing was changed.",
+                 on ? game : to);
+        return -1;
+    }
+    /* 2. The files there now, unless the new folder has settings of its
+     *    own already: then that folder's are used and neither is changed.
+     *    A copy, never a move: the old folder stays as it was. */
+    copied = 0;
+    if (from[0] && !same_dir(from, to) && !has_settings(to)) {
+        if (copy_tree(from, to, &files) != 0) {
+            snprintf(msg, (size_t)msgsz,
+                     "Some files couldn't be copied from %s to %s, so nothing was switched. Close the game "
+                     "if it is running and try again.",
+                     from, to);
+            return -1;
+        }
+        copied = 1;
+    }
+    /* 3. The marker on or off. */
+    if (on) {
+        f = fopen(marker, "w");
+        rc = f ? 0 : -1;
+        if (f) {
+            fputs("Portable mode: Legacy Unbound keeps its settings, saves, HD pack and logs in the\n"
+                  "user-data folder next to this file. Delete this file (or switch it off in the\n"
+                  "launcher's Graphics page) to go back to the per-user folder.\n",
+                  f);
+            rc = fclose(f) == 0 ? 0 : -1;
+        }
+    } else {
+        rc = remove(marker) == 0 || !exists(marker) ? 0 : -1;
+    }
+    if (rc != 0) {
+        snprintf(msg, (size_t)msgsz, on ? "%s couldn't be written, so nothing was switched."
+                                        : "%s couldn't be removed, so nothing was switched.",
+                 marker);
+        return -1;
+    }
+    gdl_config_load();
+    if (copied)
+        snprintf(msg, (size_t)msgsz, "Now using %s. %d file%s copied there from %s, which is left as it was.",
+                 to, files, files == 1 ? " was" : "s were", from);
+    else if (!same_dir(from, to))
+        snprintf(msg, (size_t)msgsz, "Now using %s, which already had settings; %s is left as it was.", to,
+                 from);
+    else
+        snprintf(msg, (size_t)msgsz, "Now using %s.", to);
+    return 0;
 }

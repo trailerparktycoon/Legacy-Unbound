@@ -3,13 +3,15 @@
  * D:\ is the player's game files: an extracted folder (GDL_DISC_DIR) or
  * their own disc image (GDL_DISC_IMAGE), read-only either way. Every other
  * drive (T:\ title data, U:\ user data, Z:\ cache, ...) is a folder named
- * after its letter in the user folder (GDL_USER_DIR, else SDL's pref
- * path, or gdl-user in the working directory for a headless run). Names
+ * after its letter in the user folder (GDL_USER_DIR, else user-data next
+ * to the game in portable mode (gdl_portable.h), else SDL's pref path, or
+ * gdl-user in the working directory for a headless run). Names
  * match case-insensitively, as on the Xbox. */
 #define _FILE_OFFSET_BITS 64
 #include "gdl_button_words.h"
 #include "gdl_loadstats.h"
 #include "gdl_platform.h"
+#include "gdl_portable.h"
 #include "xdk/xapi.h"
 #include "xapi_internal.h"
 #include "savestore.h"
@@ -81,6 +83,8 @@ const char *gdl_xapi_user_dir(void)
             /* Tests and reference runs never touch the player's saves;
              * their output goes in the working directory, like GDL_SHOT's. */
             snprintf(user_dir, sizeof(user_dir), "gdl-user");
+        } else if (gdl_portable_dir(user_dir, sizeof(user_dir))) {
+            /* portable.txt next to the game (gdl_portable.h). */
         } else if ((pref = SDL_GetPrefPath("gdl-port", "gdl")) != NULL) {
             snprintf(user_dir, sizeof(user_dir), "%s", pref);
             SDL_free(pref);

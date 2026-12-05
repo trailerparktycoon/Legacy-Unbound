@@ -4,6 +4,7 @@
 #include "ui_net.h"
 
 #include "ui_font.h"
+#include "ui_notes.h"
 #include "ui_scene.h"
 
 #include <stdio.h>
@@ -25,6 +26,7 @@
 #define EYEBROW UI_RGB(243, 226, 184)
 
 #define HERO 250.0f /* the scene's height */
+#define HERO_NOTES 110.0f /* the update page's, to leave the notes room */
 #define X0 56.0f
 
 /* include/gdl_net.h's lobby stages. */
@@ -42,20 +44,26 @@ static float pad_button(UiCanvas *c, float x, float y, const char *letter, const
     return ui_text(c, UI_REGULAR, 13, x + 30, y, TEXT2, label) + 26;
 }
 
-static void title(UiCanvas *c, const char *eyebrow, double t)
+/* The scene and the title over it, hero units tall. */
+static void title_h(UiCanvas *c, const char *eyebrow, double t, float hero)
 {
-    float size = 46, base = HERO - 30;
+    float size = 46, base = hero - 30;
     int k;
 
-    ui_scene_draw(c, 0, 0, UI_NET_W, HERO, t);
-    ui_vgrad_rect(c, 0, HERO - 130, UI_NET_W, 130, UI_RGBA(0, 0, 0, 0), UI_RGBA(6, 7, 12, 120));
-    ui_rect(c, 0, HERO, UI_NET_W, 1, LINE);
+    ui_scene_draw(c, 0, 0, UI_NET_W, hero, t);
+    ui_vgrad_rect(c, 0, hero - 130, UI_NET_W, 130, UI_RGBA(0, 0, 0, 0), UI_RGBA(6, 7, 12, 120));
+    ui_rect(c, 0, hero, UI_NET_W, 1, LINE);
     for (k = 1; k <= 3; k++) {
         ui_text_tracked(c, UI_BOLD, 13, 3, X0 + 0.3f * k, base - size - 6 + k, UI_RGBA(0, 0, 0, 50), eyebrow);
         ui_text(c, UI_DISPLAY, size, X0 + 0.3f * k, base + k, UI_RGBA(0, 0, 0, 50), "Legacy Unbound");
     }
     ui_text_tracked(c, UI_BOLD, 13, 3, X0, base - size - 6, EYEBROW, eyebrow);
     ui_text(c, UI_DISPLAY, size, X0, base, TITLE, "Legacy Unbound");
+}
+
+static void title(UiCanvas *c, const char *eyebrow, double t)
+{
+    title_h(c, eyebrow, t, HERO);
 }
 
 static void menu(UiCanvas *c, const UiNet *s)
@@ -477,12 +485,73 @@ static void update_banner(UiCanvas *c, const UiNet *s)
     pad_button(c, x + w - 98, y + 29, s->switch_buttons ? "X" : "Y", "Update");
 }
 
+static const UiNotesStyle notes_style = {15, 22, TEXT2, TITLE, ACCENT, LINE, CARD};
+
+/* The notes' panel on the update page. */
+#define NOTES_X (X0 + 18)
+#define NOTES_Y (HERO_NOTES + 162)
+#define NOTES_W (UI_NET_W - 2 * X0 - 30)
+#define NOTES_H (UI_NET_H - 50 - NOTES_Y - 12)
+
+float ui_net_update_scroll_max(UiCanvas *c, const UiNet *s)
+{
+    float h;
+
+    if (!s->update_notes || !*s->update_notes)
+        return 0;
+    h = ui_notes_height(c, &notes_style, s->update_notes, NOTES_W);
+    if (h > NOTES_H)
+        h = ui_notes_height(c, &notes_style, s->update_notes, NOTES_W - 18);
+    return h > NOTES_H ? h - NOTES_H : 0;
+}
+
+/* The ask, with the release's notes: what happens in a line or two, then
+ * the notes in a panel the stick or the pad scrolls. */
+static void update_ask_notes(UiCanvas *c, const UiNet *s, const char *ok, const char *back)
+{
+    char head[96], eyebrow[96];
+    float ty = HERO_NOTES + 38, x = X0, y = UI_NET_H - 26, py = NOTES_Y - 12;
+    const char *v = s->update_version ? s->update_version : "?";
+    const char *how;
+
+    title_h(c, "UPDATE", s->t, HERO_NOTES);
+    snprintf(head, sizeof head, "Update to v%s?", v);
+    ui_text(c, UI_BOLD, 24, X0, ty, TITLE, head);
+#if defined(__linux__) && !defined(__SWITCH__)
+    how = "The new version downloads into this game's folder and is checked against the release's SHA256SUMS; "
+          "then the game closes. Start it again from Steam or the launcher.";
+#else
+    how = s->update_restarts
+              ? "The new gdl.nro downloads next to this one and is checked against the release's SHA256SUMS; then "
+                "it replaces this one and the game starts again."
+              : "The new gdl.nro downloads next to this one and is checked against the release's SHA256SUMS; then "
+                "it replaces this one and the game closes. The next page says how to start it.";
+#endif
+    ui_text_wrap(c, UI_REGULAR, 15, X0, ty + 28, UI_NET_W - 2 * X0, 22, TEXT2, how);
+    ui_text(c, UI_REGULAR, 15, X0, ty + 72, GOOD, "Your saves and settings stay as they are.");
+    snprintf(eyebrow, sizeof eyebrow, "WHAT'S NEW IN V%s", v);
+    ui_text_tracked(c, UI_BOLD, 12, 2, X0, py - 10, ACCENT, eyebrow);
+    ui_round_rect(c, X0, py, UI_NET_W - 2 * X0, NOTES_H + 24, 10, CARD);
+    ui_round_frame(c, X0, py, UI_NET_W - 2 * X0, NOTES_H + 24, 10, 1, LINE);
+    ui_notes_draw(c, &notes_style, s->update_notes, NOTES_X, NOTES_Y, NOTES_W, NOTES_H, s->update_scroll);
+    x = pad_button(c, x, y, ok, "Update");
+    pad_button(c, x, y, back, "Back");
+    if (ui_net_update_scroll_max(c, s) > 0) {
+        const char *hint = "Up and down scroll the notes";
+        ui_text(c, UI_REGULAR, 13, UI_NET_W - X0 - ui_text_width(c, UI_REGULAR, 13, hint), y, MUTED, hint);
+    }
+}
+
 static void update_page(UiCanvas *c, const UiNet *s, const char *ok, const char *back)
 {
     char head[96], fit[200];
     float ty = HERO + 40, x = X0, y = UI_NET_H - 26;
     const char *v = s->update_version ? s->update_version : "?";
 
+    if (s->update_step == UI_NET_UPD_ASK && s->update_notes && *s->update_notes) {
+        update_ask_notes(c, s, ok, back);
+        return;
+    }
     title(c, "UPDATE", s->t);
     switch (s->update_step) {
     case UI_NET_UPD_ASK:

@@ -47,6 +47,13 @@ void gdl_xiso_close(GdlXiso *iso);
 /* Looks a '\' or '/' separated path up from the root, case-insensitively.
  * The empty path is the root. Returns 0 if found. */
 int gdl_xiso_lookup(GdlXiso *iso, const char *path, GdlXisoEntry *out);
+/* Calls fn for each entry of the directory dir (from gdl_xiso_lookup), in
+ * the table's tree order; stops early if fn returns nonzero. Returns -1 if
+ * dir isn't a readable directory. */
+int gdl_xiso_list(GdlXiso *iso, const GdlXisoEntry *dir,
+                  int (*fn)(const char *name, const GdlXisoEntry *e, void *ctx), void *ctx);
+/* Reads n bytes of a file's data from offset pos. Returns 0 on success. */
+int gdl_xiso_read(GdlXiso *iso, const GdlXisoEntry *file, uint64_t pos, void *buf, size_t n);
 
 /* Path mapping (file.c). */
 typedef enum GdlPathKind {

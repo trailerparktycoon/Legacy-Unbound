@@ -28,6 +28,12 @@ Settings live in `gdl.ini` in the user folder, next to the saves: on
 Windows `%APPDATA%\gdl-port\gdl\gdl.ini`, on the Mac
 `~/Library/Application Support/gdl-port/gdl/gdl.ini` (SDL's pref path), or
 `GDL_USER_DIR/gdl.ini` when that is set. `GDL_CONFIG=<file>` names another.
+In portable mode (`portable.txt` in the game's folder, or on a Mac beside
+the app; include/gdl_portable.h) the user folder is `user-data/` beside it,
+for the settings, saves, HD pack and run files alike. `GDL_USER_DIR` wins
+over it and headless runs never use it. The launcher's Graphics page
+switches it (`gdl-launcher --cli portable on|off` from a script), copying
+the folder in use when the new one has no `gdl.ini` yet.
 
 - The first windowed run writes it with every setting at its default and a
   comment on each. A later build that knows more settings adds them and
@@ -560,10 +566,9 @@ blended), and `GDL_INTERP_T=t` draws the frame in between t of the way
 ## Updates
 
 `[update] check` (`GDL_UPDATE_CHECK`, default 1) lets a release build look
-for a newer release at start; `[update] url` (`GDL_UPDATE_URL`) replaces
-the release feed; `[update] mode` (`GDL_UPDATE_MODE`: `apply` or
-`notify`, empty for the build's choice) says whether an update is
-installed or only announced; `[update] restart` (`GDL_UPDATE_RESTART`,
+for a newer release at start and offer it with its notes (nothing is
+installed until the player chooses Update); `[update] url`
+(`GDL_UPDATE_URL`) replaces the release feed; `[update] restart` (`GDL_UPDATE_RESTART`,
 Switch only, default 0) starts the new gdl.nro at once instead of quitting
 to the Homebrew Menu. Dev builds never look. [updater.md](updater.md) has
 the rest.

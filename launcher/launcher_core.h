@@ -18,9 +18,10 @@ const char *lc_app_bundle(void);
 /* The game files: an extracted folder (GDL_DISC_DIR, else disc next to the
  * launcher, else assets/disc under the root) or a disc image
  * (GDL_DISC_IMAGE, else gdl.iso next to the launcher; "" when there is
- * none). lc_has_disc_dir: the folder has default.xbe, as the HD textures
- * need; lc_has_disc: that or the image. lc_disc_where: the one Play uses.
- * lc_disc_help: where a player puts them, in a sentence. */
+ * none). lc_has_disc_dir: the folder has default.xbe; lc_has_disc: that
+ * or the image. lc_disc_where: the one Play uses. lc_hd_disc: the one the
+ * HD textures read, the folder or else an image lc_image_ok takes ("" when
+ * neither). lc_disc_help: where a player puts them, in a sentence. */
 const char *lc_disc_dir(void);
 const char *lc_disc_image(void);
 int lc_has_disc_dir(void);
@@ -28,6 +29,7 @@ int lc_has_disc(void);
 /* 1 when the image is an Xbox disc with default.xbe at its root (xiso.c). */
 int lc_image_ok(const char *path);
 const char *lc_disc_where(void);
+const char *lc_hd_disc(void);
 const char *lc_disc_help(void);
 /* The game: GDL_EXE, else gdl.exe next to the launcher (a release
  * install's 64-bit build), else gdlboot.exe next to it or in the builds
@@ -54,5 +56,16 @@ const char *lc_user_dir(void);
 const char *lc_upscaler_dir(void);
 const char *lc_hd_work_dir(void);
 const char *lc_hd_pack(int nx);
+
+/* Portable mode (gdl_portable.h): the game's folder ("" unknown); on when
+ * portable.txt is there; locked when GDL_USER_DIR comes from outside, which
+ * wins. lc_portable_set switches it: the new folder is made and tested,
+ * the files of the folder in use copied there when it has no gdl.ini yet
+ * (a copy; the old folder stays), then portable.txt written or removed and
+ * the settings read again. 0 on success; what happened, or why not, in msg. */
+const char *lc_portable_game_dir(void);
+int lc_portable_on(void);
+int lc_portable_locked(void);
+int lc_portable_set(int on, char *msg, int msgsz);
 
 #endif

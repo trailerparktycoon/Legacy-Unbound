@@ -13,6 +13,7 @@
 #include "ui_draw.h"
 #include "ui_font.h"
 #include "ui_icon.h"
+#include "ui_notes.h"
 #include "ui_report.h"
 #include "ui_scene.h"
 
@@ -89,6 +90,7 @@ enum {
     ID_RESET_BINDS,
     ID_MODAL_YES,
     ID_MODAL_NO,
+    ID_MODAL_ALT,
     ID_SIDE_TITLE,
     ID_REPORT,
     ID_HD_MODEL,
@@ -114,6 +116,7 @@ enum {
     ID_RV_PICK_NEXT,
     ID_RV_PICK_CLOSE,
     ID_UPDATE,
+    ID_PORTABLE,
     ID_NAV = 100,    /* + page */
     ID_DROP = 200,   /* + graphics row */
     ID_OPTION = 300, /* + choice */
@@ -229,6 +232,15 @@ static struct {
     int modal;
     char modal_title[64], modal_text[600], modal_yes[32];
     void (*modal_cb)(void);
+    /* An update's dialog: the release's notes under the text, scrolled
+     * by the wheel and the arrow keys (modal_scroll_max from the last
+     * frame). */
+    const char *modal_notes;
+    char modal_notes_head[64];
+    /* A second choice beside the main one (the release page). */
+    char modal_alt[32];
+    void (*modal_alt_cb)(void);
+    float modal_scroll, modal_scroll_max;
     char toast[160];
     double toast_until;
     int quit, launched;
@@ -306,6 +318,10 @@ static void modal_open(const char *title, const char *text, const char *yes, voi
     snprintf(st.modal_text, sizeof st.modal_text, "%s", text);
     snprintf(st.modal_yes, sizeof st.modal_yes, "%s", yes ? yes : "");
     st.modal_cb = cb;
+    st.modal_notes = NULL;
+    st.modal_scroll = st.modal_scroll_max = 0;
+    st.modal_alt[0] = 0;
+    st.modal_alt_cb = NULL;
     drop_close();
     st.capture = -1;
 }
@@ -499,10 +515,35 @@ static void upd_poll(void)
     }
 }
 
+static void upd_open_page(void)
+{
+    const char *page = lc_update_page(&upd);
+
+    if (strncmp(page, "https://", 8) != 0 || SDL_OpenURL(page) != 0)
+        modal_open("Something went wrong", "The release page couldn't be opened.", NULL, NULL);
+}
+
+/* The release's notes under the dialog's text, when it has any. */
+static void upd_notes(void)
+{
+    if (!upd.rel.notes[0])
+        return;
+    st.modal_notes = upd.rel.notes;
+    snprintf(st.modal_notes_head, sizeof st.modal_notes_head, "WHAT'S NEW IN V%s", upd.version);
+}
+
 static void upd_ask(void)
 {
     char text[400];
 
+    if (lc_update_notify_only() && upd.rel.notes[0]) {
+        /* A build whose releases have no files to install (docs/updater.md,
+         * "Apply or notify"): the notes, then the page on a click. */
+        snprintf(text, sizeof text, "This build can't install it by itself: get it from the release page.");
+        modal_open("Update available", text, "Release page", upd_open_page);
+        upd_notes();
+        return;
+    }
     if (lc_update_notify_only()) {
         /* Notify mode: the release page, in the browser (https only). */
         const char *page = lc_update_page(&upd);
@@ -517,6 +558,15 @@ static void upd_ask(void)
              "The launcher downloads v%s, checks every file against the release's SHA256SUMS, swaps them in and "
              "starts again. Your saves and settings are not touched.",
              upd.version);
+    if (upd.rel.notes[0]) {
+        char title[64];
+        snprintf(title, sizeof title, "Update to v%s?", upd.version);
+        modal_open(title, text, "Update now", upd_start);
+        upd_notes();
+        snprintf(st.modal_alt, sizeof st.modal_alt, "Release page");
+        st.modal_alt_cb = upd_open_page;
+        return;
+    }
     modal_open("Update the launcher?", text, "Update", upd_start);
 }
 
@@ -531,13 +581,16 @@ static void upd_banner(UiCanvas *c, float x, float y, float w, float h)
     ui_round_rect(c, x, y, w, h, 10, CARD);
     ui_round_frame(c, x, y, w, h, 10, 1, s == LU_AVAILABLE ? ACCENT : LINE);
     if (s == LU_AVAILABLE) {
-        int notify = lc_update_notify_only();
-        const char *label = notify ? "Release page" : "Update";
+        /* With notes the button opens them, and the choice is there. */
+        int notify = lc_update_notify_only(), notes = upd.rel.notes[0] != 0;
+        const char *label = notes ? "What's new" : notify ? "Release page" : "Update";
         float bw = button_w(c, label, 14, 36);
         snprintf(line, sizeof line, "Update available: v%s", upd.version);
         ui_text(c, UI_BOLD, 13, x + 16, y + 23, TEXT, line);
         ui_text(c, UI_REGULAR, 12, x + 16, y + 42, MUTED,
-                notify ? "On the project's GitHub releases." : "Saves and settings stay as they are.");
+                notify ? "On the project's GitHub releases."
+                : notes ? "Nothing changes until you say so."
+                        : "Saves and settings stay as they are.");
         button(c, ID_UPDATE, x + w - bw - 10, y + 10, bw, h - 20, label, 1, 14);
         return;
     }
@@ -583,6 +636,42 @@ static void open_folder(void)
     snprintf(url, sizeof url, dir[0] == '/' ? "file://%s" : "file:///%s", dir);
     if (!dir[0] || SDL_OpenURL(url) != 0)
         modal_open("Something went wrong", "The settings folder couldn't be opened.", NULL, NULL);
+}
+
+/* Portable mode (gdl_portable.h): settings and saves next to the game. */
+static void portable_switch(void)
+{
+    char msg[1200];
+    int on = !lc_portable_on();
+
+    if (lc_portable_set(on, msg, (int)sizeof msg) != 0) {
+        modal_open("Nothing was changed", msg, NULL, NULL);
+        return;
+    }
+    modal_open(on ? "Portable mode is on" : "Portable mode is off", msg, NULL, NULL);
+}
+
+static void portable_ask(void)
+{
+    char text[600];
+
+    if (lc_portable_locked()) {
+        modal_open("Portable mode", "GDL_USER_DIR is set, so the game keeps its files where that says.", NULL,
+                   NULL);
+        return;
+    }
+    if (lc_portable_on())
+        snprintf(text, sizeof text,
+                 "Settings, saves, the HD pack and logs go back to your user folder. If it has no settings yet, "
+                 "the files from user-data next to the game are copied there. user-data stays as it is.");
+    else
+        snprintf(text, sizeof text,
+                 "Settings, saves, the HD pack and logs move to a user-data folder next to the game, in %s, so "
+                 "the whole game can live on a USB stick or another drive. Your files are copied there; "
+                 "your user folder stays as it is. Updates never touch user-data.",
+                 lc_portable_game_dir()[0] ? lc_portable_game_dir() : "the game's folder");
+    modal_open(lc_portable_on() ? "Use your user folder?" : "Keep files with the game?", text,
+               lc_portable_on() ? "Switch back" : "Keep them with the game", portable_switch);
 }
 
 static void reset_binds(void)
@@ -934,8 +1023,12 @@ static void page_graphics(UiCanvas *c)
             ui_fit_end(c, UI_REGULAR, 12, LW - x0 - 32, note, why[0], sizeof why[0]));
     w = button_w(c, "Use the settings for this " LC_HERE, 14, 44);
     button(c, ID_RECOMMEND, x0, LH - 22 - 46, w, 46, "Use the settings for this " LC_HERE, 1, 14);
-    button(c, ID_OPEN_FOLDER, x0 + w + 12, LH - 22 - 46, button_w(c, "Open the settings folder", 14, 44), 46,
-           "Open the settings folder", 0, 14);
+    {
+        const char *pl = lc_portable_on() ? "Use the user folder" : "Keep files with the game";
+        float w2 = button_w(c, "Open the settings folder", 14, 44);
+        button(c, ID_OPEN_FOLDER, x0 + w + 12, LH - 22 - 46, w2, 46, "Open the settings folder", 0, 14);
+        button(c, ID_PORTABLE, x0 + w + 12 + w2 + 12, LH - 22 - 46, button_w(c, pl, 14, 44), 46, pl, 0, 14);
+    }
 }
 
 static void tab(UiCanvas *c, int id, float x, float y, float w, const char *label, int sel)
@@ -1094,21 +1187,11 @@ static void hd_start(int nx)
     const char *out = lc_hd_pack(nx);
     char dir[1100];
     size_t n;
-    static char choices[1100];
+    static char choices[1100], disc[1100];
     int is_shipped;
 
-    if (!lc_has_disc_dir()) {
-        if (lc_has_disc())
-            modal_open("HD textures",
-                       "HD textures are made from the files extracted from your disc, not from the disc "
-#ifdef __APPLE__
-                       "image. Extract them into a folder named disc next to Legacy Unbound.",
-#else
-                       "image. Extract them into a folder named disc next to gdl-launcher.exe.",
-#endif
-                       NULL, NULL);
-        else
-            card_help(0);
+    if (!lc_hd_disc()[0]) {
+        card_help(0);
         return;
     }
     snprintf(dir, sizeof dir, "%s", out);
@@ -1119,7 +1202,8 @@ static void hd_start(int nx)
     snprintf(choices, sizeof choices, "%s", tr_choices_target(launcher_dev, &is_shipped));
     memset(&hd_opts, 0, sizeof hd_opts);
     memset(&hd_pr, 0, sizeof hd_pr);
-    hd_opts.disc_dir = lc_disc_dir();
+    snprintf(disc, sizeof disc, "%s", lc_hd_disc()); /* the thread's own copy */
+    hd_opts.disc_dir = disc;
     hd_opts.out_path = out;
     hd_opts.work_dir = lc_hd_work_dir();
     hd_opts.upscaler_dir = lc_upscaler_dir();
@@ -1265,7 +1349,8 @@ static void hd_poll(void)
     if (st.hd_fetching && hd_fetch_done) {
         st.hd_fetching = 0;
         if (hd_fetch_ok)
-            toast("The upscaler is ready.");
+            toast(st.hd_count[0] > 0 ? "The upscaler is ready."
+                                     : "The upscaler is ready. Next: Build for this " LC_HERE ".");
         else
             modal_open("The download stopped", hd_err, NULL, NULL);
     }
@@ -1307,7 +1392,10 @@ static void hd_card(UiCanvas *c, int nx, float x, float y, float w, float h)
         ui_text(c, UI_BOLD, 13, x + 34, y + 52, TEXT, line);
     } else {
         ui_circle(c, x + 22.5f, y + 47, 4.5f, DIM);
-        ui_text(c, UI_BOLD, 13, x + 34, y + 52, TEXT2, "Not built yet");
+        /* The upscaler alone changes nothing in the game: point at the build. */
+        ui_text(c, UI_BOLD, 13, x + 34, y + 52, TEXT2,
+                !nx && !st.typical && tp_upscaler_exe(lc_upscaler_dir())[0] ? "Not built yet. Next: Build for this " LC_HERE
+                                                                        : "Not built yet");
     }
     if (nx)
         ui_text_wrap(c, UI_REGULAR, 12, x + 18, y + 76, w - 36, 17, MUTED,
@@ -1406,6 +1494,7 @@ static const char *rv_briefs[TR_MAX_CANDIDATES];
 static int rv_nmodels;
 static volatile int rv_done, rv_cancel, rv_step, rv_steps, rv_thread_done, rv_thread_ok;
 static char rv_err[512];
+static char rv_disc[1100]; /* lc_hd_disc, read before a job's thread starts */
 static int rv_job; /* 0 none, 1 reading the disc, 2 loading a folder */
 static Choice rv_folder_choices[TR_MAX_CANDIDATES + 2];
 
@@ -1431,7 +1520,7 @@ static void rv_find_models(void)
 static int SDLCALL rv_index_thread(void *u)
 {
     (void)u;
-    rv_thread_ok = tr_index_build(lc_disc_dir(), lc_hd_work_dir(), &rv_done, &rv_cancel) == 0;
+    rv_thread_ok = tr_index_build(rv_disc, lc_hd_work_dir(), &rv_done, &rv_cancel) == 0;
     rv_thread_done = 1;
     return 0;
 }
@@ -1439,7 +1528,7 @@ static int SDLCALL rv_index_thread(void *u)
 static int SDLCALL rv_load_thread(void *u)
 {
     int fi = (int)(intptr_t)u;
-    rv_thread_ok = tr_folder_load(fi, lc_disc_dir(), lc_hd_work_dir(), lc_upscaler_dir(), rv_models, rv_nmodels,
+    rv_thread_ok = tr_folder_load(fi, rv_disc, lc_hd_work_dir(), lc_upscaler_dir(), rv_models, rv_nmodels,
                                   &rv_step, &rv_steps, &rv_cancel, rv_err, sizeof rv_err) == 0;
     rv_thread_done = 1;
     return 0;
@@ -1455,6 +1544,7 @@ static void rv_start(int job, int folder)
     rv_done = rv_step = 0;
     rv_steps = 1;
     rv_err[0] = 0;
+    snprintf(rv_disc, sizeof rv_disc, "%s", lc_hd_disc());
     rv_job = job;
     th = SDL_CreateThread(job == 1 ? rv_index_thread : rv_load_thread, "review", (void *)(intptr_t)folder);
     if (th)
@@ -1996,6 +2086,53 @@ static void dropdown(UiCanvas *c)
     }
 }
 
+/* The update's dialog: its text, then the release's notes in a panel
+ * that scrolls when they are long. */
+static void modal_with_notes(UiCanvas *c)
+{
+    static const UiNotesStyle ns = {14, 21, TEXT2, TEXT, ACCENT, LINE, BG};
+    float w = 600, pad = 28, inner = w - 2 * pad, h, x, y, bw, th, nh, ny;
+    float lines = 1 + floorf(ui_text_width(c, UI_REGULAR, 14, st.modal_text) / (inner - 24));
+
+    th = lines * 21;
+    nh = ui_notes_height(c, &ns, st.modal_notes, inner - 32) + 24;
+    if (nh > 280)
+        nh = 280;
+    h = pad + 46 + th + 34 + nh + 24 + 44 + pad;
+    x = SIDE_W + (LW - SIDE_W - w) / 2;
+    y = (LH - h) / 2;
+    ui_rect(c, 0, 0, LW, LH, UI_RGBA(6, 7, 12, 170));
+    hit(ID_BLOCK, 0, 0, LW, LH);
+    ui_round_rect(c, x, y, w, h, 14, CARD);
+    ui_round_frame(c, x, y, w, h, 14, 1, OUTLINE);
+    ui_text(c, UI_DISPLAY, 22, x + pad, y + pad + 22, TEXT, st.modal_title);
+    ui_text_wrap(c, UI_REGULAR, 14, x + pad, y + pad + 46 + 14, inner, 21, TEXT2, st.modal_text);
+    ny = y + pad + 46 + th + 34;
+    ui_text_tracked(c, UI_BOLD, 11, 1.6f, x + pad, ny - 10, ACCENT, st.modal_notes_head);
+    ui_round_rect(c, x + pad, ny, inner, nh, 10, BG);
+    ui_round_frame(c, x + pad, ny, inner, nh, 10, 1, LINE);
+    st.modal_scroll_max = ui_notes_draw(c, &ns, st.modal_notes, x + pad + 16, ny + 10, inner - 26, nh - 20,
+                                        st.modal_scroll);
+    if (st.modal_scroll > st.modal_scroll_max)
+        st.modal_scroll = st.modal_scroll_max;
+    bw = button_w(c, st.modal_yes, 14, 56);
+    button(c, ID_MODAL_YES, x + w - pad - bw, y + h - pad - 44, bw, 44, st.modal_yes, 1, 14);
+    button(c, ID_MODAL_NO, x + w - pad - bw - 12 - 100, y + h - pad - 44, 100, 44, "Not now", 0, 14);
+    if (st.modal_alt[0])
+        button(c, ID_MODAL_ALT, x + pad, y + h - pad - 44, button_w(c, st.modal_alt, 14, 40), 44, st.modal_alt, 0,
+               14);
+}
+
+/* The wheel or a key moves the notes by dy. */
+static void modal_scroll(float dy)
+{
+    st.modal_scroll += dy;
+    if (st.modal_scroll > st.modal_scroll_max)
+        st.modal_scroll = st.modal_scroll_max;
+    if (st.modal_scroll < 0)
+        st.modal_scroll = 0;
+}
+
 static void modal(UiCanvas *c)
 {
     float w = 440, pad = 28, inner = w - 2 * pad, h, x, y, bw;
@@ -2004,6 +2141,10 @@ static void modal(UiCanvas *c)
 
     if (!st.modal)
         return;
+    if (st.modal_notes) {
+        modal_with_notes(c);
+        return;
+    }
     lines = 1 + floorf(ui_text_width(c, UI_REGULAR, 14, st.modal_text) / (inner - 24));
     for (p = st.modal_text; *p; p++)
         lines += *p == '\n';
@@ -2183,6 +2324,11 @@ static void click(int id)
             st.modal = 0;
             if (st.modal_cb)
                 st.modal_cb();
+        } else if (id == ID_MODAL_ALT) {
+            void (*cb)(void) = st.modal_alt_cb;
+            st.modal = 0;
+            if (cb)
+                cb();
         } else if (id == ID_MODAL_NO) {
             st.modal = 0;
         }
@@ -2225,6 +2371,7 @@ static void click(int id)
             toast("Graphics are set for this " LC_HERE ".");
             break;
         case ID_OPEN_FOLDER: open_folder(); break;
+        case ID_PORTABLE: portable_ask(); break;
         case ID_TAB_KEYS: st.pad_tab = 0; break;
         case ID_TAB_PAD: st.pad_tab = 1; break;
         case ID_RESET_BINDS:
@@ -2262,6 +2409,10 @@ static int key(SDL_Keycode k)
     }
     if (st.page == PAGE_REVIEW && !st.modal && st.drop_row < 0 && st.drop_bind < 0 && !st.drop_ch && rv_key(k))
         return 1;
+    if (st.modal && st.modal_notes && (k == SDLK_UP || k == SDLK_DOWN || k == SDLK_PAGEUP || k == SDLK_PAGEDOWN)) {
+        modal_scroll((k == SDLK_UP || k == SDLK_PAGEUP ? -1.0f : 1.0f) * (k == SDLK_UP || k == SDLK_DOWN ? 42 : 200));
+        return 1;
+    }
     if (k == SDLK_ESCAPE) {
         if (st.drop_row >= 0 || st.drop_bind >= 0 || st.drop_ch)
             drop_close();
@@ -2435,6 +2586,10 @@ int launcher_gui_run(void)
                     st.pressed = hit_at(x, y);
                 }
                 break;
+            case SDL_MOUSEWHEEL:
+                if (st.modal && st.modal_notes)
+                    modal_scroll(-ev.wheel.preciseY * 42);
+                break;
             case SDL_TEXTINPUT:
                 if (st.report_on && report.step == UI_REP_TYPE)
                     ui_report_type(&report, ev.text.text);
@@ -2539,11 +2694,35 @@ int launcher_gui_run(void)
 /* ---- headless screenshots ---- */
 
 const char *const launcher_gui_states[] = {"home",         "home-modal",       "home-update", "home-updating",
-                                           "home-update-notify", "home-caption",
+                                           "home-update-notify", "home-update-notes",
+                                           "home-update-notes-notify", "home-caption",
                                            "graphics",
                                            "graphics-open", "controls",         "controls-capture",
                                            "controls-pad", "controls-pad-open", "hd", "hd-building", "review",
                                            "report-type", "report-confirm", "report-sent", "report-saved", NULL};
+
+/* The update dialog's notes for screenshots: GDL_SHOT_NOTES (a Markdown
+ * file, as a release's body) and GDL_SHOT_VERSION, else a short sample. */
+static void shot_notes(void)
+{
+    static const char sample[] = "**Legacy Unbound 1.2.0**\n\n"
+                                 "- **Online:** rooms keep their code when the host plays again.\n"
+                                 "- Your saves carry over as they are.\n";
+    const char *path = getenv("GDL_SHOT_NOTES"), *v = getenv("GDL_SHOT_VERSION");
+    char *md = NULL;
+    FILE *f = path && *path ? fopen(path, "rb") : NULL;
+
+    if (f) {
+        md = calloc(1, 65536);
+        if (md && fread(md, 1, 65535, f) == 0)
+            md[0] = 0;
+        fclose(f);
+    }
+    gdl_release_notes(md ? md : sample, upd.rel.notes, sizeof upd.rel.notes);
+    free(md);
+    if (v && *v)
+        snprintf(upd.version, sizeof upd.version, "%s", v);
+}
 
 int launcher_gui_screenshot(const char *state, const char *png, float scale, double seconds)
 {
@@ -2584,6 +2763,8 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
         upd.files = 3;
         upd.got = 3 << 20;
         upd.total = 8 << 20;
+        if (strstr(state, "-notes") || getenv("GDL_SHOT_NOTES"))
+            shot_notes();
     }
     st.hero = hero_target();
     px = malloc((size_t)w * h * 4);
@@ -2597,6 +2778,13 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
     draw(&c);
     if (!strcmp(state, "home-modal"))
         card_help(0);
+    else if (strstr(state, "-notes")) {
+        const char *sc = getenv("GDL_SHOT_SCROLL");
+        upd_ask();
+        draw(&c); /* the notes' height, for the scroll's limit */
+        if (sc && *sc)
+            st.modal_scroll = (float)atof(sc);
+    }
     else if (!strcmp(state, "graphics-open"))
         click(ID_DROP + ROW_VSYNC);
     else if (!strcmp(state, "controls-capture"))
@@ -2674,14 +2862,14 @@ int launcher_gui_review_shot(const char *folder, const char *png, float scale, i
     launcher_dev = 1;
     rv_find_models();
     hd_choices_load(&sh);
-    if (tr_index_build(lc_disc_dir(), lc_hd_work_dir(), &done, &cancel) != 0) {
-        fprintf(stderr, "launcher: no textures in %s\n", lc_disc_dir());
+    if (tr_index_build(lc_hd_disc(), lc_hd_work_dir(), &done, &cancel) != 0) {
+        fprintf(stderr, "launcher: no textures in %s\n", lc_hd_disc());
         return -1;
     }
     for (i = 0; i < tr_folder_count(); i++)
         if (!SDL_strcasecmp(tr_folder_at(i)->dir, folder))
             fi = i;
-    if (fi < 0 || tr_folder_load(fi, lc_disc_dir(), lc_hd_work_dir(), lc_upscaler_dir(), rv_models, rv_nmodels,
+    if (fi < 0 || tr_folder_load(fi, lc_hd_disc(), lc_hd_work_dir(), lc_upscaler_dir(), rv_models, rv_nmodels,
                                  &step, &steps, &cancel, err, sizeof err) != 0) {
         fprintf(stderr, "launcher: %s\n", fi < 0 ? "no such folder" : err);
         return -1;

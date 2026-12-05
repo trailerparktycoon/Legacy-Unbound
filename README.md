@@ -270,13 +270,38 @@ Your settings (`gdl.ini`) and saves are kept here:
 | Switch | `/switch/gdl/user/` on the SD card |
 
 Back that folder up to keep your characters safe. Updating the game never
-touches it.
+touches it. To keep it next to the game instead, see
+[Portable mode](#portable-mode).
 
 Most settings can be changed in the game (**Options > Graphics** and
 **Options > Controls**) or in the launcher. Every setting in `gdl.ini` is
 described in [docs/pc-settings.md](docs/pc-settings.md). If a setting goes
 wrong, close the game and delete `gdl.ini`: the next start writes a fresh
 one with the defaults, and your saves are kept.
+
+### Portable mode
+
+On Windows, Linux, the Steam Deck and the Mac you can keep everything next
+to the game instead, so the whole game lives in one folder you can copy to
+a USB stick or another drive. It's off unless you turn it on.
+
+- **In the launcher:** on the **Graphics** page, press **Keep files with the
+  game**. Your settings, saves, HD pack and logs are copied into a
+  `user-data` folder next to the game, and the game uses that folder from
+  then on. The old folder is left as it was. **Use the user folder** on the
+  same page switches back (copying `user-data` there if it has no settings
+  yet).
+- **By hand:** put an empty file named `portable.txt` next to the game:
+  next to `gdl.exe` on Windows, next to `gdl` on Linux, and on a Mac in the
+  folder that holds `Legacy Unbound.app` (never inside the app). The game
+  then uses `user-data` beside it, starting fresh; copy your old folder's
+  contents into `user-data` first to keep your saves. Delete `portable.txt`
+  to go back.
+
+The game's folder has to be one you can write to, so not `Program Files`.
+Updates only replace the game's own files and never touch `portable.txt` or
+`user-data`, in either mode. The Switch is always portable: everything is
+in `/switch/gdl/` on the SD card.
 
 ## Playing together on a LAN
 
@@ -389,8 +414,8 @@ shows how to run one, on any small cloud machine or a home PC.
 The launcher (on Windows, Linux and the Steam Deck, and the Mac) can redraw
 every texture in the game with an AI upscaler and pack them into one file.
 It's made from your own disc and never leaves your computer unless you copy
-it to your SD card. It needs the files extracted from your disc in the
-`disc` folder next to the game; a `gdl.iso` alone isn't enough for this.
+it to your SD card. It reads the same game files the game plays from: your
+`gdl.iso`, or the `disc` folder of files extracted from it.
 
 1. Open the launcher (`gdl-launcher.exe`, `gdl-launcher` on Linux, or
    Legacy Unbound.app) and go to **HD textures**.
@@ -398,7 +423,9 @@ it to your SD card. It needs the files extracted from your disc in the
    Vulkan, or a Mac).
 3. **Build for this PC** (**this Mac** on a Mac): about 15 minutes on a
    fast graphics card, hours on a Steam Deck. The game uses the pack from
-   its next start.
+   its next start. Getting the upscaler alone changes nothing in the game:
+   the build is the step that makes the HD textures, and the card shows
+   how many it made when it's done.
 4. **Build for the Switch**: a smaller pack that fits the Switch's memory.
    **Open the folder** shows it; copy `hd-textures.gtp` to `/switch/gdl/` on
    the SD card (or use **Copy to** with the card in your PC).
@@ -440,8 +467,6 @@ release's `SHA256SUMS` before anything changes. More in
 - **A whole `gdl.iso` doesn't fit a FAT32 SD card** (the usual format): use
   the files extracted from your disc in `/switch/gdl/disc/`, or an exFAT
   card.
-- **HD texture packs need the extracted files** in a `disc` folder; a
-  `gdl.iso` alone isn't enough to build one.
 - **Updates on Linux and the Steam Deck** use the system's own `libcurl`.
   SteamOS and the common desktop Linux systems have it.
 
@@ -461,6 +486,20 @@ own copy each time it starts, which takes under a second.
 Only the US Xbox release works. Make sure the disc image is a full copy of
 your own US disc. If you extracted the files yourself, the folder must
 contain `default.xbe`.
+
+**I copied a `VIDEO_TS` folder from my disc.**
+That isn't the game. A PC's DVD drive can only read the small video part of
+an Xbox disc, which holds the message telling you to put it in an Xbox; the
+game itself is in a part only an Xbox (or a drive made for dumping Xbox
+discs) can read. Make the disc image from your disc that way, and put it
+next to the game as `gdl.iso`, or the files extracted from it in `disc`, so
+that `default.xbe` is there.
+
+**I built HD textures but the game looks the same.**
+Check that **Build for this PC** finished: the card on the **HD textures**
+page shows how many textures the pack has, and **In the game** is **On**.
+The game loads the pack when it starts, so restart it after a build. Its
+log says `gdl: hd textures:` and the pack's path when it loaded one.
 
 **On the Switch the game doesn't start, or closes at once.**
 Start the homebrew launcher by holding **R** while starting a game, not from
@@ -531,6 +570,7 @@ attach your game files.
 | Mac | `~/Library/Application Support/gdl-port/gdl/` |
 | Switch | `/switch/gdl/` on the SD card (`gdl.log`, `crash-*.txt`); desync reports in `/switch/gdl/user/` |
 
+In [portable mode](#portable-mode) they are in `user-data` next to the game.
 Only the newest five crash and desync reports are kept.
 
 ## Building from source and contributing

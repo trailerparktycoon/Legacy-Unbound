@@ -1,4 +1,5 @@
-/* The game's textures from the player's extracted disc (texpack_disc.h).
+/* The game's textures from the player's disc (texpack_disc.h): the files
+ * extracted from it, or its image, read as the game reads it (xiso.c).
  *
  * Each model folder has OBJECTS.PS2, whose model header lists the textures
  * (ROMTEX, include/shared/mb_model.h in the decomp), and TEXTURES.PS2 with
@@ -9,6 +10,7 @@
 #include "texpack_disc.h"
 
 #include "gdl_texpack.h"
+#include "xapi_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -186,7 +188,6 @@ typedef struct {
     uint64_t *seen; /* open addressing; 0 is empty */
     size_t seen_cap, seen_n;
     int found, models, stop;
-    size_t root_len;
 } Walk;
 
 static int seen_add(Walk *w, uint64_t key)
@@ -234,7 +235,52 @@ static int walk_cb(void *u, uint64_t key, int wd, int ht, const unsigned char *r
     return w->stop;
 }
 
-static unsigned char *read_all(const char *path, size_t *n)
+/* The disc, from a folder or an image. Paths inside it are relative to its
+ * root, '/' separated, "" for the root itself. */
+typedef struct {
+    const char *root;
+    GdlXiso iso;
+    int is_iso;
+} Disc;
+
+static int is_dir(const char *path)
+{
+#ifdef _WIN32
+    DWORD a = GetFileAttributesA(path);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat sb;
+    return stat(path, &sb) == 0 && S_ISDIR(sb.st_mode);
+#endif
+}
+
+static int disc_open(Disc *d, const char *path)
+{
+    memset(d, 0, sizeof *d);
+    d->root = path;
+    if (is_dir(path))
+        return 0;
+    if (gdl_xiso_open(&d->iso, path) != 0)
+        return -1;
+    d->is_iso = 1;
+    return 0;
+}
+
+static void disc_close(Disc *d)
+{
+    if (d->is_iso)
+        gdl_xiso_close(&d->iso);
+}
+
+static void disc_path(const Disc *d, char *out, size_t n, const char *rel)
+{
+    if (d->is_iso)
+        snprintf(out, n, "%s", rel);
+    else
+        snprintf(out, n, *rel ? "%s/%s" : "%s", d->root, rel);
+}
+
+static unsigned char *read_host(const char *path, size_t *n)
 {
     FILE *f = fopen(path, "rb");
     unsigned char *b = NULL;
@@ -254,69 +300,112 @@ static unsigned char *read_all(const char *path, size_t *n)
     return b;
 }
 
+/* A file's bytes; rel is the file's path in the disc, matched as it is
+ * written (a folder's own listing gives the case on disc). */
+static unsigned char *disc_read(Disc *d, const char *rel, size_t *n)
+{
+    char path[1100];
+    GdlXisoEntry e;
+    unsigned char *b;
+
+    *n = 0;
+    if (!d->is_iso) {
+        disc_path(d, path, sizeof path, rel);
+        return read_host(path, n);
+    }
+    if (gdl_xiso_lookup(&d->iso, rel, &e) != 0 || (e.attributes & GDL_XISO_ATTR_DIRECTORY) || e.size == 0 ||
+        !(b = (unsigned char *)malloc(e.size)))
+        return NULL;
+    if (gdl_xiso_read(&d->iso, &e, 0, b, e.size) != 0) {
+        free(b);
+        return NULL;
+    }
+    *n = e.size;
+    return b;
+}
+
 static int cmp_name(const void *a, const void *b)
 {
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
-/* The folder's entries, sorted, with a flag byte in front: 'd' or 'f'. */
-static char **list_dir(const char *dir, int *count)
+typedef struct {
+    char **names;
+    int n, cap;
+} Names;
+
+static int names_add(Names *l, const char *nm, int isdir)
 {
-    char **names = NULL;
-    int n = 0, cap = 0;
+    if (!strcmp(nm, ".") || !strcmp(nm, ".."))
+        return 0;
+    if (l->n == l->cap) {
+        char **nn = (char **)realloc(l->names, sizeof(char *) * (size_t)(l->cap = l->cap ? l->cap * 2 : 64));
+        if (!nn)
+            return 1;
+        l->names = nn;
+    }
+    l->names[l->n] = (char *)malloc(strlen(nm) + 2);
+    if (!l->names[l->n])
+        return 1;
+    l->names[l->n][0] = isdir ? 'd' : 'f';
+    strcpy(l->names[l->n] + 1, nm);
+    l->n++;
+    return 0;
+}
+
+static int iso_entry(const char *name, const GdlXisoEntry *e, void *ctx)
+{
+    return names_add((Names *)ctx, name, (e->attributes & GDL_XISO_ATTR_DIRECTORY) != 0);
+}
+
+/* The folder's entries, sorted, with a flag byte in front: 'd' or 'f'. */
+static char **list_dir(Disc *d, const char *rel, int *count)
+{
+    Names l;
+    char dir[1100];
+
+    memset(&l, 0, sizeof l);
+    if (d->is_iso) {
+        GdlXisoEntry e;
+        if (gdl_xiso_lookup(&d->iso, rel, &e) == 0)
+            gdl_xiso_list(&d->iso, &e, iso_entry, &l);
+    } else {
+        disc_path(d, dir, sizeof dir, rel);
 #ifdef _WIN32
-    char pat[1024];
-    WIN32_FIND_DATAA fd;
-    HANDLE h;
-    snprintf(pat, sizeof pat, "%s\\*", dir);
-    h = FindFirstFileA(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) {
-        *count = 0;
-        return NULL;
-    }
-    do {
-        const char *nm = fd.cFileName;
-        int isdir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-#else
-    DIR *d = opendir(dir);
-    struct dirent *de;
-    if (!d) {
-        *count = 0;
-        return NULL;
-    }
-    while ((de = readdir(d)) != NULL) {
-        const char *nm = de->d_name;
-        char full[1024];
-        struct stat sb;
-        int isdir;
-        snprintf(full, sizeof full, "%s/%s", dir, nm);
-        isdir = stat(full, &sb) == 0 && S_ISDIR(sb.st_mode);
-#endif
-        if (!strcmp(nm, ".") || !strcmp(nm, ".."))
-            continue;
-        if (n == cap) {
-            char **nn = (char **)realloc(names, sizeof(char *) * (size_t)(cap = cap ? cap * 2 : 64));
-            if (!nn)
-                break;
-            names = nn;
+        {
+            char pat[1200];
+            WIN32_FIND_DATAA fd;
+            HANDLE h;
+            snprintf(pat, sizeof pat, "%s\\*", dir);
+            h = FindFirstFileA(pat, &fd);
+            if (h != INVALID_HANDLE_VALUE) {
+                do {
+                    if (names_add(&l, fd.cFileName, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0))
+                        break;
+                } while (FindNextFileA(h, &fd));
+                FindClose(h);
+            }
         }
-        names[n] = (char *)malloc(strlen(nm) + 2);
-        if (!names[n])
-            break;
-        names[n][0] = isdir ? 'd' : 'f';
-        strcpy(names[n] + 1, nm);
-        n++;
-#ifdef _WIN32
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
 #else
-    }
-    closedir(d);
+        {
+            DIR *dd = opendir(dir);
+            struct dirent *de;
+            while (dd && (de = readdir(dd)) != NULL) {
+                char full[1400];
+                struct stat sb;
+                snprintf(full, sizeof full, "%s/%s", dir, de->d_name);
+                if (names_add(&l, de->d_name, stat(full, &sb) == 0 && S_ISDIR(sb.st_mode)))
+                    break;
+            }
+            if (dd)
+                closedir(dd);
+        }
 #endif
-    if (names)
-        qsort(names, (size_t)n, sizeof(char *), cmp_name);
-    *count = n;
-    return names;
+    }
+    if (l.names)
+        qsort(l.names, (size_t)l.n, sizeof(char *), cmp_name);
+    *count = l.n;
+    return l.names;
 }
 
 static int ieq(const char *a, const char *b)
@@ -331,15 +420,20 @@ static int ieq(const char *a, const char *b)
     return *a == *b;
 }
 
-static void walk_dir(Walk *w, const char *dir, int depth)
+static void join(char *out, size_t n, const char *dir, const char *name)
 {
-    char **names;
-    int n, i;
-    const char *objs = NULL, *tex = NULL;
+    snprintf(out, n, *dir ? "%s/%s" : "%s%s", dir, name);
+}
 
-    if (depth > 8 || w->stop)
-        return;
-    names = list_dir(dir, &n);
+/* A model folder's two files, found case-insensitively. */
+static int read_model(Disc *d, const char *rel, char **names, int n, unsigned char **ob, size_t *on,
+                      unsigned char **tb, size_t *tn)
+{
+    const char *objs = NULL, *tex = NULL;
+    char p[1100];
+    int i;
+
+    *ob = *tb = NULL;
     for (i = 0; i < n; i++) {
         if (names[i][0] != 'f')
             continue;
@@ -348,25 +442,41 @@ static void walk_dir(Walk *w, const char *dir, int depth)
         else if (ieq(names[i] + 1, "TEXTURES.PS2"))
             tex = names[i] + 1;
     }
-    if (objs && tex) {
-        char po[1024], pt[1024];
-        size_t on, tn;
-        unsigned char *ob, *tb;
-        const char *rel = strlen(dir) > w->root_len ? dir + w->root_len + 1 : "";
-        snprintf(po, sizeof po, "%s/%s", dir, objs);
-        snprintf(pt, sizeof pt, "%s/%s", dir, tex);
-        ob = read_all(po, &on);
-        tb = read_all(pt, &tn);
-        if (ob && tb && tp_disc_model(ob, on, tb, tn, walk_cb, w, rel) >= 0)
+    if (!objs || !tex)
+        return -1;
+    join(p, sizeof p, rel, objs);
+    *ob = disc_read(d, p, on);
+    join(p, sizeof p, rel, tex);
+    *tb = disc_read(d, p, tn);
+    if (*ob && *tb)
+        return 0;
+    free(*ob);
+    free(*tb);
+    *ob = *tb = NULL;
+    return -1;
+}
+
+static void walk_dir(Walk *w, Disc *d, const char *rel, int depth)
+{
+    char **names;
+    int n, i;
+    size_t on, tn;
+    unsigned char *ob, *tb;
+
+    if (depth > 8 || w->stop)
+        return;
+    names = list_dir(d, rel, &n);
+    if (read_model(d, rel, names, n, &ob, &on, &tb, &tn) == 0) {
+        if (tp_disc_model(ob, on, tb, tn, walk_cb, w, rel) >= 0)
             w->models++;
         free(ob);
         free(tb);
     }
     for (i = 0; i < n && !w->stop; i++) {
         if (names[i][0] == 'd') {
-            char sub[1024];
-            snprintf(sub, sizeof sub, "%s/%s", dir, names[i] + 1);
-            walk_dir(w, sub, depth + 1);
+            char sub[1100];
+            join(sub, sizeof sub, rel, names[i] + 1);
+            walk_dir(w, d, sub, depth + 1);
         }
     }
     for (i = 0; i < n; i++)
@@ -374,15 +484,41 @@ static void walk_dir(Walk *w, const char *dir, int depth)
     free(names);
 }
 
-int tp_disc_walk(const char *disc_dir, TpDiscFn fn, void *u)
+int tp_disc_walk(const char *disc, TpDiscFn fn, void *u)
 {
     Walk w;
+    Disc d;
 
+    if (disc_open(&d, disc) != 0)
+        return -1;
     memset(&w, 0, sizeof w);
     w.fn = fn;
     w.u = u;
-    w.root_len = strlen(disc_dir);
-    walk_dir(&w, disc_dir, 0);
+    walk_dir(&w, &d, "", 0);
     free(w.seen);
+    disc_close(&d);
     return w.models ? w.found : -1;
+}
+
+int tp_disc_folder(const char *disc, const char *dir, TpDiscFn fn, void *u)
+{
+    Disc d;
+    char **names;
+    int n, i, r = -1;
+    size_t on, tn;
+    unsigned char *ob, *tb;
+
+    if (disc_open(&d, disc) != 0)
+        return -1;
+    names = list_dir(&d, dir, &n);
+    if (read_model(&d, dir, names, n, &ob, &on, &tb, &tn) == 0) {
+        r = tp_disc_model(ob, on, tb, tn, fn, u, dir);
+        free(ob);
+        free(tb);
+    }
+    for (i = 0; i < n; i++)
+        free(names[i]);
+    free(names);
+    disc_close(&d);
+    return r;
 }

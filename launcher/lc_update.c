@@ -251,7 +251,7 @@ static int mac_apply(LcUpdate *u)
     if (!app[0])
         return mac_fail(u, "the launcher isn't running from " LC_MAC_APP "; get the release by hand");
     if (lc_update_notify_only())
-        return mac_fail(u, "updates are set to notify only ([update] mode); get it from the release page");
+        return mac_fail(u, "this build only points at the release page; get it there");
     if (!gdl_release_asset(&u->rel, LC_MAC_ASSET))
         return mac_fail(u, "the release has no " LC_MAC_ASSET);
     u->files = 1;
@@ -317,7 +317,7 @@ int lc_update_apply(LcUpdate *u)
     u->state = LU_APPLYING;
     u->err[0] = u->applied[0] = 0;
     if (lc_update_notify_only())
-        return fail(u, "updates are set to notify only ([update] mode); get it from the release page");
+        return fail(u, "this build only points at the release page; get it there");
 #ifdef __linux__
     /* One tarball, unpacked and swapped in as a whole (src/update/update_linux.c). */
     u->files = 1;

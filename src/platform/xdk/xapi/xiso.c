@@ -198,3 +198,58 @@ int gdl_xiso_lookup(GdlXiso *iso, const char *path, GdlXisoEntry *out)
     *out = cur;
     return 0;
 }
+
+int gdl_xiso_list(GdlXiso *iso, const GdlXisoEntry *dir,
+                  int (*fn)(const char *name, const GdlXisoEntry *e, void *ctx), void *ctx)
+{
+    uint8_t *table;
+    uint32_t *stack, off, steps = 0, limit;
+    int top = 0, stop = 0;
+    const uint8_t *e;
+
+    if (!(dir->attributes & GDL_XISO_ATTR_DIRECTORY) || dir->size > MAX_DIR_BYTES)
+        return -1;
+    if (dir->size == 0)
+        return 0;
+    table = malloc(dir->size);
+    limit = dir->size / 4 + 1;
+    stack = malloc(sizeof(uint32_t) * (size_t)limit);
+    if (!table || !stack ||
+        read_at(iso, iso->base + (uint64_t)dir->sector * GDL_XISO_SECTOR, table, dir->size) != 0) {
+        free(table);
+        free(stack);
+        return -1;
+    }
+    stack[top++] = 0;
+    while (top > 0 && !stop && steps++ < limit) {
+        char name[256];
+        GdlXisoEntry ent;
+        uint16_t l, r;
+        off = stack[--top];
+        if (!(e = entry_at(table, dir->size, off)))
+            continue;
+        memcpy(name, e + 14, e[13]);
+        name[e[13]] = 0;
+        ent.sector = rd32(e + 4);
+        ent.size = rd32(e + 8);
+        ent.attributes = e[12];
+        if (name[0])
+            stop = fn(name, &ent, ctx);
+        l = rd16(e);
+        r = rd16(e + 2);
+        if (r && top < (int)limit)
+            stack[top++] = (uint32_t)r * 4u;
+        if (l && top < (int)limit)
+            stack[top++] = (uint32_t)l * 4u;
+    }
+    free(table);
+    free(stack);
+    return 0;
+}
+
+int gdl_xiso_read(GdlXiso *iso, const GdlXisoEntry *file, uint64_t pos, void *buf, size_t n)
+{
+    if (pos > file->size || n > file->size - pos)
+        return -1;
+    return read_at(iso, iso->base + (uint64_t)file->sector * GDL_XISO_SECTOR + pos, buf, n);
+}

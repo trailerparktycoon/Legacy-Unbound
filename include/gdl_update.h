@@ -55,6 +55,7 @@ int gdl_sums_lookup(const char *text, const char *name, char hex[65]);
 /* ---- the release feed ---- */
 
 #define GDL_UPDATE_MAX_ASSETS 32
+#define GDL_UPDATE_NOTES_MAX 6144
 
 typedef struct GdlUpdateAsset {
     char name[128];
@@ -67,15 +68,23 @@ typedef struct GdlRelease {
     char tag[64];      /* tag_name */
     char version[64];  /* the tag without a leading v */
     char page[512];    /* html_url: the release's page, for notify mode */
+    char notes[GDL_UPDATE_NOTES_MAX]; /* body, as gdl_release_notes's lines ("" when none) */
     int nassets;
     GdlUpdateAsset assets[GDL_UPDATE_MAX_ASSETS];
 } GdlRelease;
 
-/* GitHub's releases/latest JSON: tag_name and assets[] (name,
- * browser_download_url, url, size); everything else is skipped. 0 on
- * success. */
+/* GitHub's releases/latest JSON: tag_name, html_url, body (into notes)
+ * and assets[] (name, browser_download_url, url, size); everything else
+ * is skipped. 0 on success. */
 int gdl_release_parse(const char *json, size_t n, GdlRelease *r);
 const GdlUpdateAsset *gdl_release_asset(const GdlRelease *r, const char *name);
+/* A release's notes (Markdown) as the update pages show them
+ * (src/update/update_notes.c): one line per paragraph or list item, "# "
+ * before a heading (or a paragraph that is one bold line), "- " or "1. "
+ * before an item ("  " before that when nested), an empty line between
+ * blocks, and "**" around bold. Links keep their text, images, comments
+ * and tags are dropped. Cut at a whole line to fit cap. Its length. */
+size_t gdl_release_notes(const char *md, char *out, size_t cap);
 
 /* ---- HTTP ---- */
 
@@ -116,9 +125,11 @@ void gdl_http_cleanup(void);
  * token: GDL_UPDATE_TOKEN, else the first line of update-token.txt in
  * user_dir; NULL when neither. */
 const char *gdl_update_url(const char *setting);
-/* What an update does: "apply" (download, check, swap in) or "notify"
- * (say there is one and point at the release page). GDL_UPDATE_MODE
- * ([update] mode), else the build's (CMake GDL_UPDATE_MODE). */
+/* What an update does once the player says yes: "apply" (download,
+ * check, swap in) or "notify" (point at the release page, for releases
+ * without binaries). The GDL_UPDATE_MODE environment variable (tests),
+ * else setting (gdl.ini no longer has one, so callers' lookups find only
+ * that variable), else the build's (CMake GDL_UPDATE_MODE). */
 const char *gdl_update_mode(const char *setting);
 int gdl_update_notify_only(const char *setting);
 const char *gdl_update_token(const char *user_dir);

@@ -291,7 +291,7 @@ static int index_cb(void *u, uint64_t key, int w, int h, const unsigned char *rg
     return iw->cancel && *iw->cancel;
 }
 
-int tr_index_build(const char *disc_dir, const char *work_dir, volatile int *done, volatile int *cancel)
+int tr_index_build(const char *disc, const char *work_dir, volatile int *done, volatile int *cancel)
 {
     char path[1100], tmp[1110], line[256];
     FILE *f;
@@ -323,7 +323,7 @@ int tr_index_build(const char *disc_dir, const char *work_dir, volatile int *don
     iw.out = fopen(tmp, "w");
     iw.done = done;
     iw.cancel = cancel;
-    n = tp_disc_walk(disc_dir, index_cb, &iw);
+    n = tp_disc_walk(disc, index_cb, &iw);
     if (iw.out)
         fclose(iw.out);
     if (n < 0 || (cancel && *cancel)) {
@@ -398,33 +398,6 @@ static void folder_dir(const char *work_dir, int i, char *out, size_t n)
     snprintf(out, n, "%s/review/%s", work_dir, safe);
 }
 
-static unsigned char *read_file(const char *dir, const char *a, const char *b, size_t *n)
-{
-    char path[1100];
-    FILE *f;
-    unsigned char *buf = NULL;
-    long len;
-
-    *n = 0;
-    snprintf(path, sizeof path, "%s/%s", dir, a);
-    if (!(f = fopen(path, "rb"))) {
-        snprintf(path, sizeof path, "%s/%s", dir, b);
-        if (!(f = fopen(path, "rb")))
-            return NULL;
-    }
-    if (fseek(f, 0, SEEK_END) == 0 && (len = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0 &&
-        (buf = (unsigned char *)malloc((size_t)len)) != NULL) {
-        if (fread(buf, 1, (size_t)len, f) == (size_t)len)
-            *n = (size_t)len;
-        else {
-            free(buf);
-            buf = NULL;
-        }
-    }
-    fclose(f);
-    return buf;
-}
-
 typedef struct {
     int folder;
     TrTex *t;
@@ -474,13 +447,11 @@ static int collect_cb(void *u, uint64_t key, int w, int h, const unsigned char *
     return 0;
 }
 
-int tr_folder_load(int fi, const char *disc_dir, const char *work_dir, const char *upscaler_dir,
+int tr_folder_load(int fi, const char *disc, const char *work_dir, const char *upscaler_dir,
                    const char *const *models, int nmodels, volatile int *step, volatile int *steps,
                    volatile int *cancel, char *err, int errsz)
 {
-    char dir[1100], base[1100], prep[1200], out[1200], done[1300], log[1200];
-    unsigned char *objs, *tex;
-    size_t on, tn;
+    char base[1100], prep[1200], out[1200], done[1300], log[1200];
     Collect c;
     int m, i, need[TR_MAX_CANDIDATES], nneed = 0, r = 0;
     FILE *f;
@@ -492,17 +463,10 @@ int tr_folder_load(int fi, const char *disc_dir, const char *work_dir, const cha
     }
     memset(&c, 0, sizeof c);
     c.folder = fi;
-    snprintf(dir, sizeof dir, "%s/%s", disc_dir, folders[fi].dir);
-    objs = read_file(dir, "OBJECTS.PS2", "objects.ps2", &on);
-    tex = read_file(dir, "TEXTURES.PS2", "textures.ps2", &tn);
-    if (!objs || !tex || tp_disc_model(objs, on, tex, tn, collect_cb, &c, folders[fi].dir) < 0) {
-        free(objs);
-        free(tex);
-        snprintf(err, (size_t)errsz, "Couldn't read %s.", dir);
+    if (tp_disc_folder(disc, folders[fi].dir, collect_cb, &c) < 0) {
+        snprintf(err, (size_t)errsz, "Couldn't read %s in %s.", folders[fi].dir, disc);
         return -1;
     }
-    free(objs);
-    free(tex);
     folder_dir(work_dir, fi, base, sizeof base);
     snprintf(log, sizeof log, "%s/upscaler.log", base);
     for (m = 0; m < nmodels && m < TR_MAX_CANDIDATES; m++) {

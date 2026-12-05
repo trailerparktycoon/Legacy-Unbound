@@ -6,6 +6,7 @@
  *   gdl-launcher --cli get <setting>      GDL_VSYNC or video.vsync
  *   gdl-launcher --cli set <setting> <value>
  *   gdl-launcher --cli play               start the game and wait for it
+ *   gdl-launcher --cli portable [on|off]  portable mode: settings and saves next to the game
  *   gdl-launcher --cli screenshot <state|all> <png|dir> [scale] [seconds]
  *   gdl-launcher --cli icon <ico>         the app icon (launcher/app.ico)
  *   gdl-launcher --dev                    the window, with the HD texture review
@@ -109,8 +110,8 @@ static int cli_texpack(int argc, char **argv)
         return launcher_gui_review_shot(argv[4], argv[5], argc > 6 ? (float)atof(argv[6]) : 1.0f,
                                         argc > 7 ? atoi(argv[7]) : 0) != 0;
     if (!strcmp(sub, "scan")) {
-        int n = tp_disc_walk(lc_disc_dir(), scan_cb, NULL);
-        printf("%d textures, %.1f megapixels, in %s\n", n, scan_px / 1e6, lc_disc_dir());
+        int n = tp_disc_walk(lc_hd_disc(), scan_cb, NULL);
+        printf("%d textures, %.1f megapixels, in %s\n", n, scan_px / 1e6, lc_hd_disc());
         return n < 0;
     }
     if (!strcmp(sub, "info")) {
@@ -129,7 +130,7 @@ static int cli_texpack(int argc, char **argv)
         int nx = !strcmp(argv[4], "switch");
         SDL_Thread *th;
         Uint32 last = 0;
-        tp_opts.disc_dir = lc_disc_dir();
+        tp_opts.disc_dir = lc_hd_disc();
         tp_opts.work_dir = lc_hd_work_dir();
         tp_opts.upscaler_dir = lc_upscaler_dir();
         tp_opts.model = argc > 5 ? argv[5] : tp_models[0].name;
@@ -204,7 +205,7 @@ static int cli_update(int apply)
         if (lc_update_page(&u)[0])
             printf("release   %s\n", lc_update_page(&u));
         if (apply)
-            printf("notify only ([update] mode): nothing was downloaded\n");
+            printf("this build only points at the release page: nothing was downloaded\n");
         return 0;
     }
     if (lc_update_apply(&u) != 0) {
@@ -247,7 +248,24 @@ static int cli(int argc, char **argv)
                lc_root(), lc_disc_where(),
                lc_has_disc() ? "found" : "not found: disc\\ or gdl.iso next to the launcher",
                exe[0] ? exe : "(not built)", gdl_config_path()[0] ? gdl_config_path() : "(none)");
+        printf("portable  %s\n",
+               lc_portable_locked() ? "off (GDL_USER_DIR is set)" : lc_portable_on() ? "on" : "off");
         return 0;
+    }
+    if (!strcmp(cmd, "portable")) {
+        char msg[1200];
+        int rc = 0;
+        if (argc > 3 && (!strcmp(argv[3], "on") || !strcmp(argv[3], "off"))) {
+            rc = lc_portable_set(!strcmp(argv[3], "on"), msg, (int)sizeof msg);
+            printf("%s\n", msg);
+        } else if (argc > 3) {
+            fprintf(stderr, "usage: gdl-launcher --cli portable [on|off]\n");
+            return 2;
+        }
+        printf("portable  %s\ngame      %s\nsettings  %s\n", lc_portable_on() ? "on" : "off",
+               lc_portable_game_dir()[0] ? lc_portable_game_dir() : "(unknown)",
+               gdl_config_path()[0] ? gdl_config_path() : "(none)");
+        return rc != 0;
     }
     if (!strcmp(cmd, "hw")) {
         LcHardware hw;
@@ -294,7 +312,7 @@ static int cli(int argc, char **argv)
         return code;
     }
     fprintf(stderr, "usage: gdl-launcher --cli paths | hw | get <setting> | set <setting> <value> | play |\n"
-                    "       screenshot <state|all> <png|dir> [scale] [seconds] | version | update check|apply\n");
+                    "       portable [on|off] | screenshot <state|all> <png|dir> [scale] [seconds] | version | update check|apply\n");
     return 2;
 }
 

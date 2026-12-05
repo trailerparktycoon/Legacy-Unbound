@@ -1,7 +1,7 @@
 # The updater's shared core (docs/updater.md): the version, the release
 # feed, SHA-256, SHA256SUMS and HTTP. The PC launcher and the game builds
 # (gdl.exe from GDL_GAME_C, gdl.nro) link it.
-add_library(gdl_update STATIC update_core.c update_http.c)
+add_library(gdl_update STATIC update_core.c update_http.c update_notes.c)
 target_include_directories(gdl_update PUBLIC "${PROJECT_SOURCE_DIR}/include")
 if(MSVC)
   target_compile_definitions(gdl_update PRIVATE _CRT_SECURE_NO_WARNINGS)

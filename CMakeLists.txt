@@ -231,7 +231,8 @@ add_library(gdl_platform STATIC
   src/platform/gl/rt.c
   src/platform/xdk/xdk_mem.c
   src/platform/xbe.c
-  src/platform/button_words.c)
+  src/platform/button_words.c
+  src/platform/portable.c)
 gdl_target_defaults(gdl_platform)
 target_compile_definitions(gdl_platform PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_include_directories(gdl_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

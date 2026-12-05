@@ -1085,6 +1085,9 @@ static void upd_page(void)
         g.s.update_note = upd.rel.page;
     }
     g.s.update_frac = 0;
+    /* The release's notes, scrolled by up and down (held, it goes on). */
+    g.s.update_notes = upd.rel.notes;
+    g.s.update_scroll = 0;
 #ifdef __SWITCH__
     g.s.update_restarts = upd_restarts();
 #endif
@@ -1100,6 +1103,19 @@ static void upd_page(void)
         if (g.s.update_step == UI_NET_UPD_ASK) {
             if (b & B_BACK)
                 break;
+            if (g.held & (B_UP | B_DOWN)) {
+                static uint64_t last;
+                uint64_t now = SDL_GetTicks64();
+                float most = ui_net_update_scroll_max(&g.c, &g.s);
+                /* A press moves a line; held, 400 units a second. */
+                float d = b & (B_UP | B_DOWN) ? 22.0f : (float)(now - last) * 0.4f;
+                g.s.update_scroll += g.held & B_DOWN ? d : -d;
+                if (g.s.update_scroll > most)
+                    g.s.update_scroll = most;
+                if (g.s.update_scroll < 0)
+                    g.s.update_scroll = 0;
+                last = now;
+            }
             if (b & (B_OK | B_START)) {
                 upd.got = 0;
                 upd.total = -1;

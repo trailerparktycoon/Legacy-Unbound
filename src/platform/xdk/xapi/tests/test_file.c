@@ -236,6 +236,17 @@ static void test_user_folder(void)
     }
 }
 
+/* gdl_xiso_list's names into a "|a|b/|" string, folders with a '/'. */
+static int list_names(const char *name, const GdlXisoEntry *e, void *ctx)
+{
+    char *seen = (char *)ctx;
+    size_t n = strlen(seen);
+    if (!*seen)
+        seen[n++] = '|';
+    snprintf(seen + n, 256 - n, "%s%s|", name, (e->attributes & GDL_XISO_ATTR_DIRECTORY) ? "/" : "");
+    return 0;
+}
+
 static void test_disc(int from_image)
 {
     char buf[BIG + 16];
@@ -312,6 +323,22 @@ static void test_disc(int from_image)
             CHECK(gdl_xiso_lookup(iso, "readme.txt\\x", &e) != 0); /* not a folder */
             CHECK(gdl_xiso_lookup(iso, "Dat", &e) != 0);
             CHECK(gdl_xiso_lookup(iso, "Datas", &e) != 0);
+
+            /* Listing a folder and reading a file (the HD textures' walk). */
+            CHECK_EQ(gdl_xiso_lookup(iso, "Data", &e), 0);
+            {
+                char seen[256] = "";
+                CHECK_EQ(gdl_xiso_list(iso, &e, list_names, seen), 0);
+                CHECK(strstr(seen, "|Level1.Dat|") != NULL);
+                CHECK(strstr(seen, "|Music/|") != NULL);
+            }
+            CHECK_EQ(gdl_xiso_lookup(iso, "Data\\Level1.Dat", &e), 0);
+            CHECK(gdl_xiso_list(iso, &e, list_names, NULL) != 0); /* not a folder */
+            CHECK_EQ(gdl_xiso_read(iso, &e, 0, buf, sizeof(level) - 1), 0);
+            CHECK(memcmp(buf, level, sizeof(level) - 1) == 0);
+            CHECK_EQ(gdl_xiso_read(iso, &e, 1, buf, sizeof(level) - 2), 0);
+            CHECK(memcmp(buf, level + 1, sizeof(level) - 2) == 0);
+            CHECK(gdl_xiso_read(iso, &e, 1, buf, sizeof(level) - 1) != 0); /* past the end */
         }
     }
 }

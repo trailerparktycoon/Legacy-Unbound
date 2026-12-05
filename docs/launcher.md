@@ -70,7 +70,8 @@ gdl-launcher --cli update check | apply  a newer release, and installing it ([up
 
 `screenshot` draws a page into memory and writes a PNG, with no SDL video,
 for a fixed typical PC with default settings. The states are `home`,
-`home-modal`, `home-update`, `home-update-notify`, `home-updating`, `graphics`, `graphics-open`, `controls`,
+`home-modal`, `home-update`, `home-update-notify`, `home-update-notes`,
+`home-update-notes-notify`, `home-updating`, `graphics`, `graphics-open`, `controls`,
 `controls-capture`, `controls-pad`, `controls-pad-open`, `hd` and
 `hd-building` and `review`; `seconds`
 picks the time of day (one day is 48 s: 10 is night, 21 dawn, 30 midday).

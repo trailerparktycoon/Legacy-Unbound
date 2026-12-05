@@ -434,6 +434,17 @@ int gdl_release_parse(const char *json, size_t n, GdlRelease *r)
             js_string(&j, r->tag, sizeof r->tag);
         } else if (!strcmp(key, "html_url") && js_peek(&j) == '"') {
             js_string(&j, r->page, sizeof r->page);
+        } else if (!strcmp(key, "body") && js_peek(&j) == '"') {
+            /* GitHub allows 125000 characters; the pages show the start. */
+            enum { BODY_MAX = 32768 };
+            char *md = (char *)malloc(BODY_MAX);
+            if (md) {
+                js_string(&j, md, BODY_MAX);
+                gdl_release_notes(md, r->notes, sizeof r->notes);
+                free(md);
+            } else {
+                js_skip(&j, 1);
+            }
         } else if (!strcmp(key, "assets") && js_peek(&j) == '[') {
             j.p++;
             if (js_peek(&j) == ']')

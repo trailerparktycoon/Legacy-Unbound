@@ -74,6 +74,11 @@ typedef struct UiNet {
      * 1 and the loader allows it); 0, the default, when the game quits and
      * the player starts it again. The confirm page says which. */
     int update_restarts;
+    /* UI_NET_UPD_ASK: the release's notes (gdl_release_notes's lines; NULL
+     * or "" for the plain page) and how far down they are scrolled, in
+     * canvas units (0 to ui_net_update_scroll_max). */
+    const char *update_notes;
+    float update_scroll;
     /* UI_NET_ENDED: why the session ended ("The host ended the game") and
      * what to do. */
     const char *end_title, *end_line;
@@ -104,6 +109,8 @@ typedef struct UiNet {
 int ui_net_room_rows(const UiNet *s, int *rows);
 
 void ui_net_draw(UiCanvas *c, const UiNet *s);
+/* How far the update page's notes scroll (0 when they fit). */
+float ui_net_update_scroll_max(UiCanvas *c, const UiNet *s);
 
 /* The band shown over the game while a frame waits for another console:
  * text ("Waiting for player 2") and line (more, or ""), on a canvas of

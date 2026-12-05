@@ -125,6 +125,38 @@ static void test_sums(void)
     CHECK(gdl_sums_lookup("", "gdl.exe", hex) != 0);
 }
 
+static void test_notes(void)
+{
+    static const char md[] = "**Legacy Unbound 1.2 (beta)**\r\n\r\n"
+                             "**Everyone should update.** It plays [online](https://x/y) now.\n"
+                             "A second line of it.\n\n"
+                             "<!-- not shown -->\n"
+                             "## What's new\n"
+                             "- **Online:** rooms ![pic](a.png)keep `codes`\n"
+                             "  - nested item\n"
+                             "1. first step &amp; more\n\n"
+                             "| Platform | File |\n| --- | --- |\n| Mac | mac.zip |\n\n"
+                             "***\n"
+                             "*Fan project*, file_name stays\n";
+    static const char want[] = "# Legacy Unbound 1.2 (beta)\n\n"
+                               "**Everyone should update.** It plays online now. A second line of it.\n\n"
+                               "# What's new\n"
+                               "- **Online:** rooms keep codes\n"
+                               "  - nested item\n"
+                               "1. first step & more\n\n"
+                               "- Mac: mac.zip\n\n"
+                               "Fan project, file_name stays";
+    char out[512], small[40];
+
+    CHECK(gdl_release_notes(md, out, sizeof out) == strlen(want) && !strcmp(out, want));
+    if (strcmp(out, want))
+        printf("notes:\n%s\n--\n", out);
+    /* Too small: cut at a whole line. */
+    gdl_release_notes(md, small, sizeof small);
+    CHECK(!strcmp(small, "# Legacy Unbound 1.2 (beta)"));
+    CHECK(gdl_release_notes("", out, sizeof out) == 0 && !out[0]);
+}
+
 static void test_json(void)
 {
     /* As GitHub sends it: the uploader's own "url" must not win over the
@@ -152,6 +184,7 @@ static void test_json(void)
 
     CHECK(gdl_release_parse(json, strlen(json), &r) == 0);
     CHECK(!strcmp(r.tag, "v1.4.0") && !strcmp(r.version, "1.4.0"));
+    CHECK(!strcmp(r.notes, "notes with { and [ inside"));
     CHECK(!strcmp(r.page, "https://github.com/o/r/releases/tag/v1.4.0"));
     CHECK(r.nassets == 2);
     a = gdl_release_asset(&r, "gdl.exe");
@@ -334,6 +367,7 @@ int main(int argc, char **argv)
     test_sha256();
     test_sums();
     test_json();
+    test_notes();
     test_urls();
     test_files(argc > 1 ? argv[1] : ".");
     printf("test_update: %s (version %s)\n", fails ? "FAIL" : "PASS", gdl_version());

@@ -10,6 +10,7 @@
 #include "ui_font.h"
 #include "ui_net.h"
 #include "net_wire.h"
+#include "gdl_update.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -285,5 +286,36 @@ int main(int argc, char **argv)
     s.find_state = 2;
     s.find_note = "The online server doesn't answer, or is too old to list games. Try again later.";
     bad |= both(dir, "find-failed", s);
+
+    /* The update offer: the plain page, then with the release's notes
+     * (GDL_SHOT_NOTES, a release body's Markdown, else a short sample),
+     * at the top and scrolled to the end. */
+    {
+        static const char sample[] = "**Legacy Unbound 1.2.0**\n\n"
+                                     "- **Online:** rooms keep their code when the host plays again.\n"
+                                     "- Your saves carry over as they are.\n";
+        static char md[65536], notes[GDL_UPDATE_NOTES_MAX];
+        const char *path = getenv("GDL_SHOT_NOTES"), *v = getenv("GDL_SHOT_VERSION");
+        FILE *f = path && *path ? fopen(path, "rb") : NULL;
+        UiCanvas c;
+        uint32_t px[1];
+
+        if (f) {
+            md[fread(md, 1, sizeof md - 1, f)] = 0;
+            fclose(f);
+        }
+        gdl_release_notes(f ? md : sample, notes, sizeof notes);
+        memset(&s, 0, sizeof s);
+        s.page = UI_NET_UPDATE;
+        s.update_step = UI_NET_UPD_ASK;
+        s.update_version = v && *v ? v : "1.2.0";
+        bad |= both(dir, "update-ask", s);
+        s.update_notes = notes;
+        bad |= both(dir, "update-ask-notes", s);
+        ui_canvas_init(&c, px, 1, 1, 1.0f);
+        s.update_scroll = ui_net_update_scroll_max(&c, &s);
+        if (s.update_scroll > 0)
+            bad |= both(dir, "update-ask-notes-end", s);
+    }
     return bad ? 1 : 0;
 }
