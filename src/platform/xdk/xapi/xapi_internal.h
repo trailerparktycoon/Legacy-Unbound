@@ -76,6 +76,8 @@ int gdl_host_commit(const char *tmp, const char *path, const char *bak);
  * save.c), so save.c's list of saves knows when to read the folder again. */
 unsigned gdl_xapi_saves_generation(void);
 void gdl_xapi_saves_changed(void);
+/* Rollback's barrier before a write (file.c), for file.c and save.c. */
+void gdl_xapi_write_barrier(void);
 const char *gdl_xapi_user_dir(void);
 GdlXiso *gdl_xapi_disc_image(void);
 

@@ -10,13 +10,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define ENTS 64
+#define ENTS 128 /* 4 players x 8 slots x (folder, meta, save), the options, room */
 #define FILE_MAX (64u * 1024u)
 #define PATH_LEN 48
 #define XSV_SIZE (20u + GDL_CHAR_SIZE)
 
 struct GdlMemFile {
     int used, dir;
+    int ns; /* U:\ entries: the player (seat) whose U:\ it is; T:\ 0 */
     char path[PATH_LEN]; /* "U:\000000000030\GAME.XSV", upper case */
     unsigned char *data;
     uint32_t size;
@@ -25,13 +26,16 @@ struct GdlMemFile {
 static GdlMemFile ents[ENTS];
 static int active;
 static unsigned my_seat;
-static uint8_t slot_owner[GDL_CHAR_SLOTS];
-static int real_of[GDL_CHAR_SLOTS]; /* this console's own save slot, -1 none yet, -2 none free */
+static int viewer = -1; /* whose U:\ the game sees (gdl_store_view) */
+/* This console's slots it may write to its disk: those it brought, and
+ * those whose disk slot was still free at their first save. */
+static uint8_t owned_mask;
+static char list_names[GDL_STORE_SEATS][GDL_CHAR_SLOTS][9];
 
 /* What gdl_store_mine read: this console's own characters, by its save
  * slot, as checked records' bodies. */
 static uint8_t mine_mask;
-static unsigned mine_seat = GDL_STORE_NOBODY;
+static unsigned mine_seat = 0xFFu; /* none read yet */
 static unsigned char mine_body[GDL_CHAR_SLOTS][GDL_CHAR_SIZE];
 
 /* Paths ---------------------------------------------------------------- */
@@ -74,25 +78,42 @@ static int norm(const char *in, char out[PATH_LEN])
     return 0;
 }
 
-static GdlMemFile *find(const char *path)
+/* The namespace a normalized path is in: U:\ the viewer's, T:\ the one. */
+static int ns_of(const char *path)
+{
+    return path[0] == 'U' && viewer > 0 ? viewer : 0;
+}
+
+static GdlMemFile *find_in(const char *path, int ns)
 {
     for (int i = 0; i < ENTS; i++)
-        if (ents[i].used && strcmp(ents[i].path, path) == 0)
+        if (ents[i].used && ents[i].ns == ns && strcmp(ents[i].path, path) == 0)
             return &ents[i];
     return NULL;
 }
 
-static GdlMemFile *add(const char *path, int dir)
+static GdlMemFile *find(const char *path)
+{
+    return find_in(path, ns_of(path));
+}
+
+static GdlMemFile *add_in(const char *path, int dir, int ns)
 {
     for (int i = 0; i < ENTS; i++)
         if (!ents[i].used) {
             memset(&ents[i], 0, sizeof(ents[i]));
             ents[i].used = 1;
             ents[i].dir = dir;
+            ents[i].ns = ns;
             snprintf(ents[i].path, PATH_LEN, "%s", path);
             return &ents[i];
         }
     return NULL;
+}
+
+static GdlMemFile *add(const char *path, int dir)
+{
+    return add_in(path, dir, ns_of(path));
 }
 
 static void drop(GdlMemFile *e)
@@ -120,11 +141,11 @@ static int parent_ok(const char *path)
     }
 }
 
-static int put_file(const char *path, const void *data, size_t n)
+static int put_file_in(const char *path, const void *data, size_t n, int ns)
 {
-    GdlMemFile *e = find(path);
+    GdlMemFile *e = find_in(path, ns);
 
-    if (!e && !(e = add(path, 0)))
+    if (!e && !(e = add_in(path, 0, ns)))
         return -1;
     free(e->data);
     e->data = n ? (unsigned char *)malloc(n) : NULL;
@@ -136,6 +157,11 @@ static int put_file(const char *path, const void *data, size_t n)
         memcpy(e->data, data, n);
     e->size = (uint32_t)n;
     return 0;
+}
+
+static int put_file(const char *path, const void *data, size_t n)
+{
+    return put_file_in(path, data, n, ns_of(path));
 }
 
 static void slot_dir(int slot, char out[13])
@@ -249,60 +275,42 @@ size_t gdl_store_assign(unsigned char *out, const unsigned char *prefs, unsigned
                         const unsigned char *const recs[4], const int nrecs[4])
 {
     static unsigned char body[GDL_CHAR_SIZE];
-    uint8_t owner[GDL_CHAR_SLOTS], origin[GDL_CHAR_SLOTS];
-    const unsigned char *slot_rec[GDL_CHAR_SLOTS] = {0};
-    int nseats = 0, each, next = 0;
     size_t at = GDL_STORE_HEAD;
     int count = 0;
 
     seats = (seats | 1u) & 0xFu;
-    for (int i = 0; i < 4; i++)
-        nseats += seats >> i & 1;
-    memset(owner, 0, sizeof(owner)); /* slots left over are the host's */
-    memset(origin, GDL_STORE_NOBODY, sizeof(origin));
-    each = nseats == 1 ? GDL_CHAR_SLOTS : GDL_CHAR_SLOTS / nseats;
-    for (int seat = 0; seat < 4; seat++) {
-        int first = next, used = 0, taken = 0;
-        if (!(seats >> seat & 1))
-            continue;
-        next += each;
-        for (int k = first; k < first + each; k++)
-            owner[k] = (uint8_t)seat;
-        for (int i = 0; recs[seat] && i < nrecs[seat] && used < each; i++) {
-            const unsigned char *r = recs[seat] + (size_t)i * GDL_CHAR_RECORD;
-            unsigned rs, real;
-            int slot;
-            /* Each record checked here too: its seat, a real slot once. */
-            if (gdl_char_unpack(r, GDL_CHAR_RECORD, body, &rs, &real) != 0 || rs != (unsigned)seat ||
-                (taken >> real & 1))
-                continue;
-            taken |= 1 << real;
-            /* Alone, every slot is the host's own as on its disk. */
-            slot = nseats == 1 ? (int)real : first + used;
-            slot_rec[slot] = r;
-            origin[slot] = (uint8_t)real;
-            used++;
-        }
-    }
     memset(out, 0, GDL_STORE_HEAD);
     memcpy(out, "GDLS", 4);
     out[4] = (unsigned char)GDL_STORE_VERSION;
     out[5] = (unsigned char)(GDL_STORE_VERSION >> 8);
     out[7] = prefs != NULL;
-    memcpy(out + 8, owner, 8);
-    memcpy(out + 16, origin, 8);
     if (prefs) {
-        memcpy(out + 24, prefs, GDL_PREFS_SIZE);
-        gdl_prefs_clamp(out + 24);
+        memcpy(out + 16, prefs, GDL_PREFS_SIZE);
+        gdl_prefs_clamp(out + 16);
     }
-    for (int slot = 0; slot < GDL_CHAR_SLOTS; slot++)
-        if (slot_rec[slot]) {
-            unsigned rs, real;
-            gdl_char_unpack(slot_rec[slot], GDL_CHAR_RECORD, body, &rs, &real);
-            gdl_char_pack(out + at, body, rs, (unsigned)slot);
-            at += GDL_CHAR_RECORD;
-            count++;
+    for (int seat = 0; seat < GDL_STORE_SEATS; seat++) {
+        const unsigned char *slot_rec[GDL_CHAR_SLOTS] = {0};
+        if (!(seats >> seat & 1))
+            continue;
+        for (int i = 0; recs[seat] && i < nrecs[seat] && i < GDL_CHAR_SLOTS; i++) {
+            const unsigned char *r = recs[seat] + (size_t)i * GDL_CHAR_RECORD;
+            unsigned rs, slot;
+            /* Each record checked here too: its seat, a save slot once. */
+            if (gdl_char_unpack(r, GDL_CHAR_RECORD, body, &rs, &slot) != 0 || rs != (unsigned)seat ||
+                slot_rec[slot])
+                continue;
+            slot_rec[slot] = r;
         }
+        /* In the player's own slots, the ones they came from. */
+        for (int slot = 0; slot < GDL_CHAR_SLOTS; slot++)
+            if (slot_rec[slot]) {
+                unsigned rs, rslot;
+                gdl_char_unpack(slot_rec[slot], GDL_CHAR_RECORD, body, &rs, &rslot);
+                gdl_char_pack(out + at, body, rs, rslot);
+                at += GDL_CHAR_RECORD;
+                count++;
+            }
+    }
     out[6] = (unsigned char)count;
     return at;
 }
@@ -326,76 +334,73 @@ static size_t meta_text(const unsigned char *body, unsigned char out[64])
 
 int gdl_store_load(const unsigned char *set, size_t len, unsigned seat)
 {
-    static unsigned char bodies[GDL_CHAR_SLOTS][GDL_CHAR_SIZE];
-    int present[GDL_CHAR_SLOTS] = {0}, count;
+    static unsigned char bodies[GDL_STORE_RECORDS][GDL_CHAR_SIZE];
+    unsigned rseat[GDL_STORE_RECORDS], rslot[GDL_STORE_RECORDS];
     const unsigned char *rec;
     unsigned char prefs[GDL_PREFS_SIZE];
-    unsigned origins = 0;
+    unsigned ours = 0;
+    int count, last = -1;
 
     if (!set || len < GDL_STORE_HEAD || memcmp(set, "GDLS", 4) != 0 ||
-        (unsigned)(set[4] | set[5] << 8) != GDL_STORE_VERSION || set[6] > GDL_CHAR_SLOTS || set[7] > 1)
+        (unsigned)(set[4] | set[5] << 8) != GDL_STORE_VERSION || set[6] > GDL_STORE_RECORDS || set[7] > 1 ||
+        seat >= GDL_STORE_SEATS)
         return -1;
+    for (int i = 8; i < 16; i++)
+        if (set[i])
+            return -1;
     count = set[6];
     if (len != GDL_STORE_HEAD + (size_t)count * GDL_CHAR_RECORD)
         return -1;
-    for (int s = 0; s < GDL_CHAR_SLOTS; s++)
-        if (set[8 + s] > 3 && set[8 + s] != GDL_STORE_NOBODY)
-            return -1;
     rec = set + GDL_STORE_HEAD;
     for (int i = 0; i < count; i++, rec += GDL_CHAR_RECORD) {
-        unsigned rs, slot;
-        if (gdl_char_unpack(rec, GDL_CHAR_RECORD, bodies[rec[7] % GDL_CHAR_SLOTS], &rs, &slot) != 0 ||
-            present[slot] || rs != set[8 + slot])
+        int key;
+        if (gdl_char_unpack(rec, GDL_CHAR_RECORD, bodies[i], &rseat[i], &rslot[i]) != 0)
             return -1;
-        present[slot] = 1;
-    }
-    for (int s = 0; s < GDL_CHAR_SLOTS; s++) {
-        unsigned o = set[16 + s];
-        if (set[8 + s] != seat) {
-            if (o != GDL_STORE_NOBODY && o >= GDL_CHAR_SLOTS)
-                return -1;
-            continue;
-        }
-        /* A slot of ours: empty and new, or one of our own characters,
-         * exactly as we sent it, from the save slot it came from. */
-        if (o == GDL_STORE_NOBODY) {
-            if (present[s])
-                return -1;
-            continue;
-        }
-        if (o >= GDL_CHAR_SLOTS || mine_seat != seat || !(mine_mask >> o & 1) || (origins >> o & 1) ||
-            !present[s] || memcmp(mine_body[o], bodies[s], GDL_CHAR_SIZE) != 0)
+        /* By seat then slot, each once. */
+        key = (int)(rseat[i] * GDL_CHAR_SLOTS + rslot[i]);
+        if (key <= last)
             return -1;
-        origins |= 1u << o;
+        last = key;
+        /* Ours: one of our own characters, exactly as we sent it, in the
+         * save slot it came from. */
+        if (rseat[i] == seat) {
+            if (mine_seat != seat || !(mine_mask >> rslot[i] & 1) ||
+                memcmp(mine_body[rslot[i]], bodies[i], GDL_CHAR_SIZE) != 0)
+                return -1;
+            ours |= 1u << rslot[i];
+        }
     }
+    /* And every one of them: a slot shown empty here gets a new character,
+     * which this console saves over that slot on its disk. */
+    if (ours != (mine_seat == seat ? mine_mask : 0u))
+        return -1;
 
     for (int i = 0; i < ENTS; i++)
         if (ents[i].used)
             drop(&ents[i]);
-    for (int s = 0; s < GDL_CHAR_SLOTS; s++) {
+    for (int i = 0; i < count; i++) {
         char d[13], path[PATH_LEN];
         static unsigned char xsv[XSV_SIZE];
         unsigned char meta[64];
-        slot_owner[s] = set[8 + s];
-        real_of[s] = set[8 + s] == seat && set[16 + s] != GDL_STORE_NOBODY ? set[16 + s] : -1;
-        if (!present[s])
-            continue;
-        slot_dir(s, d);
+        int ns = (int)rseat[i];
+        slot_dir((int)rslot[i], d);
         snprintf(path, sizeof(path), "U:\\%s", d);
-        add(path, 1);
+        add_in(path, 1, ns);
         snprintf(path, sizeof(path), "U:\\%s\\SAVEMETA.XBX", d);
-        put_file(path, meta, meta_text(bodies[s], meta));
-        gdl_save_sign(bodies[s], GDL_CHAR_SIZE, xsv);
-        memcpy(xsv + 20, bodies[s], GDL_CHAR_SIZE);
+        put_file_in(path, meta, meta_text(bodies[i], meta), ns);
+        gdl_save_sign(bodies[i], GDL_CHAR_SIZE, xsv);
+        memcpy(xsv + 20, bodies[i], GDL_CHAR_SIZE);
         snprintf(path, sizeof(path), "U:\\%s\\GAME.XSV", d);
-        put_file(path, xsv, sizeof(xsv));
+        put_file_in(path, xsv, sizeof(xsv), ns);
     }
     if (set[7]) {
-        memcpy(prefs, set + 24, GDL_PREFS_SIZE);
+        memcpy(prefs, set + 16, GDL_PREFS_SIZE);
         gdl_prefs_clamp(prefs);
-        put_file("T:\\GAMEOPTIONS.OPT", prefs, sizeof(prefs));
+        put_file_in("T:\\GAMEOPTIONS.OPT", prefs, sizeof(prefs), 0);
     }
     my_seat = seat;
+    owned_mask = (uint8_t)ours;
+    viewer = -1;
     active = 1;
     return 0;
 }
@@ -405,16 +410,47 @@ int gdl_store_active(void)
     return active;
 }
 
-unsigned gdl_store_owner(int slot)
+void gdl_store_view(int plyr)
 {
-    return slot >= 0 && slot < GDL_CHAR_SLOTS ? slot_owner[slot] : GDL_STORE_NOBODY;
+    viewer = active && plyr >= 0 && plyr < GDL_STORE_SEATS ? plyr : -1;
+}
+
+int gdl_store_viewer(void)
+{
+    return viewer;
 }
 
 int gdl_store_slot_ok(int plyr, int slot)
 {
     /* A player's console is its seat: the host player 1, the joiners
-     * players 2 to 4 (docs/netplay.md). */
-    return !active || (slot >= 0 && slot < GDL_CHAR_SLOTS && slot_owner[slot] == (unsigned)plyr);
+     * players 2 to 4 (docs/netplay.md). Each has its own eight. */
+    return !active || (plyr >= 0 && plyr < GDL_STORE_SEATS && slot >= 0 && slot < GDL_CHAR_SLOTS);
+}
+
+const char *gdl_store_list_name(int plyr, int i, const char *name)
+{
+    char *out;
+
+    if (!active || plyr < 0 || plyr >= GDL_STORE_SEATS || i < 0 || i >= GDL_CHAR_SLOTS || !name)
+        return name;
+    out = list_names[plyr][i];
+    /* The game's name field is 8 characters, not always ended. */
+    memcpy(out, name, 8);
+    out[8] = 0;
+    return out;
+}
+
+int gdl_store_slot_level(int plyr, int slot, int level)
+{
+    char d[13], path[PATH_LEN];
+
+    if (!active)
+        return level;
+    if (plyr < 0 || plyr >= GDL_STORE_SEATS || slot < 0 || slot >= GDL_CHAR_SLOTS)
+        return -1;
+    slot_dir(slot, d);
+    snprintf(path, sizeof(path), "U:\\%s\\GAME.XSV", d);
+    return find_in(path, plyr) ? 0 : -1;
 }
 
 /* Files ---------------------------------------------------------------- */
@@ -527,24 +563,15 @@ size_t gdl_store_write(GdlMemFile *f, uint64_t pos, const void *buf, size_t n)
     return n;
 }
 
-/* A first free slot on this console's disk for a new character, not one
- * another of its session slots will save to. */
-static int free_real_slot(void)
+/* This console's disk has a save in slot s. */
+static int disk_slot_taken(int s)
 {
-    for (int r = 0; r < GDL_CHAR_SLOTS; r++) {
-        char d[13], xbox[64];
-        GdlPath p;
-        int taken = 0;
-        for (int s = 0; s < GDL_CHAR_SLOTS; s++)
-            taken |= real_of[s] == r;
-        if (taken)
-            continue;
-        slot_dir(r, d);
-        snprintf(xbox, sizeof(xbox), "U:\\%s", d);
-        if (gdl_xapi_resolve(xbox, &p) == 0 && p.kind == GDL_PATH_HOST && !gdl_host_is_dir(p.host_path))
-            return r;
-    }
-    return -1;
+    char d[13], xbox[64];
+    GdlPath p;
+
+    slot_dir(s, d);
+    snprintf(xbox, sizeof(xbox), "U:\\%s", d);
+    return gdl_xapi_resolve(xbox, &p) != 0 || p.kind != GDL_PATH_HOST || gdl_host_is_dir(p.host_path);
 }
 
 static void persist(GdlMemFile *f)
@@ -567,26 +594,27 @@ static void persist(GdlMemFile *f)
         return;
     dir[name - dir] = 0;
     s = slot_of_dir(dir);
-    if (s < 0 || slot_owner[s] != my_seat)
-        return; /* another console's character: it saves its own */
+    if (s < 0 || f->ns != (int)my_seat)
+        return; /* another player's character: its console saves its own */
     if (f->size != XSV_SIZE) {
         fprintf(stderr, "gdl: store: slot %d's save is %u bytes; not saved\n", s, (unsigned)f->size);
         return;
     }
-    if (real_of[s] == -1) {
-        int r = free_real_slot();
-        real_of[s] = r >= 0 ? r : -2;
-    }
-    if (real_of[s] < 0) {
-        fprintf(stderr, "gdl: store: no free save slot on this console; slot %d is kept for this session only\n", s);
-        return;
+    if (!(owned_mask >> s & 1)) {
+        /* A slot that came empty: this console's disk slot must still be. */
+        if (disk_slot_taken(s)) {
+            fprintf(stderr, "gdl: store: save slot %d on this console holds a save the session didn't bring; "
+                            "kept for this session only\n", s);
+            return;
+        }
+        owned_mask |= (uint8_t)(1u << s);
     }
     snprintf(meta_path, sizeof(meta_path), "U:\\%s\\SAVEMETA.XBX", dir);
-    meta = find(meta_path);
-    if (gdl_save_put_real(real_of[s], meta ? meta->data : NULL, meta ? meta->size : 0, f->data, f->size) != 0)
-        fprintf(stderr, "gdl: store: slot %d not saved to save slot %d\n", s, real_of[s]);
+    meta = find_in(meta_path, f->ns);
+    if (gdl_save_put_real(s, meta ? meta->data : NULL, meta ? meta->size : 0, f->data, f->size) != 0)
+        fprintf(stderr, "gdl: store: save slot %d not saved\n", s);
     else
-        printf("gdl: store: session slot %d saved to this console's save slot %d\n", s, real_of[s]);
+        printf("gdl: store: save slot %d saved to this console's disk\n", s);
 }
 
 void gdl_store_close(GdlMemFile *f, int wrote)
@@ -654,7 +682,7 @@ int gdl_store_save_delete(char drive, const char *dir)
         return -1;
     n = strlen(p);
     for (int i = 0; i < ENTS; i++)
-        if (ents[i].used && strncmp(ents[i].path, p, n) == 0 && ents[i].path[n] == '\\')
+        if (ents[i].used && ents[i].ns == d->ns && strncmp(ents[i].path, p, n) == 0 && ents[i].path[n] == '\\')
             drop(&ents[i]);
     drop(d);
     return 0;
@@ -665,9 +693,11 @@ void gdl_store_save_list(char drive, void (*fn)(const char *dir, void *ctx), voi
     const char *names[ENTS];
     int n = 0;
     char root[3] = {(char)toupper((unsigned char)drive), ':', 0};
+    int ns = ns_of(root);
 
     for (int i = 0; i < ENTS; i++)
-        if (ents[i].used && ents[i].dir && strncmp(ents[i].path, root, 2) == 0 && ents[i].path[2] == '\\' &&
+        if (ents[i].used && ents[i].dir && ents[i].ns == ns && strncmp(ents[i].path, root, 2) == 0 &&
+            ents[i].path[2] == '\\' &&
             !strchr(ents[i].path + 3, '\\'))
             names[n++] = ents[i].path + 3;
     for (int i = 1; i < n; i++)
@@ -680,16 +710,26 @@ void gdl_store_save_list(char drive, void (*fn)(const char *dir, void *ctx), voi
         fn(names[i], ctx);
 }
 
-int gdl_store_file(const char *xbox_path, unsigned char *buf, size_t max)
+static int file_in(const char *xbox_path, int plyr, unsigned char *buf, size_t max)
 {
     char p[PATH_LEN];
     GdlMemFile *e;
 
-    if (norm(xbox_path, p) != 0 || !(e = find(p)) || e->dir)
+    if (norm(xbox_path, p) != 0 || !(e = plyr < 0 ? find(p) : find_in(p, p[0] == 'U' ? plyr : 0)) || e->dir)
         return -1;
     if (max > e->size)
         max = e->size;
     if (max)
         memcpy(buf, e->data, max);
     return (int)max;
+}
+
+int gdl_store_file(const char *xbox_path, unsigned char *buf, size_t max)
+{
+    return file_in(xbox_path, -1, buf, max);
+}
+
+int gdl_store_file_of(int plyr, const char *xbox_path, unsigned char *buf, size_t max)
+{
+    return plyr >= 0 && plyr < GDL_STORE_SEATS ? file_in(xbox_path, plyr, buf, max) : -1;
 }

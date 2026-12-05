@@ -1548,11 +1548,14 @@ void InitPreferences(void);
 void gdl_net_session_prefs(int *difficulty, int *mp_mode); /* include/gdl_net.h */
 >>>
 
-# Netplay: each player's own characters (docs/netplay.md). In a session the
-# eight save slots are split between the consoles, and a player may load and
-# save only the slots of its own console, so a character stays with the
-# console that brought or made it (src/platform/xdk/xapi/savestore.c). Every
-# console holds the same owners, so each decides the same.
+# Netplay: each player's own characters (docs/netplay.md). In a session
+# every player has its own eight save slots: its console's characters, at
+# the slot numbers they have on its disk (src/platform/xdk/xapi/savestore.c).
+# The game has one U:\ and one save list, so the character select says whose
+# U:\ the store serves (gdl_store_view) around each player's load, save and
+# list, and puts it back. A player is its console's seat (player 1 the host).
+# Every console holds every player's slots, so each decides the same; a
+# save reaches the disk only on the console of the player saving.
 @@ src/code/game/player.17.c
 <<<
 int PlayerLoadSaveFile(int plyr, int slot)
@@ -1560,8 +1563,11 @@ int PlayerLoadSaveFile(int plyr, int slot)
     struct player *p = &players[plyr];
     int r;
 
+    p->save_file = slot;
+    r = XBOX_LoadGauntletPlayer(&p->save, slot) != 0;
 ===
 int gdl_store_slot_ok(int plyr, int slot); /* savestore.c */
+void gdl_store_view(int plyr);
 
 int PlayerLoadSaveFile(int plyr, int slot)
 {
@@ -1570,6 +1576,10 @@ int PlayerLoadSaveFile(int plyr, int slot)
 
     if (!gdl_store_slot_ok(plyr, slot))
         return 0;
+    p->save_file = slot;
+    gdl_store_view(plyr);
+    r = XBOX_LoadGauntletPlayer(&p->save, slot) != 0;
+    gdl_store_view(-1);
 >>>
 @@ src/code/game/player.13c.c
 <<<
@@ -1578,8 +1588,12 @@ int PlayerWriteSaveFile(int plyr, int slot)
     struct player *p = &players[plyr];
     int r;
 
+    p->save_file = slot;
+    player_store_in_save(p);
+    r = XBOX_SaveGauntletPlayer(&p->save, slot) != 0;
 ===
 int gdl_store_slot_ok(int plyr, int slot); /* savestore.c */
+void gdl_store_view(int plyr);
 
 int PlayerWriteSaveFile(int plyr, int slot)
 {
@@ -1588,4 +1602,84 @@ int PlayerWriteSaveFile(int plyr, int slot)
 
     if (!gdl_store_slot_ok(plyr, slot))
         return 0;
+    p->save_file = slot;
+    player_store_in_save(p);
+    gdl_store_view(plyr);
+    r = XBOX_SaveGauntletPlayer(&p->save, slot) != 0;
+    gdl_store_view(-1);
+>>>
+# The select screen's load and save lists, per player in a session. The game
+# reads the list into all_dirs[0][0] (XBOX_LoadSaveGameList, which never
+# clears an entry it doesn't find) and points the menu entries at its names,
+# and two players' menus can be up at once. In a session setup_file_entries
+# clears the list, reads it from the player's own U:\, and points the entries
+# at that player's copy of the names (gdl_store_list_name); select.5.c asks
+# the store whether the player's slot holds a save (gdl_store_slot_level)
+# instead of reading the shared list a frame later. pp is &players[i], the i
+# do_player_select gives PlayerLoadSaveFile and PlayerWriteSaveFile. Outside
+# a session these change nothing.
+@@ src/code/game/select_9_whole.c
+<<<
+    n = get_vmu_directory(port, slot);
+    if (n < 0)
+        return 0;
+    for (i = 0; i < n; i++) {
+        e = &lbl_00BB2FA0[pp->index][i];
+        f = &all_dirs[port][slot].files[i];
+        e->desc = f->name;
+===
+    if (gdl_store_active())
+        init_all_dir_info(); /* this player's list, from empty */
+    gdl_store_view((int)(pp - players));
+    n = get_vmu_directory(port, slot);
+    gdl_store_view(-1);
+    if (n < 0)
+        return 0;
+    for (i = 0; i < n; i++) {
+        e = &lbl_00BB2FA0[pp->index][i];
+        f = &all_dirs[port][slot].files[i];
+        e->desc = (char *)gdl_store_list_name((int)(pp - players), i, f->name);
+>>>
+# Two players in a session never share a slot: each slot number is in each
+# player's own U:\. verify_vmu_file_ok would grey out (and refuse to load)
+# another player's current slot number, so in a session it lets every one.
+@@ src/code/game/select_9_whole.c
+<<<
+GDL_STATIC __declspec(noinline) int verify_vmu_file_ok(struct player *pp, int file)
+{
+    int i;
+    int port = pp->port;
+    int slot = pp->slot;
+    struct player *p;
+
+===
+int gdl_store_active(void);                              /* savestore.c */
+void gdl_store_view(int plyr);
+const char *gdl_store_list_name(int plyr, int i, const char *name);
+
+GDL_STATIC __declspec(noinline) int verify_vmu_file_ok(struct player *pp, int file)
+{
+    int i;
+    int port = pp->port;
+    int slot = pp->slot;
+    struct player *p;
+
+    if (gdl_store_active())
+        return 1;
+>>>
+@@ src/code/game/select.5.c
+<<<
+                    if (all_dirs[pp->port][pp->slot].files[pp->cur_file].level < 0) {
+===
+                    if (gdl_store_slot_level(i, pp->cur_file,
+                                             all_dirs[pp->port][pp->slot].files[pp->cur_file].level) < 0) {
+>>>
+@@ src/code/game/select.5.c
+<<<
+int PlayerLoadSaveFile(int player, int file);
+int PlayerWriteSaveFile(int player, int file);
+===
+int PlayerLoadSaveFile(int player, int file);
+int PlayerWriteSaveFile(int player, int file);
+int gdl_store_slot_level(int plyr, int slot, int level); /* savestore.c */
 >>>

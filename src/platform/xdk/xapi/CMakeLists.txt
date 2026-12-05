@@ -82,7 +82,7 @@ endforeach()
 gdl_xapi_test(save)
 # A character from another console: its checks (charrec.c).
 gdl_xapi_test(charrec)
-# A session's saves in memory, saved only by their owner (savestore.c).
+# A session's saves in memory, each player's own, saved only by its console (savestore.c).
 gdl_xapi_test(store)
 # LAN play's packets: protocol 2's header and the 1,200-byte cap (net_wire.c).
 gdl_xapi_test(net)

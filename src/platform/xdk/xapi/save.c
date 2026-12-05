@@ -136,7 +136,6 @@ static int parse_meta(const unsigned char *buf, size_t got, WCHAR *name)
     return -1;
 }
 
-extern void (*gdl_file_write_barrier_hook)(void); /* file.c: rollback's barrier */
 
 DWORD WINAPI XCreateSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName,
                              DWORD dwCreationDisposition, DWORD dwCreateFlags,
@@ -147,8 +146,7 @@ DWORD WINAPI XCreateSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName,
     DWORD result = ERROR_SUCCESS;
 
     (void)dwCreateFlags;
-    if (gdl_file_write_barrier_hook)
-        gdl_file_write_barrier_hook();
+    gdl_xapi_write_barrier();
     if (!root_ok(lpRootPathName) || !lpSaveGameName || !lpSaveGameName[0] ||
         lstrlenW(lpSaveGameName) >= MAX_GAMENAME)
         return ERROR_INVALID_PARAMETER;
@@ -202,8 +200,7 @@ DWORD WINAPI XDeleteSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName)
 {
     char dir[13], host[GDL_PATH_MAX], old[GDL_PATH_MAX + 4];
 
-    if (gdl_file_write_barrier_hook)
-        gdl_file_write_barrier_hook();
+    gdl_xapi_write_barrier();
     if (!root_ok(lpRootPathName) || !lpSaveGameName || !lpSaveGameName[0])
         return ERROR_INVALID_PARAMETER;
     gdl_save_dir_name(lpSaveGameName, dir);

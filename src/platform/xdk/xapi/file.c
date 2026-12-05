@@ -621,6 +621,22 @@ static HANDLE create_file(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwCrea
  * predicted frame writes what a replay wouldn't. save.c's too. */
 void (*gdl_file_write_barrier_hook)(void);
 
+/* Every write barrier goes through here (save.c's too). The barrier can go
+ * back to the frame's start and not return; the game's character select
+ * sets whose U:\ it sees around a save (savestore.h gdl_store_view), and
+ * the frame run again starts from the default, as the first run did. */
+void gdl_xapi_write_barrier(void)
+{
+    int v;
+
+    if (!gdl_file_write_barrier_hook)
+        return;
+    v = gdl_store_viewer();
+    gdl_store_view(-1);
+    gdl_file_write_barrier_hook();
+    gdl_store_view(v);
+}
+
 HANDLE WINAPI CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
                           LPSECURITY_ATTRIBUTES lpSecurityAttributes,
                           DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes,
@@ -651,8 +667,8 @@ static HANDLE open_store_file(LPCSTR lpFileName, DWORD access, DWORD disposition
     GdlMemFile *m;
     GdlFile *f;
 
-    if (write && !keeps && gdl_file_write_barrier_hook)
-        gdl_file_write_barrier_hook();
+    if (write && !keeps)
+        gdl_xapi_write_barrier();
     if (!(m = gdl_store_open(lpFileName, write, disposition, &err)))
         return fail(err);
     f = calloc(1, sizeof(*f));
@@ -738,8 +754,8 @@ static HANDLE create_file(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwCrea
      * of every SD card frame. An open that would change nothing reads the
      * file itself until its first write (WriteFile, save_copy_now). */
     unwritten = write && is_save_file(&path) && mode[0] == 'r';
-    if (write && !unwritten && gdl_file_write_barrier_hook)
-        gdl_file_write_barrier_hook();
+    if (write && !unwritten)
+        gdl_xapi_write_barrier();
     if (unwritten)
         fp = fopen(path.host_path, "rb");
     else if (write && is_save_file(&path))
@@ -868,8 +884,7 @@ static int save_copy_now(GdlFile *f)
     free(f->mem);
     f->mem = NULL;
     find_handle(f, 1);
-    if (gdl_file_write_barrier_hook)
-        gdl_file_write_barrier_hook();
+    gdl_xapi_write_barrier();
     if (add_handle(f) == INVALID_HANDLE_VALUE) {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return -1;
@@ -902,8 +917,7 @@ BOOL WINAPI WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrit
         if (f->store_unwritten) {
             /* As save_copy_now: out of the table across the barrier. */
             find_handle(f, 1);
-            if (gdl_file_write_barrier_hook)
-                gdl_file_write_barrier_hook();
+            gdl_xapi_write_barrier();
             if (add_handle(f) == INVALID_HANDLE_VALUE) {
                 SetLastError(ERROR_NOT_ENOUGH_MEMORY);
                 return FALSE;
@@ -1191,8 +1205,7 @@ static FILE *open_disc_file(const char *xbox_path, const char *mode, char **disc
  * nothing. */
 static void io_barrier(void)
 {
-    if (gdl_file_write_barrier_hook)
-        gdl_file_write_barrier_hook();
+    gdl_xapi_write_barrier();
 }
 
 FILE *gdl_fopen(const char *xbox_path, const char *mode)

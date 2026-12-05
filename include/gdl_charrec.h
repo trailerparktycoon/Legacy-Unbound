@@ -13,7 +13,7 @@
  *   0  "GDLC"
  *   4  u16 version (GDL_CHAR_VERSION)
  *   6  u8  seat of the console that owns it (0 the host, 1 to 3 joiners)
- *   7  u8  session slot (0 to 7)
+ *   7  u8  the save slot it is in, the owner's own (0 to 7)
  *   8  u32 body size (GDL_CHAR_SIZE)
  *  12  u32 FNV-1a of the body
  * all little-endian. */

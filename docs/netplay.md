@@ -24,16 +24,15 @@ B on the Switch, A or Z on the PC; Enter or + works too).
 - A joiner looks for a host on the network by itself. With more than one,
   or when broadcasts don't get through, set the host's address under
   `[net]` in gdl.ini.
-- Each player brings their own characters and keeps what they earn: the
-  eight save slots are split between the consoles (four each for two
-  players, two each for three or four, any left over the host's), each
-  console's most recently saved characters fill its slots, and the rest
-  are free for new characters. A player can load and save only their own
-  console's slots. When a character is saved, only the console it belongs
-  to writes it, to its own save slot (a new one to its first free slot).
-  Nothing another console sends is ever written to this one's storage;
-  see "Each player's own characters" below. Alone, the host's saves keep
-  their own slots, as outside a session.
+- Each player brings their own characters and keeps what they earn:
+  every player has all eight save slots of their own, holding their
+  console's characters in the slots they have on its disk, the rest
+  Empty for new characters. Character select's load and save lists show
+  each player their own eight. When a character is saved, only the
+  console of the player saving writes it, to the same save slot on its
+  own disk. Nothing another console sends is ever written to this one's
+  storage; see "Each player's own characters" below. Alone, the host's
+  saves keep their own slots, as outside a session.
 - Every console needs the same version of the game. A joiner whose host
   has another one (or whose host is full) shows "The host is on a
   different version" ("The game is full") with what to do, until a button
@@ -391,8 +390,10 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   sends up to eight records, most recently saved first, in `T_CHARS`
   chunks (`T_CHARSACK` answers); the host's Start waits for them (15 s at
   most, then that player has none). At the start the host makes the set
-  (`GDLS`: the options, each slot's owner and the owner's own save slot
-  it came from, the records) and sends it as `T_BLOB` chunks, as before.
+  (`GDLS` version 2: the options, then every player's records, each with
+  its seat and the save slot it came from; up to 32, about 350 KB) and
+  sends it as `T_BLOB` chunks, as before. A console from before version 2
+  refuses the set (netplay off), as it would another game version.
   Every console, the host too, checks every field of every record and of
   the options with the same clamp (`gdl_char_clamp`, `gdl_prefs_clamp`):
   each value the game uses as an index or count is held to its array
@@ -405,21 +406,32 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   only tests their bits. The clamp is integer work and float compares, so
   every platform makes the same bytes, and a record the game wrote passes
   unchanged (`xapi_charrec` fuzzes it). A console refuses a set (netplay
-  off) that isn't whole, or that gives it a slot holding anything but one
-  of its own characters exactly as it sent it, from the slot it came from.
-  In the session the game's `T:\` and `U:\` are that set, in memory
-  (at most 64 files of 64 KB): finding, loading, saving and deleting work
-  as on the disk, and a delete stays in the session. A save of a slot is
-  written to the disk only by the console that owns it (crash-safe, as
-  every save); the host's options are saved by the host only. Character
-  select (`src/game/patches.txt`, `PlayerLoadSaveFile`,
-  `PlayerWriteSaveFile`) lets a player load or save only its own
-  console's slots; picking another's fails and goes back to the list.
-  Every console holds the same owners, so all decide the same, and
-  a save is a rollback barrier as before. What a player can still do:
-  bring a character edited up to the game's limits. What no one can: put
-  a file, a path or anything but these values on another console, or
-  save over another player's character.
+  off) that isn't whole, that gives its player anything but its own
+  characters exactly as it sent them, each in the slot it came from, or
+  that leaves one of them out (that slot would look Empty, and a new
+  character saved there would go over it on the disk). In the session the
+  game's `T:\` and `U:\` are that set, in memory (at most 128 files of
+  64 KB), with a `U:\` for each player: finding, loading, saving and
+  deleting work as on the disk, and a delete stays in the session.
+  Character select (`src/game/patches.txt`: `PlayerLoadSaveFile`,
+  `PlayerWriteSaveFile`, `setup_file_entries`) says whose `U:\` the store
+  serves (`gdl_store_view`) around each player's list, load and save, and
+  puts it back to the host's; a rollback barrier that goes back puts it
+  back too. The game keeps one save list (`all_dirs`) with the menus
+  pointing at its names, so in a session each player's list is read from
+  empty into it and the names are kept per player (`gdl_store_list_name`);
+  whether the player's slot holds a save comes from the store
+  (`gdl_store_slot_level`), and two players may use the same slot number.
+  A save in this console's own player's `U:\` is written to the same slot
+  on its disk (crash-safe, as every save), unless that slot came Empty and
+  a save has turned up there since (it then stays in the session); other
+  players' saves stay in memory, and the host's options are saved by the
+  host only. Every console holds every player's slots and sets the same
+  `U:\` for the same player, so all decide the same, and a save is a
+  rollback barrier as before. What a player can still do: bring a
+  character edited up to the game's limits. What no one can: put a file, a
+  path or anything but these values on another console, or save over
+  another player's character.
 - **Sim settings** (`src/platform/xdk/xapi/net_sim.c`). Each console
   works out a short text of the settings that change what the game
   computes, `movies=skip;start_wave=off;no_damage=0;video=1`, and logs it

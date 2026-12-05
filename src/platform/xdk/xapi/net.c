@@ -1675,13 +1675,13 @@ int gdl_net_local_port(void)
 
 /* The blob is the session's set (savestore.h): the options and the
  * characters as fixed-size records, never files. Every console checks
- * every field of it and plays from it in memory; only a slot's owner
- * saves that slot, to its own disk. */
+ * every field of it and plays from it in memory; each player has its own
+ * eight slots, and only its console saves them, to its own disk. */
 static unsigned char my_records[GDL_CHAR_SLOTS * GDL_CHAR_RECORD];
 static int my_nrecords;
 
-/* The host's set: each player's own characters in that player's slots
- * (savestore.c gdl_store_assign), the host's options. */
+/* The host's set: each player's own characters in that player's own
+ * slots (savestore.c gdl_store_assign), the host's options. */
 static int make_blob(void)
 {
     const unsigned char *recs[PORTS] = {0};
@@ -1792,16 +1792,18 @@ static int chars_ready(void)
 
 static void say_characters(void)
 {
-    for (int s = 0; s < GDL_CHAR_SLOTS; s++) {
-        unsigned char body[GDL_CHAR_SIZE];
-        char xbox[64], name[9];
-        int n;
-        snprintf(xbox, sizeof(xbox), "U:\\0000000000%X\\Game.xsv", s + '0');
-        n = gdl_store_file(xbox, body, sizeof(body)); /* the signature, then the body */
-        if (n < 20 + 8)
-            continue;
-        gdl_char_name(body + 20, name);
-        say("slot %d: %s, player %u's", s, name, gdl_store_owner(s) + 1);
+    for (int seat = 0; seat < GDL_STORE_SEATS; seat++) {
+        for (int s = 0; s < GDL_CHAR_SLOTS; s++) {
+            unsigned char body[GDL_CHAR_SIZE];
+            char xbox[64], name[9];
+            int n;
+            snprintf(xbox, sizeof(xbox), "U:\\0000000000%X\\Game.xsv", s + '0');
+            n = gdl_store_file_of(seat, xbox, body, sizeof(body)); /* the signature, then the body */
+            if (n < 20 + 8)
+                continue;
+            gdl_char_name(body + 20, name);
+            say("player %d's slot %d: %s", seat + 1, s, name);
+        }
     }
 }
 
