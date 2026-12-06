@@ -181,8 +181,8 @@ def nm_symbols(nm, archive, toolchain="gnu"):
         kind, name = m.group(3), m.group(4)
         if kind == "U":
             u.add(name)
-        elif kind.isupper() or kind in "vw" or (kind == "i" and toolchain == "linux"):
-            # i: glibc's IFUNCs (memcpy, strlen), on 64-bit Linux
+        elif kind.isupper() or kind in "vw" or (kind == "i" and toolchain in ("linux", "android")):
+            # i: glibc's and bionic's IFUNCs (memcpy, strlen)
             d.add(name)
     if toolchain == "darwin":
         # Mach-O names have a leading underscore the C names don't
@@ -263,6 +263,34 @@ def linux_system_libs(cc):
     return out
 
 
+def android_system_libs(cc, target, sysroot):
+    """Android (docs/android.md): bionic's static libc, libm and libdl,
+    libc++ and the compiler's builtins from the NDK, for the target the
+    build compiles for. What they define isn't stubbed. SDL2 and GLES are
+    the platform's, which the game never calls by their own names."""
+    base = [cc or "clang"] + (["--target=" + target] if target else []) + \
+        (["--sysroot=" + sysroot] if sysroot else [])
+    out = []
+    for n in ("libc.a", "libm.a", "libdl.a", "libc++_static.a", "libc++abi.a", "libunwind.a"):
+        try:
+            p = subprocess.run(base + ["-print-file-name=" + n], capture_output=True,
+                               text=True).stdout.strip()
+        except OSError:
+            p = ""
+        if p and os.path.isabs(p) and os.path.exists(p):
+            out += archives_of(p)
+    try:
+        p = subprocess.run(base + ["--rtlib=compiler-rt", "-print-libgcc-file-name"],
+                           capture_output=True, text=True).stdout.strip()
+    except OSError:
+        p = ""
+    if p and os.path.isabs(p) and os.path.exists(p):
+        out.append(p)
+    if not any(os.path.basename(p) == "libc.a" for p in out):
+        fail("android: no libc.a from the NDK's clang (--cc, --cc-target, --sysroot)")
+    return out
+
+
 def tbd_symbols(path):
     """The names a text-based dylib stub (.tbd) exports, every document
     in it (libSystem's lists libsystem_c, _m, _pthread and the rest)."""
@@ -314,7 +342,7 @@ def darwin_system_libs(cc):
     return [q] if os.path.exists(q) else []
 
 
-def system_libs(nm, toolchain="gnu", asan=False, cc=None):
+def system_libs(nm, toolchain="gnu", asan=False, cc=None, cc_target=None, sysroot=None):
     """The Switch toolchain's own archives, found from nm's folder
     (devkitA64/bin): newlib, libgcc, libnx and the switch-sdl2/Mesa
     portlibs. What they define isn't stubbed."""
@@ -322,6 +350,8 @@ def system_libs(nm, toolchain="gnu", asan=False, cc=None):
         return msvc_system_libs(nm, asan)
     if toolchain == "linux":
         return linux_system_libs(cc)
+    if toolchain == "android":
+        return android_system_libs(cc, cc_target, sysroot)
     if toolchain == "darwin":
         return darwin_system_libs(cc)
     bin_dir = os.path.dirname(os.path.abspath(msys_to_host(nm)))
@@ -686,7 +716,7 @@ def struct_type(headers, d, n):
     return words[-1]
 
 
-def datafill_table(data, defined, by_c, room, aliased=frozenset(), darwin=False):
+def datafill_table(data, defined, by_c, room, aliased=frozenset(), asm_prefix=None):
     """datafill_table.c: every game symbol the link has (functions, C data,
     data stubs) by Xbox address, for turning the XBE's 32-bit pointers into
     host ones, and which entries are stubs to fill."""
@@ -726,10 +756,11 @@ def datafill_table(data, defined, by_c, room, aliased=frozenset(), darwin=False)
     # The game's own names stay as they are, so debuggers show them.
     # Apple clang won't either (exit, malloc, sin: "redefinition as a
     # different kind of symbol", -fno-builtin or not), so there they get
-    # the same name of their own with an asm label for the real one.
+    # the same name of their own with an asm label for the real one; and
+    # the NDK's clang the same, without Mach-O's underscore.
     for n, _ in order:
-        if n in aliased and darwin:
-            out.append(f'extern char gdl_ds_{n}[] __asm__("_{n}");')
+        if n in aliased and asm_prefix is not None:
+            out.append(f'extern char gdl_ds_{n}[] __asm__("{asm_prefix}{n}");')
         elif n in aliased:
             out += [f'#pragma comment(linker, "/alternatename:gdl_ds_{n}={n}")',
                     f"extern char gdl_ds_{n}[];"]
@@ -876,7 +907,7 @@ def cmd_link(a):
     # The MSVC linker makes __ImageBase itself (jump tables are relative to
     # it); a stub in its place broke every switch statement.
     defined, used = ({"__ImageBase"} if msvc else set()), {}
-    if a.toolchain == "linux":
+    if a.toolchain in ("linux", "android"):
         defined.add("_GLOBAL_OFFSET_TABLE_")   # the linker makes it
     for member, (d, u) in game.items():
         defined |= d
@@ -899,7 +930,7 @@ def cmd_link(a):
              "those units off 64-bit builds (an Xbox-only guard) or drop the line")
     platform = {os.path.abspath(p) for p in (a.platform or [])}
     platform_defs, side_defs, side_used = set(), set(), set()
-    syslibs = system_libs(a.nm, a.toolchain, a.asan, a.cc)
+    syslibs = system_libs(a.nm, a.toolchain, a.asan, a.cc, a.cc_target, a.sysroot)
     sys_defs = darwin_system_defs(a.cc) if a.toolchain == "darwin" else set()
     defined |= sys_defs
     for lib in (a.libs or []) + syslibs:
@@ -1062,8 +1093,8 @@ def cmd_link(a):
     write_if_changed(os.path.join(a.out, "stubs.c"), "\n".join(lines) + "\n")
     write_if_changed(os.path.join(a.out, "datafill_table.c"),
                      datafill_table(data, defined, by_c, room,
-                                    sys_defs if msvc or a.toolchain == "darwin" else set(),
-                                    a.toolchain == "darwin"))
+                                    sys_defs if msvc or a.toolchain in ("darwin", "android") else set(),
+                                    {"darwin": "_", "android": ""}.get(a.toolchain)))
     write_if_changed(os.path.join(a.out, "datafill_layouts.c"), datafill_layouts(a.gen, data))
     write_if_changed(os.path.join(a.out, "datafill_checks.cpp"), datafill_checks(data))
     # The trampolines go in the gdl NRO, whose link proves each gdl_ target
@@ -1431,11 +1462,14 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     lk = sub.add_parser("link")
     lk.add_argument("--nm", required=True, help="nm, or dumpbin with --toolchain msvc")
-    lk.add_argument("--toolchain", choices=("gnu", "msvc", "linux", "darwin"), default="gnu",
+    lk.add_argument("--toolchain", choices=("gnu", "msvc", "linux", "darwin", "android"), default="gnu",
                     help="msvc: the 64-bit Windows game build (docs/pc64.md); "
                          "linux: x86-64 Linux with the host GCC or clang (docs/linux.md); "
-                         "darwin: arm64 macOS with Apple clang (docs/macos.md)")
-    lk.add_argument("--cc", help="linux, darwin: the C compiler, to find the C library's archives")
+                         "darwin: arm64 macOS with Apple clang (docs/macos.md); "
+                         "android: arm64 Android with the NDK's clang (docs/android.md)")
+    lk.add_argument("--cc", help="linux, darwin, android: the C compiler, to find the C library's archives")
+    lk.add_argument("--cc-target", help="android: the compiler's target triple (with the API level)")
+    lk.add_argument("--sysroot", help="android: the NDK's sysroot")
     lk.add_argument("--override", nargs="*",
                     help="darwin: libraries gdl links ahead of the stubs; their names aren't stubbed")
     lk.add_argument("--asan", action="store_true",

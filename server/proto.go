@@ -69,12 +69,17 @@ const (
 	// The public rooms of one build (docs/online.md, "Finding a game"): the
 	// answer, TRooms, is no larger than the request, so a console pads its
 	// LIST to the size it wants back (at least MinList).
-	TList  = 17 // from anyone: build, the first entry wanted (16 bits); padded to MinList or more
+	TList  = 17 // from anyone: build, the first entry wanted (16 bits), want (WantPing; optional); padded to MinList or more
 	TRooms = 18 // total, first, count, then count entries of RoomEntryLen
 	// Host migration (version 2, docs/online.md, "Host migration"): a member
 	// with the room's key takes the host's place, because the host went
 	// quiet or handed over. Echoed as it came; padded to MinAddrs.
 	TPromote = 19 // from a member: handle, its place, key
+	// The public rooms with each host's round trip to the server (docs/
+	// online.md, "Finding a game"): the answer to a TList whose want byte
+	// has WantPing, entries of RoomPingLen. A server from before it ignores
+	// the byte and answers TRooms, so a console knows which it got.
+	TRoomsPing = 20 // as TRooms, each entry then the host's round trip to the server (16 bits, ms; 0 unknown)
 
 	// TError reasons.
 	ErrFull      = 1
@@ -110,7 +115,13 @@ const (
 
 	MinList      = 64
 	RoomEntryLen = CodeLen + 1 + 1 + 1 + 1 + 1 + NameLen // code, players, max, flags, difficulty, multiplayer, name
-	ListHead     = 2 + 2 + 1                             // total, first, count
+	RoomPingLen  = RoomEntryLen + 2                      // then the host's round trip to the server
+	WantPing     = 1                                     // a TList's want byte: answer TRoomsPing
+	// A console's round trip to the server, as it says in a TKeepalive
+	// (after the local address) or a TSettings (after the name): 16 bits,
+	// milliseconds, 0 not known yet. Above MaxRTT it is taken as MaxRTT.
+	MaxRTT   = 5000
+	ListHead = 2 + 2 + 1 // total, first, count
 
 	CodeLen   = 6
 	MaxPeers  = 4

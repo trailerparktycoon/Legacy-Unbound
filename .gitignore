@@ -78,3 +78,12 @@ upscaler/
 # The online server built locally (server/, docs/online.md).
 server/gdl-relay
 server/gdl-relay.exe
+
+# Android (android/, docs/android.md): Gradle's and the NDK build's own
+# folders, the SDK path, and anything built
+android/.gradle/
+android/app/.cxx/
+android/local.properties
+*.apk
+*.aab
+*.so

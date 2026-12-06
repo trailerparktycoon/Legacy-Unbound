@@ -241,11 +241,12 @@ HRESULT WINAPI D3DDevice_SetMaterial(const D3DMATERIAL8 *pMaterial)
  * shown, so it draws nothing, and nothing of it goes into the in-between
  * picture's two frames (d3d_interp.c): those stay the frames shown. */
 extern int gdl_frame_replaying;
+extern int gdl_frame_unshown; /* platform.c: catching up, the same */
 
 HRESULT WINAPI D3DDevice_Clear(DWORD Count, const D3DRECT *pRects, DWORD Flags, D3DCOLOR Color, float Z,
                                DWORD Stencil)
 {
-    if (gdl_frame_replaying)
+    if (gdl_frame_replaying || gdl_frame_unshown)
         return S_OK;
     if (!gdl_rt_posting())
         gdl_interp_record_clear(&g_dev.viewport, Count, pRects, Flags, Color, Z, Stencil);
@@ -528,7 +529,7 @@ static void draw_common_body(DWORD prim, const uint8_t *verts, uint32_t vbytes, 
     int expand, s, fw, same;
     float sq;
 
-    if (gdl_frame_replaying)
+    if (gdl_frame_replaying || gdl_frame_unshown)
         return; /* a replayed frame draws nothing (D3DDevice_Clear) */
     if (!verts || count <= 0 || gdl_prim_gl_mode(prim, &mode, &expand) != 0)
         return;

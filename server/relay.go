@@ -113,6 +113,7 @@ type member struct {
 	local netip.AddrPort // as the console sees itself, on its own network
 	heard time.Time
 	ver   byte                // the control version it spoke last
+	rtt   uint16              // its round trip to the server as it last said (ms; 0 unknown)
 	intro [MaxPeers]time.Time // the last TReintro it sent, by the other side's place
 	pkts  bucket              // its packets (Config.PacketsPerSec)
 	// relayed: a packet from or to it last went through the server then
@@ -764,9 +765,13 @@ func (s *Server) settings(pkt []byte, r *reader, from netip.AddrPort, now time.T
 	h, key := r.u16(), r.u64()
 	flags, maxp, diff, mp := r.u8(), int(r.u8()), r.u8(), r.u8()
 	name := r.bytes(NameLen)
+	rtt := r.u16() // in the padding of a console from before it: 0
 	rm := s.rooms[h]
 	if len(pkt) < MinAddrs || r.bad || rm == nil || key != rm.key || !rm.isHost(from) {
 		return nil
+	}
+	if rtt != 0 {
+		rm.hostM().rtt = min(rtt, MaxRTT)
 	}
 	if maxp < 2 || maxp > MaxPeers {
 		maxp = MaxPeers
@@ -792,6 +797,10 @@ func (s *Server) list(pkt []byte, r *reader, from netip.AddrPort, now time.Time)
 	if r.bad {
 		return s.errorTo(from, ErrBad)
 	}
+	var want byte // 0 in the padding of a console from before it
+	if len(r.b) >= 1 {
+		want = r.u8()
+	}
 	if !allow(&s.limitsFor(from.Addr()).lists, now, ListsPerMin) {
 		return s.errorTo(from, ErrSlowDown)
 	}
@@ -812,7 +821,11 @@ func (s *Server) list(pkt []byte, r *reader, from netip.AddrPort, now time.Time)
 		}
 		return a.handle < b.handle
 	})
-	fit := (len(pkt) - 6 - ListHead) / RoomEntryLen
+	entry, typ := RoomEntryLen, byte(TRooms)
+	if want&WantPing != 0 {
+		entry, typ = RoomPingLen, TRoomsPing
+	}
+	fit := (len(pkt) - 6 - ListHead) / entry
 	if first > len(rooms) {
 		first = len(rooms)
 	}
@@ -831,9 +844,12 @@ func (s *Server) list(pkt []byte, r *reader, from netip.AddrPort, now time.Time)
 		p = append(p, rm.code...)
 		p = append(p, byte(rm.members()), byte(rm.maxPlayers), f, rm.difficulty, rm.mpMode)
 		p = append(p, rm.name[:]...)
+		if typ == TRoomsPing {
+			p = appendU16(p, rm.hostM().rtt)
+		}
 	}
 	s.Counts.Lists++
-	return []Out{{from, controlIn(s.ver, TRooms, p)}}
+	return []Out{{from, controlIn(s.ver, typ, p)}}
 }
 
 // PublicRooms: the rooms listed now (the hourly counts).
@@ -903,6 +919,10 @@ func (s *Server) keepalive(pkt []byte, r *reader, from netip.AddrPort, now time.
 	if len(r.b) >= AddrLen {
 		local = r.addr()
 	}
+	var rtt uint16
+	if len(r.b) >= 2 {
+		rtt = r.u16()
+	}
 	rm := s.rooms[h]
 	if rm == nil || peer >= MaxPeers || rm.peers[peer] == nil || key != rm.key {
 		return s.errorTo(from, ErrNotMember)
@@ -913,6 +933,9 @@ func (s *Server) keepalive(pkt []byte, r *reader, from netip.AddrPort, now time.
 	}
 	if local.IsValid() {
 		m.local = local
+	}
+	if rtt != 0 {
+		m.rtt = min(rtt, MaxRTT)
 	}
 	m.heard, rm.heard, m.ver = now, now, s.ver
 	return []Out{{from, pkt[:len(pkt):len(pkt)]}}

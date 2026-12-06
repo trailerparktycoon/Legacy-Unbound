@@ -16,7 +16,7 @@ add_custom_command(OUTPUT "${GDL_LAUNCHER_FONTS_C}"
   VERBATIM)
 
 add_executable(gdl_launcher WIN32
-  launcher.c launcher_core.c launcher_gui.c lc_update.c lc_zip.c ui_draw.c ui_font.c ui_icon.c ui_notes.c ui_report.c
+  launcher.c launcher_core.c launcher_gui.c lc_links.c lc_update.c lc_zip.c ui_draw.c ui_font.c ui_icon.c ui_notes.c ui_report.c
   ui_scene.c
   texpack_build.c texpack_review.c
   "${PROJECT_SOURCE_DIR}/src/platform/sdl/config.c"
@@ -61,6 +61,12 @@ set_tests_properties(launcher_disc_find PROPERTIES
   ENVIRONMENT "GDL_DISC_DIR=${PROJECT_BINARY_DIR}/test_disc_find/disc"
   PASS_REGULAR_EXPRESSION "test_disc_find/disc \\(found\\)")
 
+# A disc folder holding only VIDEO_TS gets its own plain answer.
+add_test(NAME launcher_disc_video_ts COMMAND gdl_launcher --cli paths)
+set_tests_properties(launcher_disc_video_ts PROPERTIES
+  ENVIRONMENT "GDL_DISC_DIR=${PROJECT_BINARY_DIR}/test_disc_find/video/disc;GDL_DISC_IMAGE=${PROJECT_BINARY_DIR}/test_disc_find/video/gdl.iso"
+  PASS_REGULAR_EXPRESSION "only VIDEO_TS")
+
 # Portable mode (include/gdl_portable.h): portable.txt in the game's folder
 # (GDL_GAME_DIR stands in for it) puts gdl.ini in user-data/ beside it.
 # Only the reading side: switching copies from the real per-user folder.
@@ -75,6 +81,12 @@ add_test(NAME launcher_portable_env COMMAND gdl_launcher --cli paths)
 set_tests_properties(launcher_portable_env PROPERTIES
   ENVIRONMENT "GDL_HEADLESS=0;GDL_GAME_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_portable/game;GDL_USER_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_portable/own"
   PASS_REGULAR_EXPRESSION "test_portable/own/gdl.ini[\r\n]+portable  off \\(GDL_USER_DIR is set\\)")
+
+# Invite links (lc_links.c): the room of a right link, nothing from a wrong one.
+add_test(NAME launcher_invite COMMAND gdl_launcher --cli invite "legacy-unbound://join/k7qx2m/")
+set_tests_properties(launcher_invite PROPERTIES PASS_REGULAR_EXPRESSION "invite    room K7QX2M")
+add_test(NAME launcher_invite_bad COMMAND gdl_launcher --cli invite "legacy-unbound://join/K7QX2M&GDL_NET=off")
+set_tests_properties(launcher_invite_bad PROPERTIES PASS_REGULAR_EXPRESSION "invite    not an invite link")
 
 # A gdl.iso that isn't an Xbox disc image is refused at Play, before the
 # game starts (lc_image_ok).

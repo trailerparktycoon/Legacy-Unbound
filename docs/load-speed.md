@@ -122,12 +122,12 @@ docs/statehash.md (11,300 frames, A1): `statehash_diff.py` MATCH at all
 
 ## Still slow on the Switch
 
-- **Textures: ~620-650 ms of the A1 load.** About 5 ms each for 124
-  textures, most of them HD-pack textures (the log's `hd textures: ... ms
-  reading and uploading`). Decoding is 5.6 ms of it and the pack reads are
-  now a single read each, so the time is in the GL upload
-  (`glCompressedTexImage2D`/`glTexImage2D` on mesa). That needs its own
-  look.
+- **Textures: ~650 ms of the A1 load, now in GL calls.** The pack's reads
+  moved to a helper thread and BC7 goes into immutable storage
+  (docs/hd-textures.md, Drawing): with four players the A1 load went from
+  about 1.9 s to 1.4 s, and its textures from 1.4 s to 0.67 s. What is left
+  is the driver, about 0.25 ms a mip level whatever its size (2,496
+  levels); fewer levels (dropping the smallest mips) is the next lever.
 - **Reads: ~450 ms for 12 MB per level**, the SD card at the game's 32 KB
   chunks.
 - **The game's own setup: ~180 ms**, CPU work in the decomp's level

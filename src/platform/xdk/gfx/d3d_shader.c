@@ -1,5 +1,7 @@
 /* GLSL 330 generator for the fixed-function pipeline: one program per
  * GdlShaderKey (d3d_internal.h). Pure text; the GL backend compiles it.
+ * With GDL_GLES (Android) the same programs as GLSL ES 3.20, whose only
+ * differences here are the version line and the default precisions.
  *
  * Attributes: 0 position, 1 normal, 2 diffuse, 3 specular, 4-7 texture
  * coordinate sets 0-3. D3DCOLOR is B,G,R,A in memory, so colors are read as
@@ -34,6 +36,23 @@ static void put(Buf *b, const char *fmt, ...)
     b->len += (size_t)n;
 }
 
+/* The version line, and with GDL_GLES full precision throughout: the
+ * fragment shader has no default float precision there, and lowp or
+ * mediump samplers and ints may round what the desktop computes exactly. */
+#ifdef GDL_GLES
+int gdl_glsl_es_version = 320;
+#endif
+
+static void head(Buf *b)
+{
+#ifdef GDL_GLES
+    put(b, "#version %d es\nprecision", gdl_glsl_es_version);
+    put(b, " highp float;\nprecision highp int;\nprecision highp sampler2D;\n");
+#else
+    put(b, "#version 330 core\n");
+#endif
+}
+
 static const char *material_src(int src, const char *material)
 {
     /* D3DMCS_MATERIAL, COLOR1 (vertex diffuse), COLOR2 (vertex specular) */
@@ -47,7 +66,7 @@ static void gen_vs(Buf *b, const GdlShaderKey *k)
 
     gdl_fvf_layout(k->fvf, &lay);
     ntex = lay.ntex < 4 ? lay.ntex : 4;
-    put(b, "#version 330 core\n");
+    head(b);
     put(b, "layout(location=0) in vec4 a_pos;\n");
     if (lay.normal_off >= 0)
         put(b, "layout(location=1) in vec3 a_nrm;\n");
@@ -219,7 +238,7 @@ static void gen_fs(Buf *b, const GdlShaderKey *k)
 
     gdl_fvf_layout(k->fvf, &lay);
     ntex = lay.ntex < 4 ? lay.ntex : 4;
-    put(b, "#version 330 core\n");
+    head(b);
     put(b, "in vec4 v_dif, v_spc;\nin float v_fog;\n");
     for (i = 0; i < ntex; i++)
         put(b, "in vec4 v_t%d;\n", i);

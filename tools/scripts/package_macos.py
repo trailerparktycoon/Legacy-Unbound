@@ -185,6 +185,12 @@ def info_plist(version):
         "NSHighResolutionCapable": True,
         "NSLocalNetworkUsageDescription":
             "Legacy Unbound finds and joins LAN games on your local network.",
+        # Invite links (include/gdl_invite.h): macOS hands legacy-unbound://
+        # links to the launcher, which opens the game into the room.
+        "CFBundleURLTypes": [{
+            "CFBundleURLName": BUNDLE_ID + ".invite",
+            "CFBundleURLSchemes": ["legacy-unbound"],
+        }],
     }
 
 

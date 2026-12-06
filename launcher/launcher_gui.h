@@ -16,6 +16,9 @@ extern const char *const launcher_gui_states[];
 /* --dev: the upscaler model and the texture review on the HD textures
  * page, for choosing the port's shipped picks (docs/hd-textures.md). */
 void launcher_gui_set_dev(int on);
+/* A message to show when the window opens (an invite link that couldn't
+ * start the game). The strings must outlive the window. */
+void launcher_gui_set_notice(const char *title, const char *text);
 /* The review of one disc folder, with this PC's files, into a PNG. */
 int launcher_gui_review_shot(const char *folder, const char *png, float scale, int tex);
 

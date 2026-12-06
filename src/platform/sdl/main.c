@@ -9,6 +9,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <unistd.h>
+#endif
 
 #ifdef GDL_GAME
 #include "gdl_update.h"
@@ -51,6 +54,39 @@ static void find_disc(void)
     char *base, path[1200], image[1200];
     int found;
 
+#ifdef __ANDROID__
+    /* Android (docs/android.md): the app's own folders. Run files (the
+     * log, exit-state.txt, crash reports) go in its internal files folder,
+     * the working folder from here, with gdl.ini and the saves (SDL's pref
+     * path there). Until the disc picker, the disc is disc/ or gdl.iso in
+     * its external files folder (Android/data/<package>/files), which adb
+     * can write. */
+    {
+        const char *in = SDL_AndroidGetInternalStoragePath(), *ext = SDL_AndroidGetExternalStoragePath();
+        const char *log = getenv("GDL_LOG");
+        if (in && chdir(in) != 0)
+            fprintf(stderr, "gdl: can't work in %s\n", in);
+        /* Nothing reads an app's stdout: the log goes to GDL_LOG, else
+         * gdl.log there (adb shell run-as <package> cat files/gdl.log). */
+        if (freopen(log && *log ? log : "gdl.log", "w", stdout)) {
+            setvbuf(stdout, NULL, _IONBF, 0);
+            dup2(fileno(stdout), fileno(stderr));
+            setvbuf(stderr, NULL, _IONBF, 0);
+        }
+        if ((dir && *dir) || (img && *img) || !ext)
+            return;
+        snprintf(image, sizeof image, "%s/", ext);
+        base = SDL_strdup(image);
+        found = base ? gdl_disc_probe(base, path, sizeof path, image, sizeof image) : 0;
+        printf("gdl: disc: %s in %s\n", found == 1 ? path : found == 2 ? image : "none", ext);
+        SDL_free(base);
+        if (found == 1)
+            put_env("GDL_DISC_DIR", path);
+        else if (found == 2)
+            put_env("GDL_DISC_IMAGE", image);
+        return;
+    }
+#endif
     if ((dir && *dir) || (img && *img) || !(base = SDL_GetBasePath()))
         return;
     /* Default.xbe as well as default.xbe off Windows (gdl_disc_find.h); in
@@ -64,6 +100,8 @@ static void find_disc(void)
         put_env("GDL_DISC_DIR", path);
     else if (found == 2)
         put_env("GDL_DISC_IMAGE", image);
+    else if (gdl_disc_video_only(path))
+        put_env("GDL_DISC_VIDEO_ONLY", "1"); /* the no-data box says why (entry.c) */
     SDL_free(base);
 }
 #endif
@@ -135,6 +173,11 @@ int main(int argc, char **argv)
         printf("gdl: the game returned %d after %llu frames\n", rc,
                (unsigned long long)gdl_clock_frame());
         gdl_platform_shutdown();
+#ifdef __ANDROID__
+        /* SDLActivity would keep the process (and the game's state) for
+         * the next start; a fresh one each time, as on the PC. */
+        exit(rc);
+#endif
         return rc;
     }
 #else

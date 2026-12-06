@@ -19,6 +19,9 @@ static const D3DVIEWPORT8 *cur_vp(void);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
 
 /* GDL_RENDER_THREAD: GL from the wrong thread while the render thread
  * holds the context (a debugging check). */
@@ -1005,7 +1008,11 @@ static GLenum wrap_mode(DWORD a)
     case D3DTADDRESS_MIRROR: return GL_MIRRORED_REPEAT;
     case D3DTADDRESS_CLAMP:
     case D3DTADDRESS_CLAMPTOEDGE: return GL_CLAMP_TO_EDGE;
+#ifdef GDL_GLES
+    case D3DTADDRESS_BORDER: return gdl_gles_border ? GL_CLAMP_TO_BORDER : GL_CLAMP_TO_EDGE;
+#else
     case D3DTADDRESS_BORDER: return GL_CLAMP_TO_BORDER;
+#endif
     default: return GL_REPEAT;
     }
 }
@@ -1041,7 +1048,69 @@ static struct {
      * now and at most, and the time spent reading and uploading them. */
     uint64_t gpu_bytes, gpu_peak;
     double ms_total, ms_max;
+    /* Where the time goes (the log's "hd upload" line): reads on the
+     * render thread, reads the helper made ahead, GL calls. */
+    uint64_t t_read, t_gl, nlev, rbytes, prefetched, t_pf_wait;
+    /* Immutable storage for BC7 textures (glTexStorage2D, then each level
+     * with glCompressedTexSubImage2D): on the Switch's driver each level of
+     * a texture made level by level cost about 0.3 ms, and a quarter less
+     * this way. GDL_HD_STORAGE=0: level by level. */
+    int storage;
+    void(GDL_GLAPI *tex_storage)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+    void(GDL_GLAPI *ctex_sub)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLsizei, const void *);
 } HD;
+
+/* ---- HD pack reads ahead (GDL_HD_PREFETCH, on unless 0) ----
+ * With the render thread, a level's textures reach it as a queue of
+ * uploads, each with a copy of the game's bits. A helper thread (on the
+ * interpolation helper's core: idle while a level loads) works down the
+ * same queue ahead of the render thread: it decodes the top level, looks it
+ * up in the pack and reads it, so the render thread finds the bytes in
+ * memory and only uploads. On the Switch the pack reads were 0.56 s of the
+ * A1 load (an SD card read for each texture), all on the render thread
+ * before. The render thread checks the key itself and reads as before when
+ * the helper's isn't the one it needs.
+ *
+ * Each upload the main thread posts takes a slot, in order. A slot is
+ * queued (the helper may take it), busy (the helper is on it: the render
+ * thread waits; the upload's bits in the queue stay put until it is done),
+ * ready (the bytes are read, or there were none), or taken (the render
+ * thread got to it first). The render thread frees it after the upload. */
+#define PF_SLOTS 256
+#define PF_MAX_BYTES (48u << 20) /* read ahead and not yet uploaded, at most */
+enum { PF_FREE, PF_QUEUED, PF_BUSY, PF_READY, PF_TAKEN };
+
+typedef struct PfSlot {
+    SDL_atomic_t state;
+    uint32_t seq; /* the upload's number (PFQ.posted when it was posted) */
+    const void *c; /* the RtUpload */
+    uint64_t key;
+    const GdlTexPackEntry *e;
+    unsigned char *buf; /* the entry's bytes, or NULL */
+} PfSlot;
+
+static PfSlot PF[PF_SLOTS];
+static struct {
+    int state; /* 0 not tried, 1 running, -1 off */
+    SDL_Thread *th;
+    SDL_sem *go;
+    SDL_mutex *rd;        /* the pack's FILE: a seek and a read at a time */
+    SDL_atomic_t pack;    /* 1 once HD.pack is open (the helper may use it) */
+    SDL_atomic_t posted;  /* uploads posted (main thread) */
+    SDL_atomic_t bytes;   /* read ahead, not yet freed */
+    uint32_t next;        /* the main thread's next upload number */
+} PFQ;
+
+static int hd_pack_read(const GdlTexPackEntry *e, void *buf)
+{
+    int r;
+    if (PFQ.rd)
+        SDL_LockMutex(PFQ.rd);
+    r = gdl_texpack_read(HD.pack, e, buf);
+    if (PFQ.rd)
+        SDL_UnlockMutex(PFQ.rd);
+    return r;
+}
 
 static int hd_try(const char *path)
 {
@@ -1055,12 +1124,30 @@ static int hd_try(const char *path)
     return HD.pack != NULL;
 }
 
+static void hd_open_body(void);
+
 static void hd_open(void)
+{
+    hd_open_body();
+    if (HD.pack)
+        SDL_AtomicSet(&PFQ.pack, 1);
+}
+
+static void hd_open_body(void)
 {
     const char *v = gdl_setting("GDL_HD_TEXTURES");
     const char *d = getenv("GDL_TEX_DUMP");
 
     HD.tried = 1;
+    {
+        const char *m = getenv("GDL_HD_STORAGE");
+        void *p;
+        p = SDL_GL_GetProcAddress("glTexStorage2D");
+        memcpy(&HD.tex_storage, &p, sizeof p);
+        p = SDL_GL_GetProcAddress("glCompressedTexSubImage2D");
+        memcpy(&HD.ctex_sub, &p, sizeof p);
+        HD.storage = HD.tex_storage && HD.ctex_sub && !(m && m[0] == '0');
+    }
     HD.dump = d && *d ? d : NULL;
     HD.off = v && SDL_strcasecmp(v, "off") == 0;
     if (HD.off)
@@ -1135,6 +1222,13 @@ void gdl_hd_textures_report(void)
            "%.0f ms reading and uploading, %.1f ms at most\n",
            (unsigned long long)HD.used, (unsigned long long)HD.missed, HD.gpu_bytes / 1048576.0,
            HD.gpu_peak / 1048576.0, HD.ms_total, HD.ms_max);
+    {
+        double f = 1000.0 / (double)SDL_GetPerformanceFrequency();
+        printf("gdl: hd upload: %llu read ahead (%.0f ms waiting for them), %.0f ms reading here (%.1f MB), "
+               "%.0f ms in GL (%llu levels%s)\n",
+               (unsigned long long)HD.prefetched, HD.t_pf_wait * f, HD.t_read * f, HD.rbytes / 1048576.0,
+               HD.t_gl * f, (unsigned long long)HD.nlev, HD.storage ? ", immutable storage" : "");
+    }
 }
 
 int gdl_hd_textures_off(void)
@@ -1147,12 +1241,16 @@ int gdl_hd_textures_off(void)
     return v && SDL_strcasecmp(v, "off") == 0;
 }
 
+/* The slot of the upload the render thread is on (rt_upload), if the
+ * helper read ahead for it. */
+static PfSlot *pf_cur;
+
 /* Uploads t from the pack if its top level (rgba) is there; 1 if it was. */
 static int hd_upload(GdlTexture *t, const uint32_t *rgba)
 {
     const GdlTexPackEntry *e;
-    const unsigned char *p;
-    uint64_t key, t0, gpu = 0;
+    const unsigned char *p, *data;
+    uint64_t key, t0, tg, gpu = 0;
     int w, h, l;
     double ms;
 
@@ -1165,58 +1263,87 @@ static int hd_upload(GdlTexture *t, const uint32_t *rgba)
         hd_dump(key, t->level_w[0], t->level_h[0], t->fmt, rgba);
     if (!HD.pack)
         return 0;
-    e = gdl_texpack_find(HD.pack, key);
-    if (!e || e->levels < 1 || e->levels > 16) {
-        HD.missed++;
-        return 0;
-    }
     t0 = SDL_GetPerformanceCounter();
-    if (e->size > HD.cap) {
-        unsigned char *nb = (unsigned char *)realloc(HD.buf, e->size);
-        if (!nb)
+    if (pf_cur && pf_cur->buf && pf_cur->key == key) {
+        e = pf_cur->e;
+        data = pf_cur->buf;
+        HD.prefetched++;
+    } else {
+        e = gdl_texpack_find(HD.pack, key);
+        if (!e || e->levels < 1 || e->levels > 16) {
+            HD.missed++;
             return 0;
-        HD.buf = nb;
-        HD.cap = e->size;
+        }
+        if (e->size > HD.cap) {
+            unsigned char *nb = (unsigned char *)realloc(HD.buf, e->size);
+            if (!nb)
+                return 0;
+            HD.buf = nb;
+            HD.cap = e->size;
+        }
+        if (hd_pack_read(e, HD.buf) != 0)
+            return 0;
+        data = HD.buf;
+        HD.t_read += SDL_GetPerformanceCounter() - t0;
+        HD.rbytes += e->size;
     }
-    if (gdl_texpack_read(HD.pack, e, HD.buf) != 0)
-        return 0;
-    p = HD.buf;
+    tg = SDL_GetPerformanceCounter();
+    p = data;
     w = e->width;
     h = e->height;
-    for (l = 0; l < e->levels; l++) {
-        uint32_t sz = gdl_texpack_level_size(e->format, w, h);
-        if (p + sz > HD.buf + e->size)
-            break;
-        if (e->format == GDL_TEXPACK_BC7 && HD.bc7 >= 0) {
-            int tries = 16;
-            while (HD.bc7 == 0 && tries-- > 0 && GLF(GetError)() != GL_NO_ERROR) {
-            }
-            GLF(CompressedTexImage2D)(GL_TEXTURE_2D, l, GL_COMPRESSED_RGBA_BPTC_UNORM, w, h, 0, (GLsizei)sz, p);
-            if (HD.bc7 == 0) {
-                HD.bc7 = GLF(GetError)() == GL_NO_ERROR ? 1 : -1;
-                if (HD.bc7 < 0)
-                    printf("gdl: hd textures: the GPU has no BC7; decoding them instead\n");
-            }
+    if (e->format == GDL_TEXPACK_BC7 && HD.bc7 > 0 && HD.storage && !t->immut) {
+        /* Immutable: a later upload of this texture makes a new one
+         * (upload_texture_body). */
+        HD.tex_storage(GL_TEXTURE_2D, e->levels, GL_COMPRESSED_RGBA_BPTC_UNORM, w, h);
+        for (l = 0; l < e->levels; l++) {
+            uint32_t sz = gdl_texpack_level_size(e->format, w, h);
+            if ((size_t)(p - data) + sz > e->size)
+                break;
+            HD.ctex_sub(GL_TEXTURE_2D, l, 0, 0, w, h, GL_COMPRESSED_RGBA_BPTC_UNORM, (GLsizei)sz, p);
+            gpu += sz;
+            p += sz;
+            w = w > 1 ? w / 2 : 1;
+            h = h > 1 ? h / 2 : 1;
         }
-        if (e->format == GDL_TEXPACK_BC7 && HD.bc7 < 0) {
-            size_t need = (size_t)w * (size_t)h;
-            if (need > HD.rgba_cap) {
-                uint32_t *nb = (uint32_t *)realloc(HD.rgba, need * 4);
-                if (!nb)
-                    return 0;
-                HD.rgba = nb;
-                HD.rgba_cap = need;
+        t->immut = 1;
+    } else {
+        for (l = 0; l < e->levels; l++) {
+            uint32_t sz = gdl_texpack_level_size(e->format, w, h);
+            if ((size_t)(p - data) + sz > e->size)
+                break;
+            if (e->format == GDL_TEXPACK_BC7 && HD.bc7 >= 0) {
+                int tries = 16;
+                while (HD.bc7 == 0 && tries-- > 0 && GLF(GetError)() != GL_NO_ERROR) {
+                }
+                GLF(CompressedTexImage2D)(GL_TEXTURE_2D, l, GL_COMPRESSED_RGBA_BPTC_UNORM, w, h, 0, (GLsizei)sz, p);
+                if (HD.bc7 == 0) {
+                    HD.bc7 = GLF(GetError)() == GL_NO_ERROR ? 1 : -1;
+                    if (HD.bc7 < 0)
+                        printf("gdl: hd textures: the GPU has no BC7; decoding them instead\n");
+                }
             }
-            gdl_texpack_bc7_to_rgba(p, w, h, HD.rgba);
-            GLF(TexImage2D)(GL_TEXTURE_2D, l, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, HD.rgba);
-        } else if (e->format == GDL_TEXPACK_RGBA8) {
-            GLF(TexImage2D)(GL_TEXTURE_2D, l, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, p);
+            if (e->format == GDL_TEXPACK_BC7 && HD.bc7 < 0) {
+                size_t need = (size_t)w * (size_t)h;
+                if (need > HD.rgba_cap) {
+                    uint32_t *nb = (uint32_t *)realloc(HD.rgba, need * 4);
+                    if (!nb)
+                        return 0;
+                    HD.rgba = nb;
+                    HD.rgba_cap = need;
+                }
+                gdl_texpack_bc7_to_rgba(p, w, h, HD.rgba);
+                GLF(TexImage2D)(GL_TEXTURE_2D, l, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, HD.rgba);
+            } else if (e->format == GDL_TEXPACK_RGBA8) {
+                GLF(TexImage2D)(GL_TEXTURE_2D, l, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, p);
+            }
+            gpu += e->format == GDL_TEXPACK_BC7 && HD.bc7 >= 0 ? sz : (uint64_t)w * h * 4;
+            p += sz;
+            w = w > 1 ? w / 2 : 1;
+            h = h > 1 ? h / 2 : 1;
         }
-        gpu += e->format == GDL_TEXPACK_BC7 && HD.bc7 >= 0 ? sz : (uint64_t)w * h * 4;
-        p += sz;
-        w = w > 1 ? w / 2 : 1;
-        h = h > 1 ? h / 2 : 1;
     }
+    HD.nlev += (uint64_t)l;
+    HD.t_gl += SDL_GetPerformanceCounter() - tg;
     if (l == 0)
         return 0;
     GLF(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, l - 1);
@@ -1253,6 +1380,19 @@ static void upload_texture_body(GdlTexture *t, const GdlPalette *pal)
     tex_upload_pixels += (uint64_t)t->width * (uint64_t)t->height;
     size_t need = (size_t)t->width * (size_t)t->height;
 
+    if (t->gl_tex && t->immut == 1) {
+        /* An HD upload's storage can't be specified again: a new texture,
+         * and level by level from now on (a texture uploaded again, a
+         * palette animation, would otherwise make a new one each time).
+         * Batches hold the GdlTexture, not the name. */
+        int s;
+        for (s = 0; s < GDL_MAX_STAGES + GDL_TEX0_SLOTS - 1; s++)
+            if (B.gc.tex[s] == t->gl_tex)
+                B.gc.tex[s] = (GLuint)-1;
+        GLF(DeleteTextures)(1, &t->gl_tex);
+        t->gl_tex = 0;
+        t->immut = 2;
+    }
     if (!t->gl_tex) {
         GLF(GenTextures)(1, &t->gl_tex);
         t->samp_wrap_s = t->samp_wrap_t = t->samp_min = t->samp_mag = t->samp_aniso = 0;
@@ -1645,6 +1785,10 @@ static uint64_t gp_t[6], gp_n, gp_last;
         }                                                                                              \
     } while (0)
 
+/* GDL_RT_STATS: draws posted with a state change, those with a part that
+ * changed, and the state's bytes posted (post_draw). */
+static uint64_t parts_draws, parts_sent, parts_bytes_sent;
+
 void gdl_glb_prof_report(void)
 {
     double f = (double)SDL_GetPerformanceFrequency() / 1000.0;
@@ -1664,6 +1808,10 @@ void gdl_glb_prof_report(void)
            "vertices+indices %.2f, layout, run uniforms and indices %.2f, draw call %.2f\n",
            gp_n / 300.0, gp_t[0] / f / 300, gp_t[1] / f / 300, gp_t[2] / f / 300, gp_t[3] / f / 300,
            gp_t[4] / f / 300, gp_t[5] / f / 300);
+    if (parts_draws)
+        printf("gdl: render thread state: per frame %.1f draws with a state change, %.1f sent, %.1f KB of state\n",
+               parts_draws / 300.0, parts_sent / 300.0, parts_bytes_sent / 1024.0 / 300.0);
+    parts_draws = parts_sent = parts_bytes_sent = 0;
     memset(gp_t, 0, sizeof(gp_t));
     gp_n = 0;
 }
@@ -1737,10 +1885,36 @@ static void submit_gl(const GdlShaderKey *key, const GdlFvfLayout *layout, const
         B.have_layout = 1;
     }
     if (idx) {
+#ifdef GDL_GLES
+        if (!GLF(DrawElementsBaseVertex)) {
+            static uint32_t *rebased;
+            static int cap;
+            uint32_t base = (uint32_t)(vo / (GLintptr)stride);
+            int i;
+            if (nidx > cap) {
+                uint32_t *n = (uint32_t *)realloc(rebased, (size_t)nidx * 4);
+                if (!n)
+                    return;
+                rebased = n;
+                cap = nidx;
+            }
+            for (i = 0; i < nidx; i++)
+                rebased[i] = idx[i] + base;
+            idx = rebased;
+        }
+#endif
         io = stream(GL_ELEMENT_ARRAY_BUFFER, &B.ioff, idx, (size_t)nidx * 4, 4);
         if (io < 0)
             return;
         GP_MARK(4);
+#ifdef GDL_GLES
+        if (!GLF(DrawElementsBaseVertex)) {
+            /* ES 3.0 without the extension: the base added to the indices. */
+            GLF(DrawElements)(gl_mode, nidx, GL_UNSIGNED_INT, (const void *)io);
+            GP_MARK(5);
+            return;
+        }
+#endif
         GLF(DrawElementsBaseVertex)(gl_mode, nidx, GL_UNSIGNED_INT, (const void *)io, (GLint)(vo / (GLintptr)stride));
     } else {
         GP_MARK(4);
@@ -2332,9 +2506,156 @@ static void rt_submit(void *p)
 typedef struct RtUpload {
     GdlTexture *t;
     int have_pal;
+    int pf; /* its read-ahead slot + 1, or 0 */
     GdlPalette pal;
     uint32_t bytes;
 } RtUpload;
+
+/* The read-ahead helper: each upload in order, as far as it has been posted. */
+static int pf_main(void *arg)
+{
+    uint32_t n = 0;
+    uint32_t *rgba = NULL;
+    size_t cap = 0;
+    (void)arg;
+#ifdef __SWITCH__
+    {
+        int core = gdl_interp_helper_core();
+        if (core >= 0)
+            svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+    }
+#endif
+    for (;;) {
+        PfSlot *sl = &PF[n % PF_SLOTS];
+        const RtUpload *c;
+        const GdlTexture *t;
+        uint32_t palette[256];
+        size_t need;
+        if ((uint32_t)SDL_AtomicGet(&PFQ.posted) == n) {
+            SDL_SemWait(PFQ.go);
+            continue;
+        }
+        if (sl->seq != n || !SDL_AtomicCAS(&sl->state, PF_QUEUED, PF_BUSY)) {
+            n++; /* not given a slot, or the render thread got there first */
+            continue;
+        }
+        n++;
+        c = (const RtUpload *)sl->c;
+        t = c->t;
+        sl->buf = NULL;
+        need = (size_t)t->level_w[0] * (size_t)t->level_h[0];
+        if (SDL_AtomicGet(&PFQ.pack) && t->levels > 0 && need) {
+            if (need > cap) {
+                uint32_t *nb = (uint32_t *)realloc(rgba, need * 4);
+                if (nb) {
+                    rgba = nb;
+                    cap = need;
+                }
+            }
+            memset(palette, 0, sizeof palette);
+            if (c->have_pal)
+                memcpy(palette, c->pal.colors, (size_t)c->pal.count * sizeof(uint32_t));
+            if (need <= cap &&
+                gdl_texfmt_decode(t->fmt, (const uint8_t *)(c + 1) + t->level_off[0], t->level_w[0], t->level_h[0],
+                                  t->level_pitch[0], t->paletted ? palette : NULL, rgba) == 0) {
+                const GdlTexPackEntry *e;
+                sl->key = gdl_texpack_key(rgba, t->level_w[0], t->level_h[0]);
+                e = gdl_texpack_find(HD.pack, sl->key);
+                if (e && e->levels >= 1 && e->levels <= 16) {
+                    while ((uint32_t)SDL_AtomicGet(&PFQ.bytes) + e->size > PF_MAX_BYTES &&
+                           SDL_AtomicGet(&PFQ.bytes) > 0)
+                        SDL_Delay(1); /* the render thread frees as it uploads */
+                    sl->buf = (unsigned char *)malloc(e->size);
+                    if (sl->buf && hd_pack_read(e, sl->buf) != 0) {
+                        free(sl->buf);
+                        sl->buf = NULL;
+                    }
+                    if (sl->buf) {
+                        sl->e = e;
+                        SDL_AtomicAdd(&PFQ.bytes, (int)e->size);
+                    }
+                }
+            }
+        }
+        SDL_MemoryBarrierRelease();
+        SDL_AtomicSet(&sl->state, PF_READY);
+    }
+    return 0;
+}
+
+static int pf_on(void)
+{
+    if (PFQ.state == 0) {
+        const char *e = getenv("GDL_HD_PREFETCH");
+        PFQ.state = -1;
+        if (!(e && e[0] == '0') && !gdl_hd_textures_off()) {
+            PFQ.go = SDL_CreateSemaphore(0);
+            PFQ.rd = SDL_CreateMutex();
+            if (PFQ.go && PFQ.rd)
+                PFQ.th = SDL_CreateThread(pf_main, "gdl hd read", NULL);
+            if (PFQ.th) {
+                SDL_DetachThread(PFQ.th);
+                PFQ.state = 1;
+                printf("gdl: hd textures: a helper thread reads the pack ahead of the uploads\n");
+            }
+        }
+    }
+    return PFQ.state > 0;
+}
+
+/* The main thread, posting upload c: a slot, if the one due is free. */
+static void pf_post(RtUpload *c)
+{
+    uint32_t n = PFQ.next++;
+    PfSlot *sl = &PF[n % PF_SLOTS];
+    c->pf = 0;
+    if (SDL_AtomicGet(&sl->state) == PF_FREE) {
+        sl->seq = n;
+        sl->c = c;
+        sl->buf = NULL;
+        SDL_AtomicSet(&sl->state, PF_QUEUED);
+        c->pf = (int)(n % PF_SLOTS) + 1;
+    }
+    SDL_AtomicSet(&PFQ.posted, (int)(n + 1));
+    SDL_SemPost(PFQ.go);
+}
+
+/* The render thread, at upload c: the helper's result, if it has one. */
+static PfSlot *pf_take(const RtUpload *c)
+{
+    PfSlot *sl;
+    uint64_t t0 = 0;
+    if (!c->pf)
+        return NULL;
+    sl = &PF[c->pf - 1];
+    for (;;) {
+        int st = SDL_AtomicGet(&sl->state);
+        if (st == PF_QUEUED && SDL_AtomicCAS(&sl->state, PF_QUEUED, PF_TAKEN))
+            break;
+        if (st == PF_READY) {
+            SDL_MemoryBarrierAcquire();
+            break;
+        }
+        if (!t0)
+            t0 = SDL_GetPerformanceCounter();
+        SDL_Delay(0); /* busy: the helper is reading it */
+    }
+    if (t0)
+        HD.t_pf_wait += SDL_GetPerformanceCounter() - t0;
+    return sl;
+}
+
+static void pf_free(PfSlot *sl)
+{
+    if (!sl)
+        return;
+    if (sl->buf) {
+        SDL_AtomicAdd(&PFQ.bytes, -(int)sl->e->size);
+        free(sl->buf);
+        sl->buf = NULL;
+    }
+    SDL_AtomicSet(&sl->state, PF_FREE);
+}
 
 static void rt_upload(void *p)
 {
@@ -2352,16 +2673,24 @@ static void rt_upload(void *p)
         if (Q.slots.tex[s] == t)
             glb_flush_body();
     tc.mem = (uint8_t *)(c + 1);
+    pf_cur = pf_take(c);
     upload_texture(&tc, c->have_pal ? &c->pal : NULL);
+    pf_free(pf_cur);
+    pf_cur = NULL;
     t->gl_tex = tc.gl_tex;
+    t->immut = tc.immut;
     t->samp_wrap_s = tc.samp_wrap_s, t->samp_wrap_t = tc.samp_wrap_t;
     t->samp_min = tc.samp_min, t->samp_mag = tc.samp_mag, t->samp_aniso = tc.samp_aniso;
     t->hd = tc.hd;
     t->hd_bytes = tc.hd_bytes;
     t->glyph_face = tc.glyph_face;
     t->glyph_sig = tc.glyph_sig;
-    /* The upload bound it to the active unit behind the cache's back. */
-    if (B.gc.unit >= 0 && B.gc.unit < GDL_MAX_STAGES)
+    /* The upload bound it to the active unit behind the cache's back. That
+     * may be a texture batch's slot unit (GDL_MAX_STAGES on, after
+     * submit_gl bound the slots): left cached, the next batch skipped its
+     * bind there and the slot drew with this texture or a black one (the
+     * bottom-right of the title screen on a Mac). */
+    if (B.gc.unit >= 0 && B.gc.unit < GDL_MAX_STAGES + GDL_TEX0_SLOTS - 1)
         B.gc.tex[B.gc.unit] = (GLuint)-1;
 }
 
@@ -2382,6 +2711,9 @@ static void maybe_post_upload(GdlTexture *t, const GdlPalette *pal)
         c->pal = *pal;
     c->bytes = bytes;
     memcpy(c + 1, t->mem, bytes);
+    c->pf = 0;
+    if (pf_on())
+        pf_post(c);
     gdl_rt_commit(c, size, rt_upload);
     t->dirty = 0;
     t->upload_pal = pal;
@@ -2563,10 +2895,39 @@ typedef struct RtDrawState {
 
 typedef struct RtDraw {
     unsigned gl_mode;
-    int count, nindices, same_as_last, same_but_cull, has_state;
+    int count, nindices, same_as_last, same_but_cull;
+    unsigned parts; /* the state's parts that follow (P_*), those that changed */
     uint32_t vbytes;
     DWORD cull;
 } RtDraw;
+
+/* A draw's state goes in parts, only those that differ from what was sent
+ * last: most state changes are a new transform or a texture, and the whole
+ * state is about 2.5 KB. The render thread keeps the rest (RS). */
+enum { P_KEY = 1, P_LAYOUT = 2, P_UX = 4, P_UR = 8, P_RS = 16, P_TS = 32, P_TEX = 64, P_EVERY = 127 }; /* not P_ALL: <sys/wait.h> has it (macOS) */
+#define P_UX_BYTES offsetof(GdlUniforms, fog) /* mvp, mv, rhw, rhwz: the transform */
+#define P_PAD(n) (((uint32_t)(n) + 15u) & ~15u)
+
+static uint32_t parts_bytes(unsigned parts)
+{
+    uint32_t n = 0;
+    if (parts & P_KEY)
+        n += P_PAD(sizeof(GdlShaderKey));
+    if (parts & P_LAYOUT)
+        n += P_PAD(sizeof(GdlFvfLayout));
+    if (parts & P_UX)
+        n += P_PAD(P_UX_BYTES);
+    if (parts & P_UR)
+        n += P_PAD(sizeof(GdlUniforms) - P_UX_BYTES);
+    if (parts & P_RS)
+        n += P_PAD(sizeof(RS.rs));
+    if (parts & P_TS)
+        n += P_PAD(sizeof(RS.ts));
+    if (parts & P_TEX)
+        n += P_PAD(sizeof(RS.tex) + sizeof(RS.pal));
+    return n;
+}
+
 
 static void rt_draw(void *p)
 {
@@ -2580,16 +2941,34 @@ static void rt_draw(void *p)
         named = 1;
         gdl_rt_stats_skip(rt_draw);
     }
-    if (c->has_state) {
-        const RtDrawState *st = (const RtDrawState *)q;
-        RS.key = st->key;
-        RS.layout = st->layout;
-        RS.u = st->u;
-        memcpy(RS.rs, st->rs, sizeof(RS.rs));
-        memcpy(RS.ts, st->ts, sizeof(RS.ts));
-        memcpy(RS.tex, st->tex, sizeof(RS.tex));
-        memcpy((void *)RS.pal, st->pal, sizeof(RS.pal));
-        q += (sizeof(RtDrawState) + 15u) & ~(size_t)15u;
+    if (c->parts & P_KEY) {
+        memcpy(&RS.key, q, sizeof(RS.key));
+        q += P_PAD(sizeof(RS.key));
+    }
+    if (c->parts & P_LAYOUT) {
+        memcpy(&RS.layout, q, sizeof(RS.layout));
+        q += P_PAD(sizeof(RS.layout));
+    }
+    if (c->parts & P_UX) {
+        memcpy(&RS.u, q, P_UX_BYTES);
+        q += P_PAD(P_UX_BYTES);
+    }
+    if (c->parts & P_UR) {
+        memcpy((uint8_t *)&RS.u + P_UX_BYTES, q, sizeof(RS.u) - P_UX_BYTES);
+        q += P_PAD(sizeof(RS.u) - P_UX_BYTES);
+    }
+    if (c->parts & P_RS) {
+        memcpy(RS.rs, q, sizeof(RS.rs));
+        q += P_PAD(sizeof(RS.rs));
+    }
+    if (c->parts & P_TS) {
+        memcpy(RS.ts, q, sizeof(RS.ts));
+        q += P_PAD(sizeof(RS.ts));
+    }
+    if (c->parts & P_TEX) {
+        memcpy(RS.tex, q, sizeof(RS.tex));
+        memcpy((void *)RS.pal, q + sizeof(RS.tex), sizeof(RS.pal));
+        q += P_PAD(sizeof(RS.tex) + sizeof(RS.pal));
     }
     RS.rs[D3DRS_CULLMODE] = c->cull;
     memset(&d, 0, sizeof(d));
@@ -2638,12 +3017,57 @@ static void post_draw(const GdlDraw *d)
     size_t stride = (size_t)d->layout->stride;
     const uint8_t *v = d->indices ? d->vertices : d->vertices + stride * (size_t)d->first;
     uint32_t vbytes = d->indices ? d->vertex_bytes : (uint32_t)(stride * (size_t)d->count);
+    /* What the render thread was last sent (RS's copy on this side). */
+    static RtDrawState sent;
     int state = !d->same_but_cull || !rs_sent;
-    uint32_t n = (uint32_t)sizeof(RtDraw) + (state ? (uint32_t)((sizeof(RtDrawState) + 15u) & ~(size_t)15u) : 0) +
-                 ((vbytes + 15u) & ~15u) + (d->indices ? (uint32_t)d->nindices * 4u : 0), size;
+    unsigned parts = 0;
+    uint32_t n, size;
     RtDraw *c;
     uint8_t *q;
     int s;
+
+    if (state) {
+        GdlTexture *tex[GDL_MAX_STAGES];
+        const GdlPalette *pal[GDL_MAX_STAGES];
+        for (s = 0; s < GDL_MAX_STAGES; s++)
+            tex[s] = dev->texture[s], pal[s] = dev->palette[s];
+        if (!rs_sent)
+            parts = P_EVERY;
+        if (memcmp(&sent.key, d->key, sizeof(sent.key)))
+            parts |= P_KEY;
+        if (memcmp(&sent.layout, d->layout, sizeof(sent.layout)))
+            parts |= P_LAYOUT;
+        if (memcmp(&sent.u, d->u, P_UX_BYTES))
+            parts |= P_UX;
+        if (memcmp((const uint8_t *)&sent.u + P_UX_BYTES, (const uint8_t *)d->u + P_UX_BYTES,
+                   sizeof(sent.u) - P_UX_BYTES))
+            parts |= P_UR;
+        if (memcmp(sent.rs, D3D__RenderState, sizeof(sent.rs)))
+            parts |= P_RS;
+        if (memcmp(sent.ts, D3D__TextureState, sizeof(sent.ts)))
+            parts |= P_TS;
+        if (memcmp(sent.tex, tex, sizeof(tex)) || memcmp((const void *)sent.pal, pal, sizeof(pal)))
+            parts |= P_TEX;
+        if (parts & P_KEY)
+            sent.key = *d->key;
+        if (parts & P_LAYOUT)
+            sent.layout = *d->layout;
+        if (parts & (P_UX | P_UR))
+            sent.u = *d->u;
+        if (parts & P_RS)
+            memcpy(sent.rs, D3D__RenderState, sizeof(sent.rs));
+        if (parts & P_TS)
+            memcpy(sent.ts, D3D__TextureState, sizeof(sent.ts));
+        if (parts & P_TEX) {
+            memcpy(sent.tex, tex, sizeof(tex));
+            memcpy((void *)sent.pal, pal, sizeof(pal));
+        }
+        parts_draws++;
+        parts_sent += parts != 0;
+    }
+    n = (uint32_t)sizeof(RtDraw) + parts_bytes(parts) + ((vbytes + 15u) & ~15u) +
+        (d->indices ? (uint32_t)d->nindices * 4u : 0);
+    parts_bytes_sent += parts_bytes(parts);
 
     rt_seed();
     /* Uploads first, with a copy of the bits as they are now. */
@@ -2657,19 +3081,37 @@ static void post_draw(const GdlDraw *d)
     c->nindices = d->indices ? d->nindices : 0;
     c->same_as_last = d->same_as_last && rs_sent;
     c->same_but_cull = d->same_but_cull && rs_sent;
-    c->has_state = state;
+    c->parts = parts;
     c->vbytes = vbytes;
     c->cull = D3D__RenderState[D3DRS_CULLMODE];
-    if (state) {
-        RtDrawState *st = (RtDrawState *)q;
-        st->key = *d->key;
-        st->layout = *d->layout;
-        st->u = *d->u;
-        memcpy(st->rs, D3D__RenderState, sizeof(st->rs));
-        memcpy(st->ts, D3D__TextureState, sizeof(st->ts));
-        for (s = 0; s < GDL_MAX_STAGES; s++)
-            st->tex[s] = dev->texture[s], st->pal[s] = dev->palette[s];
-        q += (sizeof(RtDrawState) + 15u) & ~(size_t)15u;
+    if (parts & P_KEY) {
+        memcpy(q, &sent.key, sizeof(sent.key));
+        q += P_PAD(sizeof(sent.key));
+    }
+    if (parts & P_LAYOUT) {
+        memcpy(q, &sent.layout, sizeof(sent.layout));
+        q += P_PAD(sizeof(sent.layout));
+    }
+    if (parts & P_UX) {
+        memcpy(q, &sent.u, P_UX_BYTES);
+        q += P_PAD(P_UX_BYTES);
+    }
+    if (parts & P_UR) {
+        memcpy(q, (const uint8_t *)&sent.u + P_UX_BYTES, sizeof(sent.u) - P_UX_BYTES);
+        q += P_PAD(sizeof(sent.u) - P_UX_BYTES);
+    }
+    if (parts & P_RS) {
+        memcpy(q, sent.rs, sizeof(sent.rs));
+        q += P_PAD(sizeof(sent.rs));
+    }
+    if (parts & P_TS) {
+        memcpy(q, sent.ts, sizeof(sent.ts));
+        q += P_PAD(sizeof(sent.ts));
+    }
+    if (parts & P_TEX) {
+        memcpy(q, sent.tex, sizeof(sent.tex));
+        memcpy(q + sizeof(sent.tex), (const void *)sent.pal, sizeof(sent.pal));
+        q += P_PAD(sizeof(sent.tex) + sizeof(sent.pal));
     }
     memcpy(q, v, vbytes);
     if (d->indices)

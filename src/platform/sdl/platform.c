@@ -91,7 +91,7 @@ static int open_window(void)
      * resizes it (handle_host). */
     gdl_nx_screen_size(&w, &h);
 #endif
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__)
     /* gamescope (the Steam Deck's Game Mode) shows one app on the whole
      * screen and scales a smaller window up: desktop fullscreen at the
      * display's size there, and on the Deck's own screen, unless the
@@ -108,15 +108,37 @@ static int open_window(void)
         }
     }
 #endif
+#ifdef __ANDROID__
+    /* Phones and handhelds (docs/android.md): the whole screen, landscape
+     * either way up. SDLActivity otherwise lets a resizable window turn
+     * portrait, whatever the manifest says. */
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    /* Back (which many handhelds also send for a pad's B) reaches the
+     * game as a key instead of closing the activity. */
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+    flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+    flags &= ~(Uint32)SDL_WINDOW_RESIZABLE;
+#endif
     if (gdl_config.headless)
         flags |= SDL_WINDOW_HIDDEN;
     if (w <= 0 || h <= 0)
         default_window_size(&w, &h);
     window_w = w;
     window_h = h;
+#ifdef GDL_GLES
+    /* Android (docs/android.md): OpenGL ES 3.2, and 8-bit color, where
+     * SDL would otherwise take the first EGL config (often RGB565). */
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
 #ifdef __APPLE__
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
 #endif
@@ -132,8 +154,21 @@ static int open_window(void)
     }
     SDL_SetWindowMinimumSize(window, 320, 240);
     gl_context = SDL_GL_CreateContext(window);
+#ifdef GDL_GLES
     if (!gl_context) {
+        /* ES 3.0 where 3.2 isn't there (the Android emulator on a Mac):
+         * the renderer gets by with extensions or without (gl.c). */
+        fprintf(stderr, "gdl: no OpenGL ES 3.2 context (%s); trying 3.0\n", SDL_GetError());
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+        gl_context = SDL_GL_CreateContext(window);
+    }
+#endif
+    if (!gl_context) {
+#ifdef GDL_GLES
+        fprintf(stderr, "gdl: no OpenGL ES 3.2 context: %s\n", SDL_GetError());
+#else
         fprintf(stderr, "gdl: no GL 3.3 core context: %s\n", SDL_GetError());
+#endif
         return -1;
     }
     /* Headless runs are paced by the fixed clock, not by vsync. */
@@ -675,6 +710,13 @@ static void realtime_hold(double frac)
  * poses stay those of the frames shown), no swap, no audio frame. */
 int gdl_frame_replaying;
 
+/* A netplay console catching up (src/game/netstate.c): a gameplay frame it
+ * won't show. As a replayed frame, it draws nothing and isn't swapped, but
+ * its audio frame runs (muted), as it did when the session played. On the
+ * Switch the render thread's frame of an undrawn picture (6-8 ms) was what
+ * held catching up to 120 frames a second. */
+int gdl_frame_unshown;
+
 /* GDL_INTERPOLATE: the game's own frame, held back at its end while the
  * in-between frame was shown, goes to the window now (from GetTickCount,
  * half a frame on). Only the thread that draws may; any other returns.
@@ -695,7 +737,8 @@ void gdl_platform_mid_frame(void)
 {
     MidGl m;
 
-    if (!window || !gdl_gl_ready() || !have_gl_thread || SDL_ThreadID() != gl_thread || gdl_frame_replaying)
+    if (!window || !gdl_gl_ready() || !have_gl_thread || SDL_ThreadID() != gl_thread || gdl_frame_replaying ||
+        gdl_frame_unshown)
         return;
     SDL_GL_GetDrawableSize(window, &m.w, &m.h);
     m.frame = gdl_clock_frame();
@@ -749,7 +792,7 @@ void gdl_platform_end_frame(void)
 {
     int w = gdl_config.width, h = gdl_config.height;
 
-    if (window && gdl_gl_ready() && !gdl_frame_replaying) {
+    if (window && gdl_gl_ready() && !gdl_frame_replaying && !gdl_frame_unshown) {
         FrameGl f;
         gl_thread = SDL_ThreadID();
         have_gl_thread = 1;

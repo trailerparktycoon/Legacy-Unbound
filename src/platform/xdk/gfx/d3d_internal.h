@@ -39,6 +39,7 @@ typedef struct GdlTexture {
     uint32_t samp_wrap_s, samp_wrap_t, samp_min, samp_mag, samp_aniso; /* last applied */
     int hd;                 /* uploaded from the HD texture pack (gl_d3d.c) */
     uint32_t hd_bytes;      /* what that upload holds on the GPU */
+    int immut;              /* 1: its GL storage is immutable (an HD upload); 2: was, not again */
     int glyph_face;         /* 1-4: one of the game's A/B/X/Y pictures (button_glyphs.c) */
     uint32_t glyph_sig;     /* what it showed at that upload */
     uint32_t writes;        /* write locks so far (d3d_resource.c) */
@@ -132,6 +133,11 @@ void gdl_prog_cache_clear(GdlProgCache *c, void (*destroy)(void *prog, void *use
 
 /* GLSL 330 sources for a key. Returns 0, or -1 if a buffer is too small. */
 int gdl_gen_glsl(const GdlShaderKey *key, char *vs, size_t vs_size, char *fs, size_t fs_size);
+#ifdef GDL_GLES
+/* The GLSL ES version the shaders say: 320, or 300 on an ES 3.0 context
+ * (the Android emulator on a Mac; gl.c sets it). */
+extern int gdl_glsl_es_version;
+#endif
 
 /* ---- Vertex formats and primitives ---- */
 

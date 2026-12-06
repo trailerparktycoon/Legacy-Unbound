@@ -24,6 +24,10 @@ legacy-unbound.duckdns.org {
 		# trusts it from 127.0.0.1 only and takes the last entry.
 		reverse_proxy 127.0.0.1:8475
 	}
+	# Invite links' page (server/report/join.go): GET only, no body.
+	handle /join/* {
+		reverse_proxy 127.0.0.1:8475
+	}
 	handle {
 		respond 404
 	}

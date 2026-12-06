@@ -1061,6 +1061,14 @@ def rollback_jitter_check(exe, work, env):
             return "rollback jitter %s: %s go-backs lost" % (tag, m.group(3))
         if int(m.group(2)):
             return "rollback jitter %s: %s saved frames passed with their slot gone" % (tag, m.group(2))
+        # The picture smoothing (rollback_smooth.c) moves the characters as
+        # they are drawn, on by default: the state check below is also its
+        # check that nothing the game keeps moved with them.
+        sm = re.search(r"rollback smoothing: [0-9]+ go-backs, ([0-9]+) characters slid", text)
+        if not (sm and int(sm.group(1))):
+            return "rollback jitter %s: no character slid into place after a go-back (the smoothing's hook gone?)" % tag
+        if sm:
+            log("rollback jitter %s: %s characters slid into place" % (tag, sm.group(1)))
         if run([sys.executable, check, ref, sh, "--skip-last", "8"]).returncode != 0:
             return "rollback jitter %s: the simulated session's state came apart from a run without rollback" % tag
     return None

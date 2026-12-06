@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #ifndef _WIN32
 #include <dirent.h>
@@ -71,6 +72,47 @@ int gdl_disc_probe(const char *base, char *dir, size_t dir_n, char *image, size_
     if (gdl_find_ci(image, image_n, base, "gdl.iso"))
         return 2;
     return 0;
+}
+
+static int is_dir(const char *path)
+{
+#ifdef _WIN32
+    struct _stat s;
+    return _stat(path, &s) == 0 && (s.st_mode & _S_IFDIR);
+#else
+    struct stat s;
+    return stat(path, &s) == 0 && S_ISDIR(s.st_mode);
+#endif
+}
+
+int gdl_disc_video_only(const char *dir)
+{
+    char path[1200];
+
+    if (gdl_find_ci(path, sizeof path, dir, "default.xbe"))
+        return 0;
+    join(path, sizeof path, dir, "VIDEO_TS");
+    if (is_dir(path))
+        return 1;
+#ifndef _WIN32
+    {
+        DIR *d = opendir(dir);
+        struct dirent *e;
+        int found = 0;
+
+        if (!d)
+            return 0;
+        while (!found && (e = readdir(d)) != NULL)
+            if (strcasecmp(e->d_name, "video_ts") == 0) {
+                join(path, sizeof path, dir, e->d_name);
+                found = is_dir(path);
+            }
+        closedir(d);
+        return found;
+    }
+#else
+    return 0;
+#endif
 }
 
 int gdl_app_folder(char *out, size_t n, const char *dir)

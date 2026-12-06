@@ -233,10 +233,37 @@ const char *lc_hd_disc(void)
     return lc_image_ok(lc_disc_image()) ? lc_disc_image() : "";
 }
 
+int lc_disc_video_only(void)
+{
+    char dir[1100];
+
+    if (lc_has_disc())
+        return 0;
+    snprintf(dir, sizeof dir, "%s" SEP "disc", install_dir());
+    return gdl_disc_video_only(lc_disc_dir()) || gdl_disc_video_only(dir);
+}
+
 const char *lc_disc_help(void)
 {
     static char help[1400];
 
+    /* LU issue #2: a PC's DVD drive reads an Xbox disc's video part only. */
+    if (lc_disc_video_only()) {
+        snprintf(help, sizeof help,
+                 "The disc folder holds only VIDEO_TS. That's the disc's small video part, the only part a PC's "
+                 "DVD drive can read, and the game isn't in it. The game needs a full image of your disc, made "
+                 "on an Xbox or a drive made for dumping Xbox discs: put it next to "
+#ifdef __linux__
+                 "gdl-launcher"
+#elif defined(__APPLE__)
+                 "Legacy Unbound"
+#else
+                 "gdl-launcher.exe"
+#endif
+                 " as gdl.iso (%s" SEP "gdl.iso).",
+                 install_dir());
+        return help;
+    }
     snprintf(help, sizeof help,
 #ifdef __linux__
              "Put your own disc image next to gdl-launcher as gdl.iso"

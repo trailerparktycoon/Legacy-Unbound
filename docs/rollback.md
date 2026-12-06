@@ -11,7 +11,7 @@ different version" (against a newer online server, "Your game is out of
 date"), and the log "the host has another build". Each console tells the host its
 window in its hello (`rollback_window` in `net_sim.c`'s sim settings); the
 host's start (`T_START`) carries the session's: the smallest of every
-console's (a Switch's 2 in a session with PCs' 4), so the delay the host
+console's (4 on the PC and the Switch alike), so the delay the host
 picks from it covers the round trip on each. On the Switch it runs with the
 page-protection write tracker (src/game/netstate_wp.c, docs/netstate.md),
 on by default there: without it a go-back's checked save is a full memory
@@ -47,7 +47,8 @@ The snapshots are docs/netstate.md's dirty-page slots.
   the reference from S+10, then split from each other).
 - **Running ahead.** `net.c` lets a frame run once its pads are final or it
   is at most the window past the last final frame (`gdl_net_run_ahead`):
-  `GDL_ROLLBACK_WINDOW`, 4 on the PC, 2 on the Switch.
+  `GDL_ROLLBACK_WINDOW`, 4 (the Switch's was 2 until its go-backs got
+  cheaper; below, Go-backs on the Switch).
 - **Saving.** Each of the main loop's frame ends in gameplay saves a slot
   (`gdl_netstate_dsave`). Frames of a loop nested in the game's (a message
   box, a load) aren't saved. A live frame's save checks every cold page
@@ -121,6 +122,23 @@ The snapshots are docs/netstate.md's dirty-page slots.
   0xc02 with three consoles switched to the map screen at frame 3755 on the
   one console that went back at frame 3704's end, 3758 on the others, and
   came apart from there (one or two runs in ten).
+- **Pictures after a go-back.** The first frame drawn after the replays
+  has every character where the real pads put it, so a remote player who
+  started walking a few frames back jumped that far. At the go-back
+  rollback_smooth.c keeps where the frame shown has the four players and
+  the enemies (`objgrp.worldmat`'s position); at the replays' end each
+  one's error (where it was shown, less where it is) becomes an offset
+  its model is drawn with: pbDrawObject (src/game/patches.txt) draws an
+  object under that character's node with a copy of its matrix, moved.
+  The offset keeps 60% of itself each frame shown (`GDL_ROLLBACK_SMOOTH`),
+  about a fifth of a second to nothing, so the character slides into
+  place, at 30 fps and at 60 (the in-between pictures blend the frames as
+  drawn). An error of 6 world units or more (a respawn, a teleport) or a
+  slot holding another model than at the go-back is not slid. The draw
+  only reads it and nothing the game keeps changes: the jitter check's
+  states (below) are a run without rollback's with it on, and it must
+  have slid characters under each simulator setting. The summary at exit
+  counts the go-backs, the characters slid and the objects drawn moved.
 - **Rumble.** Replayed frames send no rumble: the motors keep what they
   had, and each pad's latest values go out once the replays end
   (`gdl_pad_rumble_hold`, pad.c).
@@ -149,16 +167,59 @@ The snapshots are docs/netstate.md's dirty-page slots.
   secret levels S1-S9, A1, the Cemetery and a remote player's pause menu
   never put a barrier in that frame.
 
+## Resyncing
+
+A desync used to end the session: only pads cross the network, so two
+games that came apart couldn't be brought back together. Now the console
+that went wrong runs its frames again from a state it knows was right.
+
+- **Checkpoints.** Every 90 frames a main-loop frame end is copied whole
+  (netstate.c's full copy, 3.5 ms on pc64) into a checkpoint. It counts
+  once every pad up to its frame is final with no go-back past it; a
+  go-back past it drops it and the next frame end takes another. The two
+  newest that count are kept, and one waiting to.
+- **Asking.** The host compares each joiner's state hashes as before
+  (docs/netplay.md, "Desyncs"). A joiner whose hash differs is asked, in
+  its T_MERGED, to resync from the last frame its hash matched.
+- **Resyncing.** At its next main-loop frame end the joiner restores the
+  newest checkpoint no later than that frame, drops every slot, saves the
+  checkpoint's state into a slot (so a replay that has to run again has
+  one to start from) and runs the frames since as a rollback's replay
+  does: undrawn, silent, on the final pads. Its T_INPUT then says so, with
+  the last hash frame it had sent before. The first later hash that
+  matches the host's puts it back in step (`player N's game is back in
+  step`).
+- **When the host is the one.** If a joiner's game still differs after
+  its resync and every joiner's differs from the host's, the host resyncs
+  its own game the same way, once.
+- **Giving up.** A hash that differs after that, a console with no
+  checkpoint to go back to (one from before a load can't be restored, and
+  one more than 200 frames back has no final pads left in the ring), or no
+  matching hash within 600 frames ends the session as before, with the
+  desync reports.
+
+Two pc64 consoles on a LAN, the joiner's state spoiled at frame 3000
+(`GDL_NET_SPOIL`): resynced at 3061 from the checkpoint of 2954 (107
+frames replayed), back in step at 3060's hash; host, joiner and the
+one-console reference MATCH through 6,000 frames. The same with the host
+spoiled: the joiner's resync doesn't help, the host resyncs at 3096 from
+2954 and the three MATCH. Three consoles through badnet (80 ms, 10 ms
+jitter, 2% loss), the second joiner spoiled at 4000: back in step at 4050,
+all three MATCH.
+
 ## Settings
 
 | Variable | Meaning |
 | --- | --- |
 | `GDL_ROLLBACK=0` | Tests only: lockstep, on every console of the session (one that differs is refused). |
-| `GDL_ROLLBACK_WINDOW=N` | Frames to run past the last final frame (4 on the PC, 2 on the Switch); a session runs every console's smallest. |
+| `GDL_ROLLBACK_WINDOW=N` | Frames to run past the last final frame (4); a session runs every console's smallest. |
 | `GDL_ROLLBACK_SIM=L[:J]` | Without a network: ports 1-3 are remote, their pads and presence (a pad script's `UNPLUG`) L frames late, up to J frames of seeded jitter. |
 | `GDL_ROLLBACK_SIM_LOCAL=N` | The simulator's local port (0); the other three are remote, so 1-3 makes port 0 remote (a run where port 0 leaves). |
+| `GDL_ROLLBACK_CK=0` | Keep no resync checkpoints (a desync then ends the session). |
 | `GDL_ROLLBACK_CHECK=N` | The slots' cold-page check (1: every save, exact). |
 | `GDL_ROLLBACK_LOG=1`, `GDL_ROLLBACK_PADLOG=1`, `GDL_ROLLBACK_DRAW=1` | Debugging: each go-back, each pad the hook gives, replays drawn. |
+| `GDL_ROLLBACK_SMOOTH=N` | Percent of a character's correction still shown each frame after a go-back (60; 0: snap into place at once). `GDL_ROLLBACK_SMOOTH_LOG=1` logs each go-back's slides. |
+| `GDL_WT_STATS=1` | Every 300 saves: the write tracker's save and go-back costs by part, pages logged and faults a save. `GDL_WT_OPEN_ALL=1` makes a go-back open every protected page first, as before 2026-12-06 (to compare). |
 | `GDL_NETSTATE_WALK_KEEP=mask` | Debugging: the node types (bits of pb_tree.h's `MBNODE_TYPE`) a replay's walk still runs; the particle systems' two (0x4200) by default, 0 for none. |
 
 ## Checks
@@ -219,8 +280,38 @@ The snapshots are docs/netstate.md's dirty-page slots.
   START); two-console sessions at 100 ms that jump back from A1's opening
   message box match.
 
+## Go-backs on the Switch (2026-12-06)
+
+A go-back used to open every page the write tracker had protected before
+putting the saved pages back, and protect them all again after. Now it
+opens only the pages it puts back (`gdl_wp_open_range_held`, and the
+fields it keeps across the go-back), so the next interval starts with
+fewer pages to protect. `GDL_WT_STATS=1` splits the cost.
+
+| | Before | After |
+| --- | --- | --- |
+| pc64, a go-back | 1.08 ms (opening 0.27, new interval 0.39) | 0.52 ms (opening 0, new interval 0.16) |
+| the test Switch, a go-back | 3.15 ms (opening 0.45, new interval 1.2) | 2.24 ms (opening 0, new interval 0.7) |
+| the test Switch, a save | 1.1 ms | 1.1 ms |
+
+The the test Switch figures are the simulator's jitter route (`GDL_ROLLBACK_SIM=4:2`,
+window 4, four players, 356 go-backs in 1,500 frames, fixed clock). With
+the go-backs cheaper the Switch's window went from 2 to 4, the PC's.
+On the test Switch at windows 2, 3 and 4:
+
+- the jitter route: frames over 34 ms 46 at window 2, 43 at window 4
+  (go-backs replayed 1,071 and 1,780 frames);
+- four players into A1 (`four_players_a1_pad.txt`, `GDL_ROLLBACK_SIM=W:2`):
+  30.0 steps a second at every window from frame 1200 to 1800, the same
+  frames over 34 ms (4, then 2), the worst 45 ms at each.
+
+pc64, the jitter route at 4:2, 3:1, 1:0 and 6:3: rollback_check.py matches
+on all 1,492 frames; `GDL_WT_VERIFY`: every go-back matches a full
+snapshot.
+
 ## Still to do
 
-- The interpolation: replayed frames must leave the in-between picture's
-  poses alone.
+- Smoothing the camera: it follows the players, and after a go-back it
+  still snaps to where the real pads put them (small, as it follows their
+  middle). Items (shots, pickups) snap as before.
 - More routes: the inventory screen, a boss, a level exit mid-rollback.

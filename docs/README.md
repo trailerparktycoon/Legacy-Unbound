@@ -8,6 +8,7 @@
 - [bot.md](bot.md): GDL_BOT, a player bot for recorded runs (trailers, soaks), and its per-frame stats
 - [level-sweep.md](level-sweep.md): every level code run headless; findings and triage
 - [movies.md](movies.md): the game's movies in the 64-bit builds: the port's player, the GL overlay, the LGPL FFmpeg build, tests and results
+- [android.md](android.md): the Android build (phones and handhelds): SDL2's activity, OpenGL ES 3.2 with the emulator's 3.0 fallback, the disc over adb, screen shapes, tools/scripts/android.py
 - [switch.md](switch.md): the Nintendo Switch build: packages, building, SD card layout, the smoke NRO, hardware checks
 - [report.md](report.md): Report a problem in the game and the launcher, what a report holds, the .lur bundle, the report service and its alerts, the issue forms
 - [updater.md](updater.md): versions, release feed and self-updates of the launcher and gdl.nro; tools/release.py

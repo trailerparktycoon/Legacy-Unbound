@@ -19,6 +19,11 @@ int gdl_find_ci(char *out, size_t n, const char *dir, const char *name);
  * there; else 0. */
 int gdl_disc_probe(const char *base, char *dir, size_t dir_n, char *image, size_t image_n);
 
+/* 1 when the disc folder dir holds no default.xbe but a VIDEO_TS folder
+ * (any case): what a PC's DVD drive shows of an Xbox disc, its video part
+ * only, copied by a player who has no disc image. Else 0. */
+int gdl_disc_video_only(const char *dir);
+
 /* A Mac app (docs/macos.md): when dir (with or without a trailing
  * separator) is <name>.app/Contents/MacOS (or, on a Mac, Contents/Resources,
  * SDL's base path in a bundle), 1 with the folder holding the

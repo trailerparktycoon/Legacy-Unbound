@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NETW_PROTO 5
+#define NETW_PROTO 6
 #define NETW_MAX 1200    /* bytes a datagram may have: fits any path's MTU, tunnels and all */
 #define NETW_HEADER 15   /* "GDLN", proto, type, peer, key */
 #define NETW_PAD_BYTES 18
@@ -66,8 +66,23 @@ enum {
      * joiners once the host is gone, NETW_MIGRATE_HEAD (what, the term
      * claimed, the host it replaces, the sender's last final frame); an
      * ACK adds NETW_MIGRATE_ACK_HEAD and merged frames as in T_MERGED. */
-    T_MIGRATE
+    T_MIGRATE,
+    /* Joining mid-game (protocol 6; docs/netplay.md, "Joining mid-game"):
+     * the host to the console joining, once its saves are there, what it
+     * needs to start (NETW_LATE_BYTES); the session's log in chunks (the
+     * offset, the host's last final frame, the length, the bytes) and its
+     * answer (the log bytes it has, the frame it plays, its last final
+     * frame); the frame it joins at and the delay then. And to every other
+     * joiner, the characters it brings (the seat, a serial, then as
+     * T_BLOB's), with their answer (the seat, the serial, the next chunk). */
+    T_LATE, T_LOG, T_LOGACK, T_LATEGO,
+    T_SEATRECS, T_SEATACK
 };
+/* T_LATE: the session's first delay, its first players (mask), the start
+ * saves' hash, rollback and its window, difficulty and multiplayer mode,
+ * then the start saves' length within the saves sent. */
+#define NETW_LATE_BYTES (1 + 1 + 8 + 1 + 1 + 1 + 1 + 4)
+#define NETW_LOG_HEAD (4 + 4 + 2)
 enum { NETW_MIGRATE_VOTE = 1, NETW_MIGRATE_CLAIM, NETW_MIGRATE_ACK, NETW_MIGRATE_HANDOFF };
 /* HANDOFF (Best connection hosts): from the host, after the head, the
  * port that is to be the host and, for each port, the merged frames that

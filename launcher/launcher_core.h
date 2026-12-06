@@ -21,7 +21,10 @@ const char *lc_app_bundle(void);
  * none). lc_has_disc_dir: the folder has default.xbe; lc_has_disc: that
  * or the image. lc_disc_where: the one Play uses. lc_hd_disc: the one the
  * HD textures read, the folder or else an image lc_image_ok takes ("" when
- * neither). lc_disc_help: where a player puts them, in a sentence. */
+ * neither). lc_disc_video_only: no game files, and the disc folder holds
+ * only VIDEO_TS, the video part a PC's DVD drive shows of the disc.
+ * lc_disc_help: where a player puts them, in a sentence (or why VIDEO_TS
+ * isn't them). */
 const char *lc_disc_dir(void);
 const char *lc_disc_image(void);
 int lc_has_disc_dir(void);
@@ -30,6 +33,7 @@ int lc_has_disc(void);
 int lc_image_ok(const char *path);
 const char *lc_disc_where(void);
 const char *lc_hd_disc(void);
+int lc_disc_video_only(void);
 const char *lc_disc_help(void);
 /* The game: GDL_EXE, else gdl.exe next to the launcher (a release
  * install's 64-bit build), else gdlboot.exe next to it or in the builds

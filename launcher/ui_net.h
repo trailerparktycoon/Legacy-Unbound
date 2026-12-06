@@ -21,6 +21,7 @@ enum { UI_NET_ROW_WHO, UI_NET_ROW_PLAYERS, UI_NET_ROW_NEW, UI_NET_ROW_DIFFICULTY
 typedef struct UiNetGame {
     char code[8], name[UI_NET_NAME_MAX];
     int players, max_players, in_game, locked, difficulty, mp_mode;
+    int ping_ms; /* about the round trip to its host, 0 unknown (GdlNetListed's) */
 } UiNetGame;
 /* UI_NET_UPDATE's steps (docs/updater.md). */
 enum { UI_NET_UPD_ASK, UI_NET_UPD_DOWNLOADING, UI_NET_UPD_FAILED, UI_NET_UPD_RESTART, UI_NET_UPD_NOTIFY };
@@ -59,6 +60,7 @@ typedef struct UiNet {
     int sel_player;      /* the host: the joiner card picked (1-3), -1 none */
     int kick_confirm;    /* the host: asking whether to remove this player number (2-4), 0 not */
     int copy_hint;       /* the PC's online host: Ctrl+C copies the room code */
+    int copy_link;       /* ... as an invite link (the build's own server, include/gdl_invite.h) */
     const char *toast;   /* a short note over the lobby ("Room code copied"), or NULL */
     const char *server;
     char code[8];

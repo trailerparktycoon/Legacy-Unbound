@@ -29,6 +29,28 @@ if(NINTENDO_SWITCH)
   message(STATUS "gdl: Nintendo Switch (devkitA64, libnx)")
 endif()
 
+# Android (docs/android.md): the NDK's toolchain file sets ANDROID. arm64
+# only, the game build (GDL_GAME_C) over SDL2's Android backend and OpenGL
+# ES 3.2, as libmain.so in an APK (android/, Gradle).
+if(ANDROID)
+  if(NOT CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a" AND NOT ANDROID_ABI STREQUAL "arm64-v8a")
+    message(FATAL_ERROR "gdl: Android builds are arm64-v8a only")
+  endif()
+  set(GDL_ANDROID ON)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  set(GDL_GAME_C ON CACHE BOOL "" FORCE)
+  set(GDL_DATA_AT_RUNTIME ON CACHE BOOL "" FORCE)
+  set(GDL_FETCH_SDL2 ON CACHE BOOL "" FORCE)
+  # No FFmpeg in phase 1: movies are skipped (movie_none.c).
+  set(GDL_FFMPEG OFF CACHE BOOL "" FORCE)
+  # GLES instead of desktop GL (gdl_gl.h, d3d_shader.c, platform.c).
+  add_compile_definitions(GDL_GLES=1)
+  # 16 KB pages: Google Play's requirement for Android 15 devices; still
+  # loads where pages are 4 KB.
+  add_link_options("LINKER:-z,max-page-size=16384")
+  message(STATUS "gdl: Android ${ANDROID_PLATFORM} arm64-v8a (docs/android.md)")
+endif()
+
 option(GDL_FETCH_SDL2 "Always build SDL2 from source instead of using an installed one" OFF)
 # Functional C (docs/functional-c-experiment.md): OFF keeps the original
 # x86 for every function the decomp hasn't matched; ON makes the boot path
@@ -46,7 +68,7 @@ endif()
 # the PC platform layer, so a gdl.nro crash can be reproduced headless on the
 # PC. Its own build folder; it doesn't replace the Win32 boot path.
 option(GDL_GAME_C "64-bit Windows: build gdl.exe from the decomp's C, as the Switch's gdl.nro" OFF)
-if(GDL_GAME_C AND NOT NINTENDO_SWITCH)
+if(GDL_GAME_C AND NOT NINTENDO_SWITCH AND NOT GDL_ANDROID)
   if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(GDL_LINUX OFF)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8
@@ -83,8 +105,8 @@ if(GDL_LINUX)
   add_compile_options("-ffile-prefix-map=${CMAKE_BINARY_DIR}=build"
                       "-ffile-prefix-map=${PROJECT_SOURCE_DIR}=.")
 endif()
-if(GDL_MACOS)
-  # The app is handed around too (package_macos.py): the same mapping.
+if(GDL_MACOS OR GDL_ANDROID)
+  # The app is handed around too (package_macos.py, the APK): the same mapping.
   add_compile_options("-ffile-prefix-map=${CMAKE_BINARY_DIR}=build"
                       "-ffile-prefix-map=${PROJECT_SOURCE_DIR}=.")
 endif()
@@ -143,7 +165,11 @@ endif()
 
 # SDL2 first, so it builds with its own flags rather than the port's.
 include(cmake/sdl2.cmake)
-find_package(OpenGL REQUIRED)
+# Android: SDL2 loads GLES and EGL itself; the renderer reaches GL only
+# through SDL_GL_GetProcAddress (gdl_gl.h).
+if(NOT GDL_ANDROID)
+  find_package(OpenGL REQUIRED)
+endif()
 
 # Flags for port and game code only.
 set(GDL_COMPAT "${CMAKE_CURRENT_SOURCE_DIR}/include/port_compat.h")
@@ -162,7 +188,7 @@ function(gdl_target_defaults target)
   else()
     target_compile_options(${target} PRIVATE -include "${GDL_COMPAT}" -Wall -Wextra
                            -fno-strict-aliasing)
-    if(NINTENDO_SWITCH OR GDL_LINUX OR GDL_MACOS)
+    if(NINTENDO_SWITCH OR GDL_LINUX OR GDL_MACOS OR GDL_ANDROID)
       # The same flags on 64-bit Linux and macOS, whose game must step exactly as
       # the Switch's and the PC's (rollback crossplay, docs/linux.md).
       # GCC contracts a * b + c into an FMA on arm64 by default, and the
@@ -184,6 +210,10 @@ function(gdl_target_defaults target)
       # __builtin___*_chk macros, which break the game's own prototypes
       # for them.
       target_compile_definitions(${target} PRIVATE _FORTIFY_SOURCE=0)
+    endif()
+    if(GDL_ANDROID)
+      # The same in bionic's headers; the NDK's flags turn it on.
+      target_compile_options(${target} PRIVATE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
     endif()
   endif()
 endfunction()
@@ -225,6 +255,7 @@ add_library(gdl_platform STATIC
   src/platform/sdl/gamescope.c
   src/platform/sdl/loadstats.c
   src/platform/sdl/platform.c
+  src/platform/sdl/sleep.c
   src/platform/sdl/video_options.c
   src/platform/sdl/vpad.c
   src/platform/gl/gl.c
@@ -236,7 +267,11 @@ add_library(gdl_platform STATIC
 gdl_target_defaults(gdl_platform)
 target_compile_definitions(gdl_platform PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_include_directories(gdl_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(gdl_platform PUBLIC SDL2::SDL2 OpenGL::GL)
+if(GDL_ANDROID)
+  target_link_libraries(gdl_platform PUBLIC SDL2::SDL2 log)
+else()
+  target_link_libraries(gdl_platform PUBLIC SDL2::SDL2 OpenGL::GL)
+endif()
 if(NINTENDO_SWITCH)
   # libnx calls userAppInit/userAppExit around main (logs, sdmc paths,
   # settings) and __libnx_exception_handler on a fault (the crash report).
@@ -281,11 +316,20 @@ endforeach()
 add_subdirectory(src/platform/boot)
 add_subdirectory(src/recomp)
 
+if(GDL_ANDROID)
+  # SDLActivity loads libmain.so and calls its SDL_main (SDL_main.h
+  # renames main).
+  add_library(gdl SHARED src/platform/sdl/main.c src/platform/sdl/disc_find.c)
+  set_target_properties(gdl PROPERTIES OUTPUT_NAME main)
+  gdl_target_defaults(gdl)
+  target_link_libraries(gdl PRIVATE gdl_platform)
+else()
 add_executable(gdl src/platform/sdl/main.c src/platform/sdl/disc_find.c)
 gdl_target_defaults(gdl)
 target_link_libraries(gdl PRIVATE gdl_platform)
 # The port owns main(); no SDL2main.
 target_compile_definitions(gdl PRIVATE SDL_MAIN_HANDLED)
+endif()
 if(GDL_GAME_C AND WIN32)
   # No console window behind the game when a player starts gdl.exe; its
   # output still goes to whatever handles it was given (the launcher's
@@ -313,7 +357,7 @@ if(NINTENDO_SWITCH OR GDL_GAME_C)
 endif()
 
 # The PC launcher: settings, game files and Play (launcher/, docs/launcher.md).
-if(NOT NINTENDO_SWITCH)
+if(NOT NINTENDO_SWITCH AND NOT GDL_ANDROID)
   add_subdirectory(launcher)
 endif()
 
@@ -392,10 +436,20 @@ set_tests_properties(platform_fpu_env PROPERTIES ENVIRONMENT "GDL_X87_CW=037F")
 set(GDL_DISC_FIND_DIR "${PROJECT_BINARY_DIR}/test_disc_find")
 file(MAKE_DIRECTORY "${GDL_DISC_FIND_DIR}/disc")
 file(WRITE "${GDL_DISC_FIND_DIR}/disc/Default.xbe" "")
+# A disc folder holding only the disc's video part, as a PC's DVD drive
+# shows an Xbox disc (gdl_disc_video_only).
+file(MAKE_DIRECTORY "${GDL_DISC_FIND_DIR}/video/disc/VIDEO_TS")
 add_executable(platform_disc_find src/platform/sdl/tests/test_disc_find.c src/platform/sdl/disc_find.c)
 gdl_target_defaults(platform_disc_find)
 target_compile_definitions(platform_disc_find PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME platform_disc_find COMMAND platform_disc_find "${GDL_DISC_FIND_DIR}/")
+
+# Invite links: only a link of exactly the right shape gives a room code
+# (include/gdl_invite.h).
+add_executable(platform_invite src/platform/sdl/tests/test_invite.c)
+gdl_target_defaults(platform_invite)
+target_include_directories(platform_invite PRIVATE "${PROJECT_SOURCE_DIR}/include")
+add_test(NAME platform_invite COMMAND platform_invite)
 
 # gamescope and the Steam Deck from the session's variables, for starting in
 # fullscreen there (src/platform/sdl/gamescope.c).

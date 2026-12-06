@@ -98,7 +98,6 @@ typedef struct Frame {
     POOL(uint8_t, v);
     POOL(uint32_t, idx);
     POOL(D3DRECT, rect);
-    uint64_t key_hash, rs_hash, ts_hash; /* of the last pooled */
     int bad;                             /* a pool didn't grow */
 } Frame;
 
@@ -110,10 +109,16 @@ static uint64_t gl_at[3]; /* gdl_glb_counts at the second pass's start */
 static struct {
     uint64_t frames, made, draws, blended, by_vertex;
     uint64_t t_record, t_pair, t_draw; /* performance counter ticks */
+    uint64_t t_settle;                 /* the frame end's wait for the record's finish, and its rest */
     uint64_t t_vtable, t_blend, t_gl;  /* parts of t_draw */
     uint64_t gl_submits, t_submit;     /* the second pass's GL submits, and their time (in t_gl) */
     uint64_t verts, verts_by_vertex;   /* vertices blended: whole draws, one by one */
 } stats;
+
+static void record_settle(void);
+static void record_forget_frame(void);
+static int record_helper_on(void);
+static void record_kick(Frame *f);
 
 static int grow(void **a, size_t *cap, size_t need, size_t size)
 {
@@ -167,8 +172,10 @@ int gdl_interp_on(void)
 
 void gdl_interp_reset(void)
 {
+    record_settle();
     frame_reset(&frames[0]);
     frame_reset(&frames[1]);
+    record_forget_frame();
     have_prev = 0;
 }
 
@@ -253,7 +260,6 @@ void gdl_interp_record_draw(const GdlDraw *d, int same, const GdlStateView *sv)
     const uint8_t *src = d->vertices;
     size_t vbytes;
     IDraw *r;
-    uint64_t h;
     int i, nv;
 
     uint64_t t0;
@@ -269,6 +275,12 @@ void gdl_interp_record_draw(const GdlDraw *d, int same, const GdlStateView *sv)
     }
     nv = (int)(vbytes / stride);
     vbytes = (size_t)nv * stride;
+    /* The helper reads the draws, vertices and pooled state: none of them
+     * may move under it. They grow only in the first frames. */
+    if (f->draw.n + 1 > f->draw.cap || f->v.n + vbytes > f->v.cap ||
+        ((!same || !f->key.n) && (f->key.n + 1 > f->key.cap || f->rs.n + D3DRS_MAX > f->rs.cap ||
+                                  f->ts.n + GDL_MAX_STAGES * D3DTSS_MAX > f->ts.cap)))
+        record_settle();
     if (!PUSH(f, draw, 1) || !PUSH(f, v, vbytes) || (d->indices && !PUSH(f, idx, (size_t)d->nindices)))
         return;
     /* Pooled state: a new entry only when it changed. */
@@ -281,10 +293,6 @@ void gdl_interp_record_draw(const GdlDraw *d, int same, const GdlStateView *sv)
         memcpy(f->rs.a + f->rs.n, sv->rs, D3DRS_MAX * sizeof(DWORD));
         f->rs.a[f->rs.n + D3DRS_CULLMODE] = 0;
         memcpy(f->ts.a + f->ts.n, sv->ts, GDL_MAX_STAGES * D3DTSS_MAX * sizeof(DWORD));
-        f->key_hash = hash_bytes(d->key, sizeof(*d->key), 0xCBF29CE484222325ull);
-        f->rs_hash = hash_bytes(f->rs.a + f->rs.n, D3DRS_MAX * sizeof(DWORD), 0xCBF29CE484222325ull);
-        f->ts_hash = hash_bytes(f->ts.a + f->ts.n, GDL_MAX_STAGES * D3DTSS_MAX * sizeof(DWORD),
-                                0xCBF29CE484222325ull);
         f->rs.n += D3DRS_MAX;
         f->ts.n += GDL_MAX_STAGES * D3DTSS_MAX;
     }
@@ -314,6 +322,44 @@ void gdl_interp_record_draw(const GdlDraw *d, int same, const GdlStateView *sv)
     r->count = d->indices ? 0 : nv;
     r->nverts = nv;
     r->next = -1;
+    if (push_cmd(f, CMD_DRAW, f->draw.n))
+        f->draw.n++;
+    stats.t_record += SDL_GetPerformanceCounter() - t0;
+    record_kick(f);
+}
+
+/* The rest of a recorded draw: its centre and signatures, from what
+ * record_draw copied. On the helper thread when there is one (it keeps up
+ * with the recording, a batch at a time), else at once. */
+static struct {
+    const Frame *f;
+    uint32_t key, rs, ts; /* the pool entries hashed last, +1 (0: none yet) */
+    uint64_t h[3];        /* their hashes: key, rs, ts */
+} fin;
+
+static void record_finish(Frame *f, size_t k)
+{
+    IDraw *r = &f->draw.a[k];
+    size_t stride = (size_t)r->layout.stride;
+    uint64_t h;
+    int i, nv = r->nverts;
+
+    if (fin.f != f || k == 0) {
+        fin.f = f;
+        fin.key = fin.rs = fin.ts = 0;
+    }
+    if (fin.key != r->key + 1) {
+        fin.h[0] = hash_bytes(&f->key.a[r->key], sizeof(GdlShaderKey), 0xCBF29CE484222325ull);
+        fin.key = r->key + 1;
+    }
+    if (fin.rs != r->rs + 1) {
+        fin.h[1] = hash_bytes(f->rs.a + r->rs, D3DRS_MAX * sizeof(DWORD), 0xCBF29CE484222325ull);
+        fin.rs = r->rs + 1;
+    }
+    if (fin.ts != r->ts + 1) {
+        fin.h[2] = hash_bytes(f->ts.a + r->ts, GDL_MAX_STAGES * D3DTSS_MAX * sizeof(DWORD), 0xCBF29CE484222325ull);
+        fin.ts = r->ts + 1;
+    }
     /* The centre of the positions (x, y, z; pixels for XYZRHW). */
     r->c[0] = r->c[1] = r->c[2] = 0.0f;
     for (i = 0; i < nv; i++) {
@@ -323,7 +369,7 @@ void gdl_interp_record_draw(const GdlDraw *d, int same, const GdlStateView *sv)
     if (nv) {
         r->c[0] /= (float)nv, r->c[1] /= (float)nv, r->c[2] /= (float)nv;
     }
-    h = hash_bytes(&f->key_hash, 24, 0xCBF29CE484222325ull); /* key, rs and ts hashes */
+    h = hash_bytes(fin.h, 24, 0xCBF29CE484222325ull); /* key, rs and ts hashes */
     h = hash_bytes(&r->layout, sizeof(r->layout), h);
     h = hash_bytes(&r->gl_mode, sizeof(r->gl_mode), h);
     /* Textures and palettes by what they hold, not by object: the game
@@ -345,9 +391,6 @@ void gdl_interp_record_draw(const GdlDraw *d, int same, const GdlStateView *sv)
                          r->gl_mode};
         r->loose = hash_bytes(&r->layout, sizeof(r->layout), hash_bytes(g, sizeof g, 0xCBF29CE484222325ull));
     }
-    if (push_cmd(f, CMD_DRAW, f->draw.n))
-        f->draw.n++;
-    stats.t_record += SDL_GetPerformanceCounter() - t0;
 }
 
 /* A texture or palette is going away: recorded draws that use it can't be
@@ -357,6 +400,7 @@ void gdl_interp_forget(const void *res)
     int k, s;
     size_t i;
 
+    record_settle();
     for (k = 0; k < 2; k++)
         for (i = 0; i < frames[k].draw.n; i++)
             for (s = 0; s < GDL_MAX_STAGES; s++) {
@@ -836,6 +880,11 @@ static struct {
     size_t optr_cap;
     int *ohow;
     size_t ohow_cap;
+    /* The record's finish (job 3): draws [rdone, rto) of rf. */
+    Frame *rf;
+    size_t rdone, rto;
+    int rbusy;          /* a job 3 posted and not yet waited for */
+    uint64_t t_finish;  /* its time (ticks), the helper's own */
 } H;
 
 static int helper_main(void *arg)
@@ -855,6 +904,11 @@ static int helper_main(void *arg)
             break;
         if (H.job == 1) {
             vtable_build(H.older);
+        } else if (H.job == 3) {
+            uint64_t t0 = SDL_GetPerformanceCounter();
+            for (i = H.rdone; i < H.rto; i++)
+                record_finish(H.rf, i);
+            H.t_finish += SDL_GetPerformanceCounter() - t0;
         } else {
             for (i = 0; i < H.newer->draw.n; i++) {
                 const IDraw *b = &H.newer->draw.a[i];
@@ -897,6 +951,81 @@ static void helper_run(int job)
 static void helper_wait(void)
 {
     SDL_SemWait(H.done);
+}
+
+/* GDL_INTERP_HELPER=1 also finishes the records (2: the blending only). */
+static int record_helper_on(void)
+{
+    static int want = -1;
+    if (want < 0) {
+        const char *e = getenv("GDL_INTERP_HELPER");
+        want = !(e && e[0] == '2');
+    }
+    return want && helper_on();
+}
+
+/* The helper's batch done, if one was posted. */
+static void record_wait(void)
+{
+    if (H.rbusy) {
+        helper_wait();
+        H.rbusy = 0;
+        H.rdone = H.rto;
+    }
+}
+
+/* Every draw of frames[cur] recorded so far finished, and the helper idle:
+ * the pools may move, and the pairing may read the frame. */
+static void record_settle(void)
+{
+    Frame *f = &frames[cur];
+    record_wait();
+    if (H.rf != f) {
+        H.rf = f;
+        H.rdone = 0;
+    }
+    while (H.rdone < f->draw.n)
+        record_finish(f, H.rdone++);
+}
+
+/* A frame starts again from nothing (the helper is idle: settled). */
+static void record_forget_frame(void)
+{
+    H.rf = NULL;
+    H.rdone = H.rto = 0;
+}
+
+#define RECORD_BATCH 64
+
+/* After a draw is recorded: a batch to the helper when it's free, or at
+ * once without one. */
+static void record_kick(Frame *f)
+{
+    if (!record_helper_on()) {
+        if (H.rf != f) {
+            H.rf = f;
+            H.rdone = 0;
+        }
+        while (H.rdone < f->draw.n)
+            record_finish(f, H.rdone++);
+        return;
+    }
+    if (H.rf != f) {
+        record_wait();
+        H.rf = f;
+        H.rdone = 0;
+    }
+    if (H.rbusy) {
+        if (SDL_SemTryWait(H.done) != 0)
+            return; /* still on the last batch */
+        H.rbusy = 0;
+        H.rdone = H.rto;
+    }
+    if (f->draw.n - H.rdone >= RECORD_BATCH) {
+        H.rto = f->draw.n;
+        H.rbusy = 1;
+        helper_run(3);
+    }
 }
 
 /* The helper's vertices for newer draw i, once it has made them. */
@@ -1124,6 +1253,11 @@ int gdl_interp_frame_end(int ok, const D3DVIEWPORT8 *now_vp)
 
     if (!gdl_interp_on())
         return 0;
+    {
+        uint64_t t1 = SDL_GetPerformanceCounter();
+        record_settle();
+        stats.t_settle += SDL_GetPerformanceCounter() - t1;
+    }
     stats.frames++;
     if (ok && have_prev && gdl_glb_set_target(1) == 0) {
         made = render_between(getenv("GDL_INTERP_T") ? (float)atof(getenv("GDL_INTERP_T")) : 0.5f, now_vp);
@@ -1134,6 +1268,7 @@ int gdl_interp_frame_end(int ok, const D3DVIEWPORT8 *now_vp)
     have_prev = !frames[cur].bad;
     cur ^= 1;
     frame_reset(&frames[cur]);
+    record_forget_frame();
     return made;
 }
 
@@ -1175,10 +1310,12 @@ void gdl_interp_report_period(void)
     if (!stats.frames)
         return;
     ms = 1000.0 / (double)SDL_GetPerformanceFrequency() / (double)stats.frames;
-    printf("gdl: interpolate: per frame %.2f ms recording, %.2f pairing, %.2f vertex table, %.2f blending, "
+    printf("gdl: interpolate: per frame %.2f ms recording (+%.2f finishing it at the frame end, %.2f on the "
+           "helper), %.2f pairing, %.2f vertex table, %.2f blending, "
            "%.2f GL draws, %.2f in all at the frame end; %.0f draws, %.0f%% blended (%.0f%% by vertex), "
            "%.0f + %.0f vertices; %.0f GL submits taking %.2f ms\n",
-           (double)stats.t_record * ms, (double)stats.t_pair * ms, (double)stats.t_vtable * ms,
+           (double)stats.t_record * ms, (double)stats.t_settle * ms, (double)H.t_finish * ms,
+           (double)stats.t_pair * ms, (double)stats.t_vtable * ms,
            (double)stats.t_blend * ms, (double)stats.t_gl * ms, (double)stats.t_draw * ms,
            (double)stats.draws / (double)stats.frames,
            stats.draws ? 100.0 * (double)stats.blended / (double)stats.draws : 0.0,
@@ -1186,4 +1323,5 @@ void gdl_interp_report_period(void)
            (double)stats.verts / (double)stats.frames, (double)stats.verts_by_vertex / (double)stats.frames,
            (double)stats.gl_submits / (double)stats.frames, (double)stats.t_submit * ms);
     memset(&stats, 0, sizeof(stats));
+    H.t_finish = 0;
 }

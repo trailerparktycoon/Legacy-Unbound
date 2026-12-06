@@ -217,6 +217,12 @@ void gdl_title_restart(int code, const char *next)
          * from the Homebrew Menu"). */
         exit(0);
     }
+#elif defined(__ANDROID__)
+    /* The process is the app's (app_process), not a program to exec:
+     * until the app can start itself again, it closes (docs/android.md). */
+    printf("gdl: net: the game can't start itself again on Android yet; it closes\n");
+    fflush(stdout);
+    exit(code);
 #else
     gdl_platform_shutdown();
     if (gdl_main_argc > 0)

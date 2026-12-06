@@ -17,6 +17,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -70,6 +71,8 @@ func fail(w http.ResponseWriter, status int, msg string) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
+	case strings.HasPrefix(r.URL.Path, "/join/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		s.join(w, r) // invite links: not reports, so on while reports are off
 	case r.URL.Path == "/v1/challenge" && r.Method == http.MethodGet:
 		if !s.Enabled() {
 			fail(w, 503, "reports are off")

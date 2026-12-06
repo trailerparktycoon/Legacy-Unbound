@@ -37,6 +37,7 @@
 
 /* net.c's side (scratch: these go to include/gdl_net.h with the change). */
 extern int gdl_net_run_ahead, gdl_net_replaying, gdl_net_rollback_window;
+extern int gdl_net_catching_up; /* net.c */
 int gdl_wp_wanted(void); /* netstate_wp.c: GDL_WT_PROTECT */
 void gdl_pad_rumble_hold(int on); /* pad.c: replays send no rumble */
 /* dsound.c: a replay's sound starts the first run made already stay as
@@ -44,6 +45,10 @@ void gdl_pad_rumble_hold(int on); /* pad.c: replays send no rumble */
 void gdl_ds_frame_begin(uint64_t frame);
 void gdl_ds_replay_begin(uint64_t from, uint64_t live);
 void gdl_ds_replay_end(void);
+void gdl_smooth_shown(void);                         /* rollback_smooth.c: the pictures after a go-back */
+void gdl_smooth_cancel(void);
+void gdl_smooth_put_right(unsigned long long frame);
+void gdl_smooth_frame_end(int replayed);
 void gdl_ds_replay_stats(unsigned long long *first, unsigned long long *kept, unsigned long long *added,
                          unsigned long long *cut);
 extern uint64_t (*gdl_net_hash_at)(uint32_t frame);
@@ -108,6 +113,35 @@ static unsigned long long depth_hist[16];
 
 static unsigned rng_state = 12345;
 
+/* Resyncing (docs/rollback.md, "Resyncing") ------------------------------------
+ *
+ * Every CK_EVERY frames a main-loop frame end is copied whole into a
+ * checkpoint (netstate.c's full copy). It counts once every pad up to its
+ * frame turned out final with no go-back past it; a go-back past it drops
+ * it, and the next frame end takes another. The two newest that count are
+ * kept. When the host says this console's game differs (net.c), the game
+ * goes back to the newest one no later than the last frame whose hash
+ * matched and runs the frames since again, as a rollback's replay does, on
+ * the final pads. A checkpoint from before a load can't be gone back to
+ * (netstate.c refuses it), so a desync found soon after a load ends the
+ * session as before. GDL_ROLLBACK_CK=0 keeps none. */
+#define CK_EVERY 90u
+#define CKS 3 /* two that count and one waiting to */
+extern int gdl_net_resync_want;       /* net.c */
+extern uint32_t gdl_net_resync_from;
+void gdl_net_resync_result(int ok);
+void gdl_statehash_spoil(void);       /* statehash.c: GDL_NET_SPOIL (tests) */
+static struct {
+    unsigned char *buf;
+    size_t len;
+    uint64_t frame;
+    int state; /* 0 none, 1 taken (pads not all final yet), 2 counts */
+} ck[CKS];
+static size_t ck_cap;
+static int ck_on = -1;
+static uint64_t ck_due, spoil_at;
+static unsigned long long ck_taken, ck_dropped, resyncs, resync_fails;
+
 static unsigned rng(void)
 {
     rng_state = rng_state * 1103515245u + 12345u;
@@ -132,6 +166,9 @@ static void summary(void)
         printf("gdl: rollback: sounds: %llu started in frames' first runs; %llu starts and stops a replay made again left as they were, "
                "%llu new, %llu stopped at a replay's end\n", first, kept, added, cut);
     }
+    if (on == 2)
+        printf("gdl: rollback: resync checkpoints: %llu taken, %llu dropped by a go-back past them; %llu resyncs, "
+               "%llu with no checkpoint to go back to\n", ck_taken, ck_dropped, resyncs, resync_fails);
     fflush(stdout);
 }
 
@@ -320,11 +357,7 @@ static void setup(void)
         if (strchr(e, ':'))
             jitter = (unsigned)atoi(strchr(e, ':') + 1);
     }
-#ifdef __SWITCH__
-    window = 2;
-#else
-    window = 4;
-#endif
+    window = 4; /* the Switch too since its go-backs got cheaper (docs/rollback.md) */
     if (getenv("GDL_ROLLBACK_WINDOW") && atoi(getenv("GDL_ROLLBACK_WINDOW")) > 0)
         window = (unsigned)atoi(getenv("GDL_ROLLBACK_WINDOW"));
     if (window > GDL_NET_RING - 2)
@@ -420,6 +453,9 @@ static int go_back(uint64_t f, uint64_t upto)
     uint64_t back = pending - 1, oldest = f > GDL_NET_RING - 2 ? f - (GDL_NET_RING - 2) : 0, g;
     int ok = 0;
 
+    /* Where the frame shown has the characters, before the state goes
+     * back (rollback_smooth.c). */
+    gdl_smooth_shown();
     /* First find the pages written since the last save (a nested loop's
      * frames, a frame cut short): a checked save into the spare slot. A
      * page still taken for unwritten would keep this timeline's bytes. */
@@ -437,6 +473,7 @@ static int go_back(uint64_t f, uint64_t upto)
     if (!ok) {
         refused++;
         lost++;
+        gdl_smooth_cancel();
         if (refused <= 10)
             printf("gdl: rollback: frame %llu: can't go back before frame %llu: %s; the consoles will come apart\n",
                    (unsigned long long)f, (unsigned long long)pending, gdl_netstate_dwhy());
@@ -449,6 +486,12 @@ static int go_back(uint64_t f, uint64_t upto)
         gdl_mb_rewalk();
     further += pending - 1 - back;
     g = back + 1;
+    for (int i = 0; i < CKS; i++)
+        if (ck[i].state == 1 && ck[i].frame > back) {
+            ck[i].state = 0;
+            ck_dropped++;
+            ck_due = 0;
+        }
     /* The frames after it are another timeline's now: their slots go (a
      * frame number may come back as a nested loop's frame, not saved). */
     for (int i = 0; i < GDL_NET_RING - 1; i++)
@@ -469,6 +512,8 @@ static int go_back(uint64_t f, uint64_t upto)
     replay_drops = gdl_netstate_ddropped();
     gdl_netstate_skip_draw_now = replay_to && getenv("GDL_ROLLBACK_DRAW") == NULL; /* GDL_ROLLBACK_DRAW: replays drawn (debugging) */
     gdl_frame_replaying = replay_to != 0;
+    if (!replay_to)
+        gdl_smooth_cancel(); /* the frame runs again from its top: no frame shown to slide from */
     gdl_pad_rumble_hold(replay_to != 0);
     if (replay_to)
         gdl_ds_replay_begin(g, upto);
@@ -537,6 +582,146 @@ static void barrier(void)
     }
 }
 
+static void ck_take(uint64_t f)
+{
+    int slot = -1, counted = 0;
+
+    if (ck_on < 0) {
+        const char *e = getenv("GDL_ROLLBACK_CK");
+        ck_on = on == 2 && !(e && *e && atoi(e) == 0);
+        if (getenv("GDL_NET_SPOIL"))
+            spoil_at = strtoull(getenv("GDL_NET_SPOIL"), NULL, 10);
+    }
+    /* A console catching up (net.c, joining mid-game) can't be asked to
+     * resync until it plays: its checkpoints start then. */
+    if (!ck_on || f < ck_due || gdl_net_catching_up)
+        return;
+    for (int i = 0; i < CKS; i++) {
+        if (ck[i].state == 1)
+            return; /* one already waits for its pads */
+        counted += ck[i].state == 2;
+    }
+    /* A free one, else the oldest that counts (two stay). */
+    for (int i = 0; i < CKS && slot < 0; i++)
+        if (ck[i].state == 0)
+            slot = i;
+    if (slot < 0 || counted > 2) {
+        uint64_t oldest = UINT64_MAX;
+        for (int i = 0; i < CKS; i++)
+            if (ck[i].state == 2 && ck[i].frame < oldest) {
+                oldest = ck[i].frame;
+                slot = i;
+            }
+    }
+    if (slot < 0)
+        return;
+    {
+        /* The state grows as a level's pool fills: room for it, and a
+         * quarter more. */
+        size_t need = gdl_netstate_size();
+        if (need > ck_cap) {
+            size_t cap = need + need / 4;
+            for (int i = 0; i < CKS; i++) {
+                unsigned char *b = (unsigned char *)realloc(ck[i].buf, cap);
+                if (!b) {
+                    printf("gdl: rollback: no memory for resync checkpoints; a desync ends the session\n");
+                    ck_on = 0;
+                    return;
+                }
+                ck[i].buf = b;
+            }
+            ck_cap = cap;
+        }
+    }
+    ck[slot].state = 0;
+    ck[slot].len = gdl_netstate_save(ck[slot].buf, ck_cap);
+    if (!ck[slot].len) {
+        ck_due = f + CK_EVERY;
+        return;
+    }
+    ck[slot].frame = f;
+    ck[slot].state = 1;
+    ck_taken++;
+    if (getenv("GDL_ROLLBACK_LOG"))
+        printf("gdl: rollback: checkpoint of frame %llu taken (%zu bytes)\n", (unsigned long long)f, ck[slot].len);
+}
+
+/* Pads final up to `upto` with no go-back past a waiting checkpoint: it counts. */
+static void ck_confirm(uint64_t upto)
+{
+    for (int i = 0; i < CKS; i++)
+        if (ck[i].state == 1 && ck[i].frame <= upto && !pending) {
+            ck[i].state = 2;
+            ck_due = ck[i].frame + CK_EVERY;
+            if (getenv("GDL_ROLLBACK_LOG"))
+                printf("gdl: rollback: checkpoint of frame %llu counts\n", (unsigned long long)ck[i].frame);
+        }
+}
+
+/* net.c asked for a resync: back to the newest checkpoint no later than
+ * gdl_net_resync_from, then the frames to `f` again. 1 when it went back. */
+static int resync(uint64_t f)
+{
+    int best = -1;
+
+    for (int i = 0; i < CKS; i++)
+        if (ck[i].state == 2 && ck[i].frame <= gdl_net_resync_from && ck[i].frame < f &&
+            (best < 0 || ck[i].frame > ck[best].frame))
+            best = i;
+    if (best >= 0 && f - ck[best].frame > 200) {
+        printf("gdl: rollback: the checkpoint of frame %llu is too old to replay from\n",
+               (unsigned long long)ck[best].frame);
+        best = -1;
+    }
+    if (best >= 0 && gdl_netstate_restore(ck[best].buf, ck[best].len) != 0) {
+        printf("gdl: rollback: the checkpoint of frame %llu can't be restored (a load since)\n",
+               (unsigned long long)ck[best].frame);
+        best = -1;
+    }
+    if (best < 0) {
+        resync_fails++;
+        gdl_net_resync_result(0);
+        return 0;
+    }
+    {
+        uint64_t back = ck[best].frame;
+        printf("gdl: rollback: resync at %llu: back to the checkpoint of frame %llu, replaying %llu frames\n",
+               (unsigned long long)f, (unsigned long long)back, (unsigned long long)(f - back));
+        fflush(stdout);
+        /* What the walk wrote into the game's nodes, as go_back does. */
+        if (gdl_netstate_tracked() && !gdl_netstate_undo())
+            gdl_mb_rewalk();
+        for (int i = 0; i < GDL_NET_RING; i++)
+            if (gdl_netstate_dslot_frame(i))
+                gdl_netstate_ddrop(i);
+        for (int i = 0; i < HIST; i++)
+            if (saved_at[i] > back + 1)
+                saved_at[i] = 0;
+        /* A slot of the checkpoint's state, for a replay that has to run
+         * again (a page first written in it) to start from. */
+        saved_at[back % HIST] =
+            gdl_netstate_dsave((int)(back % (GDL_NET_RING - 1)), 0) == 0 ? back + 1 : 0;
+        for (int i = 0; i < CKS; i++)
+            if (ck[i].frame > back)
+                ck[i].state = 0;
+        ck_due = 0;
+        pending = 0;
+        resyncs++;
+        replay_to = f > back ? f : 0;
+        replay_from = back;
+        replay_drops = gdl_netstate_ddropped();
+        gdl_netstate_skip_draw_now = replay_to && getenv("GDL_ROLLBACK_DRAW") == NULL;
+        gdl_frame_replaying = replay_to != 0;
+        gdl_pad_rumble_hold(replay_to != 0);
+        if (replay_to)
+            gdl_ds_replay_begin(back + 1, f);
+        gdl_ds_frame_begin(back + 1);
+        gdl_net_replaying = replay_to != 0;
+    }
+    gdl_net_resync_result(1);
+    return 1;
+}
+
 void gdl_rollback_frame(uint64_t f)
 {
     uint64_t now_known, g;
@@ -547,6 +732,7 @@ void gdl_rollback_frame(uint64_t f)
     gdl_debug_item_chain(f);
     if (!on || session_off())
         return;
+    gdl_smooth_frame_end(gdl_frame_replaying);
     gdl_ds_frame_begin(f + 1); /* the frame after this one: its sounds' frame */
     /* Only a main loop frame end can be gone back to (in gameplay, or one
      * leaving it for a menu or a load): the frames of a loop nested in the
@@ -605,6 +791,7 @@ void gdl_rollback_frame(uint64_t f)
         replay_to = 0;
         gdl_netstate_skip_draw_now = 0;
         gdl_frame_replaying = 0;
+        gdl_smooth_put_right(f);
         gdl_pad_rumble_hold(0); /* the motors as the replays left them */
         gdl_ds_replay_end();
         gdl_ds_frame_begin(f + 1);
@@ -634,7 +821,15 @@ void gdl_rollback_frame(uint64_t f)
     }
     if (main_end) {
         head = f;
+        if (spoil_at && f == spoil_at && on == 2) {
+            printf("gdl: rollback: GDL_NET_SPOIL: frame %llu's state spoiled on purpose\n", (unsigned long long)f);
+            gdl_statehash_spoil();
+        }
+        if (on == 2 && gdl_net_resync_want && resync(f))
+            return; /* the frames since the checkpoint run again first */
         saved_at[f % HIST] = gdl_netstate_dsave((int)(f % (GDL_NET_RING - 1)), 0) == 0 ? f + 1 : 0;
+        if (on == 2)
+            ck_take(f);
     }
     if (on == 2) {
         /* Outside the main loop's frame the session runs in lockstep; back
@@ -668,6 +863,8 @@ void gdl_rollback_frame(uint64_t f)
             }
         known = now_known;
     }
+    if (on == 2 && !pending)
+        ck_confirm(known);
     if (!pending)
         return;
     if (main_end) {

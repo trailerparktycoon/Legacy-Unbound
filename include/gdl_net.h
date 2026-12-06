@@ -91,6 +91,7 @@ typedef struct GdlNetListed {
     char code[8];
     int players, max_players, in_game, locked, difficulty, mp_mode;
     unsigned name[3];
+    int ping_ms; /* about this console's round trip to the room's host through the server; 0 unknown */
 } GdlNetListed;
 enum { GDL_NET_BROWSE_ASKING, GDL_NET_BROWSE_LISTED, GDL_NET_BROWSE_FAILED };
 typedef struct GdlNetBrowse {

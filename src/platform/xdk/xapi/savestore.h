@@ -58,6 +58,17 @@ int gdl_store_own_prefs(unsigned char prefs[GDL_PREFS_SIZE]);
  * that a new character goes over it. 0, or -1 for a set that isn't whole
  * and well formed. */
 int gdl_store_load(const unsigned char *set, size_t len, unsigned seat);
+/* The same for a console joining mid-game (net.c, "Joining mid-game"):
+ * the session's set from its start, where this seat may hold a player's
+ * who has since left; nothing of this seat is its own until
+ * gdl_store_seat_set gives it its characters. */
+int gdl_store_load_late(const unsigned char *set, size_t len, unsigned seat);
+/* A player arriving mid-game: seat's U:\ replaced by these n records (as
+ * gdl_store_mine gave them, seat and slot each the player's). On the
+ * console whose seat it is they must be exactly its own, as gdl_store_load
+ * checks, and its slots are its own from then on. 0, or -1 with nothing
+ * changed. */
+int gdl_store_seat_set(unsigned seat, const unsigned char *recs, int n);
 
 int gdl_store_active(void);
 /* Whose U:\ the game sees: player `plyr` (0 to 3, the player's seat), or

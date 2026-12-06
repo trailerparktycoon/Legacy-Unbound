@@ -1657,6 +1657,9 @@ int gdl_wp_set_regions(const GdlNetRegion *r, int n);
 void gdl_wp_interval(void);
 void gdl_wp_interval_held(void);
 void gdl_wp_open_all_held(void);
+void gdl_wp_open_range_held(uintptr_t a, size_t n);
+/* GDL_WT_OPEN_ALL=1: a restore opens every page first, as before (A/B). */
+static int wp_open_all = -1;
 void gdl_wp_lock(void);
 void gdl_wp_unlock(void);
 
@@ -1723,6 +1726,8 @@ static void undo_put(uintptr_t page, const void *data)
             continue;
         a = page > lo ? page : lo;
         b = page + 4096 < hi ? page + 4096 : hi;
+        if (a < b && !wp_open_all)
+            gdl_wp_open_range_held(a, b - a);
         if (a < b)
             copy_around_holes((void *)a, (const unsigned char *)data + (a - page), a, b - a);
     }
@@ -1787,8 +1792,52 @@ static void uv_check(int slot)
     }
 }
 
+/* GDL_WT_STATS=1: where the undo slots' saves and restores spend their
+ * time, every 300 saves. */
+static uint64_t ticks(void);
+static double tick_us(uint64_t t);
+static int wts_on = -1;
+static uint64_t wts_t[8], wts_n[3], wts_host;
+enum { WTS_HOST, WTS_CUT, WTS_SAVE, WTS_OPEN, WTS_BACK, WTS_RHOST, WTS_RIV, WTS_RESTORE };
+
+static uint64_t wts_now(void)
+{
+    if (wts_on < 0) {
+        const char *e = getenv("GDL_WT_STATS");
+        wts_on = e && atoi(e) > 0;
+    }
+    return wts_on ? ticks() : 0;
+}
+
+static void wts_report(void)
+{
+    double f = tick_us(1000000) / 1000.0 / 1000000.0;
+    unsigned long long logged = 0, lost = 0, faults = 0, foreign = 0;
+    static unsigned long long logged0, faults0;
+    void gdl_wp_stats(unsigned long long *faults, unsigned long long *foreign);
+    gdl_wt_undo_stats(&logged, &lost);
+    gdl_wp_stats(&faults, &foreign);
+    printf("gdl: wt stats: %llu saves: %.3f ms each (host blocks %.3f, %.0f KB; cut and protection %.3f); "
+           "%llu restores: %.3f ms each (opening %.3f, pages back %.3f, host blocks %.3f, new interval %.3f); "
+           "%.1f pages logged and %.1f faults a save\n",
+           (unsigned long long)wts_n[0], wts_t[WTS_SAVE] * f / (wts_n[0] ? wts_n[0] : 1),
+           wts_t[WTS_HOST] * f / (wts_n[0] ? wts_n[0] : 1), wts_host / 1024.0 / (wts_n[0] ? wts_n[0] : 1),
+           wts_t[WTS_CUT] * f / (wts_n[0] ? wts_n[0] : 1), (unsigned long long)wts_n[1],
+           wts_t[WTS_RESTORE] * f / (wts_n[1] ? wts_n[1] : 1), wts_t[WTS_OPEN] * f / (wts_n[1] ? wts_n[1] : 1),
+           wts_t[WTS_BACK] * f / (wts_n[1] ? wts_n[1] : 1), wts_t[WTS_RHOST] * f / (wts_n[1] ? wts_n[1] : 1),
+           wts_t[WTS_RIV] * f / (wts_n[1] ? wts_n[1] : 1), (double)(logged - logged0) / (wts_n[0] ? wts_n[0] : 1),
+           (double)(faults - faults0) / (wts_n[0] ? wts_n[0] : 1));
+    logged0 = logged;
+    faults0 = faults;
+    memset(wts_t, 0, sizeof wts_t);
+    memset(wts_n, 0, sizeof wts_n);
+    wts_host = 0;
+    fflush(stdout);
+}
+
 static int undo_save(int slot, int flags)
 {
+    uint64_t w0 = wts_now(), w1;
     Slot *s = &ring[slot];
     size_t host = 0;
     (void)flags;
@@ -1802,6 +1851,7 @@ static int undo_save(int slot, int flags)
             host += dz.reg[i].len;
     if (!slot_room(s, (uint32_t)(host / PAGE + 1)))
         return -1;
+    w1 = wts_now();
     {
         size_t at = 0;
         for (int i = 0; i < dz.nreg; i++)
@@ -1809,6 +1859,12 @@ static int undo_save(int slot, int flags)
                 memcpy(s->data + at, dz.reg[i].addr, dz.reg[i].len);
                 at += dz.reg[i].len;
             }
+    }
+    if (wts_on > 0) {
+        uint64_t w2 = wts_now();
+        wts_t[WTS_HOST] += w2 - w1;
+        wts_host += host;
+        w1 = w2;
     }
     if (gdl_wp_on()) {
         /* The cut and the new interval's protection at once: no store
@@ -1820,6 +1876,8 @@ static int undo_save(int slot, int flags)
     } else {
         s->seq = gdl_wt_undo_cut();
     }
+    if (wts_on > 0)
+        wts_t[WTS_CUT] += wts_now() - w1;
     s->gen = ud.gen;
     s->npages = 0;
     s->port_len = (uint32_t)port_save(s->port);
@@ -1829,11 +1887,17 @@ static int undo_save(int slot, int flags)
     if (uv_on())
         uv_save(slot);
     cz_undo_protect();
+    if (wts_on > 0) {
+        wts_t[WTS_SAVE] += wts_now() - w0;
+        if (++wts_n[0] >= 300)
+            wts_report();
+    }
     return 0;
 }
 
 static int undo_restore(int slot, int flags)
 {
+    uint64_t w0, w1;
     Slot *s = &ring[slot];
     cz_pause();
     if (!s->valid || s->gen != ud.gen || !undo_fits() || !gdl_wt_undo_has(s->seq)) {
@@ -1843,13 +1907,31 @@ static int undo_restore(int slot, int flags)
         return GDL_NET_REFUSED;
     }
     keep_take();
+    w0 = wts_now();
+    if (wp_open_all < 0) {
+        const char *e = getenv("GDL_WT_OPEN_ALL");
+        wp_open_all = e && atoi(e) > 0;
+    }
     if (gdl_wp_on()) {
         gdl_wp_lock();
-        gdl_wp_open_all_held(); /* the pages go back by plain copies */
+        /* The pages go back by plain copies: undo_put opens each it puts
+         * back (and keep_put's fields below), or all of them at once. */
+        if (wp_open_all)
+            gdl_wp_open_all_held();
+        if (wts_on > 0) {
+            w1 = wts_now();
+            wts_t[WTS_OPEN] += w1 - w0;
+        }
         gdl_wt_undo_back(s->seq, undo_put);
         gdl_wp_unlock();
     } else {
+        w1 = w0;
         gdl_wt_undo_back(s->seq, undo_put);
+    }
+    if (wts_on > 0) {
+        uint64_t w2 = wts_now();
+        wts_t[WTS_BACK] += w2 - w1;
+        w1 = w2;
     }
     {
         size_t at = 0;
@@ -1859,13 +1941,30 @@ static int undo_restore(int slot, int flags)
                 at += dz.reg[i].len;
             }
     }
+    if (gdl_wp_on() && !wp_open_all) {
+        gdl_wp_lock();
+        for (int i = 0; i < keep.n; i++)
+            gdl_wp_open_range_held((uintptr_t)keep.f[i], sizeof *keep.f[i]);
+        gdl_wp_unlock();
+    }
     keep_put();
     if (!(flags & GDL_NET_MEMORY_ONLY)) {
         port_restore(s->port, s->port_len);
         gdl_clock_set_frame(s->frame);
     }
     ud.restores++;
+    if (wts_on > 0) {
+        uint64_t w2 = wts_now();
+        wts_t[WTS_RHOST] += w2 - w1;
+        w1 = w2;
+    }
     gdl_wp_interval(); /* the new interval, from the restored state */
+    if (wts_on > 0) {
+        uint64_t w2 = wts_now();
+        wts_t[WTS_RIV] += w2 - w1;
+        wts_t[WTS_RESTORE] += w2 - w0;
+        wts_n[1]++;
+    }
     if (uv_on())
         uv_check(slot);
     cz_undo_protect();
@@ -2162,6 +2261,7 @@ extern uint64_t gdl_swap_ticks[4]; /* platform.c, SDL performance counter ticks 
 extern uint64_t gdl_gpu_wait_us;   /* platform.c */
 uint64_t gdl_tick_spin_take(void); /* timer.c */
 extern uint64_t SDL_GetPerformanceFrequency(void);
+extern uint64_t SDL_GetPerformanceCounter(void);
 static uint64_t wait_swap0, wait_gpu0, wait_rt0, last_end;
 static double wait_sum[4]; /* spin, GPU, swap, render thread: ms over the report's frames */
 static unsigned bench_k = 4;
@@ -3061,6 +3161,31 @@ void gdl_netstate_frame(uint64_t frame)
         }
         if (every_n)
             gdl_netstate_skip_draw_now = lbl_00BCDF8C == 9 && (frame + 1) % (unsigned)every_n != 0;
+    }
+    /* A netplay console catching up (net.c, docs/netplay.md "Catching up")
+     * runs the session's gameplay frames without drawing them, silent. */
+    {
+        extern int gdl_net_catching_up;
+        extern volatile int gdl_audio_mute;
+        extern int gdl_frame_unshown; /* platform.c */
+        static int was;
+        static uint64_t shown;
+        gdl_audio_mute = gdl_net_catching_up;
+        gdl_frame_unshown = 0;
+        if (gdl_net_catching_up) {
+            gdl_netstate_skip_draw_now = lbl_00BCDF8C == 9;
+            /* Four pictures a second, for the notice; the rest aren't
+             * drawn or swapped at all. */
+            if (lbl_00BCDF8C == 9) {
+                uint64_t t = SDL_GetPerformanceCounter();
+                if (t - shown < SDL_GetPerformanceFrequency() / 4)
+                    gdl_frame_unshown = 1;
+                else
+                    shown = t;
+            }
+        } else if (was)
+            gdl_netstate_skip_draw_now = 0;
+        was = gdl_net_catching_up;
     }
     if (test_mode)
         test_frame(frame, lbl_00BCDF8C == 9);

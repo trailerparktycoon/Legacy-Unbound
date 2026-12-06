@@ -452,6 +452,9 @@ def base_env(a, d, frames, p):
         "GDL_STATEHASH_EVERY": "1", "GDL_FRAMES": str(frames), "GDL_LOG": os.path.join(d, "gdl.log"),
         "GDL_START_WAVE": p["wave"], "GDL_NO_DAMAGE": str(p["no_damage"]), "GDL_MOVIES": "0",
         "GDL_START_SCREEN": "0", "GDL_WATCHDOG": "60",
+        # A desync is what the trials hunt: no resync puts it right first
+        # (docs/rollback.md, "Resyncing").
+        "GDL_NET_RESYNC": "0",
     })
     for kv in getattr(a, "env", None) or []:
         k, v = kv.split("=", 1)

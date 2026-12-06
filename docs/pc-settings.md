@@ -479,11 +479,43 @@ mean includes level loads, which take longer frames.
 - A windowed run keeps normal process priority; only headless runs drop
   to below normal, to share the PC with builds. At below normal a busy
   machine could hold the game thread past its frame.
-- The wait is a busy wait on the tick count and keeps most of one core
-  (0.8-0.9) busy. Sleeping through the early part of each frame (a high-resolution
-  waitable timer, then spinning the last 2.5 ms) cut that to 0.1-0.6
-  cores, but on the busy PC the rate fell to 26-27 fps (99% of frames
-  under 62-100 ms), so the busy wait stays.
+- The game's wait for its 34 ticks (MBEndFrame) sleeps through most of
+  the frame on a PC, Mac or Linux (`GDL_FRAME_SLEEP`, default 1 there;
+  never on the Switch or Android). The game tells the tick count the
+  count it waits for (src/game/patches.txt), and the tick count sleeps
+  until a margin before it, on a high-resolution waitable timer on
+  Windows and nanosleep elsewhere; the game's own loop spins the margin.
+  The margin follows the host: the worst a sleep woke late lately plus
+  0.3 ms (at most 4 ms, 10 ms on a Mac), so a machine whose sleeps run
+  late spins more instead of ending frames late. With 60 fps on, a sleep also ends for
+  the held picture half way. `GDL_FRAME_SLEEP=0` spins the whole wait
+  as the game did, which kept most of a core (0.8-0.9) busy.
+  `GDL_FRAME_STATS=1` prints a "frame wait" line: the process's CPU use
+  in cores, the time slept a frame and the margin now.
+
+  Measured on the PC (64-bit build, headless, real clock, four bots in
+  A1, 60 fps on, 1,800 frames, the PC otherwise about a quarter busy),
+  without and with the sleep: CPU 103% of a core against 19-23%; 29.4
+  fps and 58.8 pictures a second both ways; worst frame after the first
+  600 frames 35.3 ms against 36.5 ms, worst gap between pictures 18.9
+  against 19.9 ms. Slept 28-29 ms a frame in 2.7 sleeps, margin 0.7-0.9
+  ms. With 60 fps off: CPU 9%, slept 31.5 ms a frame. An earlier try
+  (11-16) that slept the early part and spun the last 2.5 ms fell to
+  26-27 fps on a PC about 85% busy; it ran at normal priority with a
+  fixed margin. The same A/B with the PC loaded to 84%: 29.4 fps both
+  ways; with the sleep one frame of 600 took 65 ms (two gaps between
+  pictures over 25 ms), spinning the worst was 43.5 ms. Headless runs drop
+  to below normal priority, so a window at normal priority fares better.
+
+  On the Mac (Apple Silicon, same run, headless 1,800 frames and
+  windowed 1,500): a headless nanosleep wakes 4-7 ms late (macOS
+  coalesces the timers of an app not in front), so at a 4 ms cap the
+  frames ran 37.3 ms (26.8 fps); at 10 ms, 29.4 fps, CPU 23% of a core
+  (spinning: 29.4 fps, 103%). Windowed the margin stays at 2.3 ms: 0
+  vblanks missed in 600, worst picture 35.3 ms, CPU 32-35% (spinning:
+  105-107%). A time-constraint thread policy woke on time headless (18-21%)
+  but under a full CPU load missed 60-300 vblanks in 600 windowed, so the
+  wider margin it is.
 - `GDL_FRAME_STATS=1` prints the wall time between frames at the stop:
   mean, fps, median, 99th percentile, min and max, in 0.5 ms steps.
 - `GDL_DRAW_STATS=1` prints, every 300 frames, where a frame's drawing
@@ -499,7 +531,8 @@ mean includes level loads, which take longer frames.
   draw code (docs/render-thread.md). Off by default on the PC, on by
   default on the Switch (`render_thread` under `[switch]` in gdl.ini).
   With it and interpolation, a helper thread blends the in-between
-  picture's vertices (`GDL_INTERP_HELPER=0` turns it off), and
+  picture's vertices and finishes recording its draws
+  (`GDL_INTERP_HELPER=0` turns it off, `=2` records on the render thread), and
   `GDL_RT_STATS=1` reports where the render thread's time goes. `GDL_PROFILE=1` (the
   64-bit Windows build) prints a sampling profile of the game's thread at
   the stop.

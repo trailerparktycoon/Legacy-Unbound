@@ -128,6 +128,31 @@ extern "C" int gdl_xbox_main(void) // the Xbox's main (src/game/patches.txt, ent
     g3derror err = g_3dhal.InitializeDisplay(640, 480, 32, 24, 8);
 >>>
 
+# MBEndFrame spins on the tick count until the frame's 34 ticks are up.
+# Told the count it waits for, the tick count sleeps through most of that
+# wait on a PC, Mac or Linux (GDL_FRAME_SLEEP, src/platform/xdk/xapi/
+# timer.c), and the loop spins the rest as before. On the Switch the call
+# does nothing.
+@@ src/code/mb/mb_main.cpp
+<<<
+    while (pbFrameTime - LastFrame < 0x22)
+        pbPulseTime();
+===
+    gdl_timer_frame_wait(LastFrame + 0x22);
+    while (pbFrameTime - LastFrame < 0x22)
+        pbPulseTime();
+>>>
+@@ src/code/mb/mb_main.cpp
+<<<
+extern "C" void MBEndFrame(void)
+{
+===
+extern "C" void gdl_timer_frame_wait(unsigned int target); // timer.c (src/game/patches.txt)
+
+extern "C" void MBEndFrame(void)
+{
+>>>
+
 # A debug start wave for 64-bit builds (the Switch and pc64), off unless
 # GDL_START_WAVE is set: in the environment on pc64, in env.txt on the
 # Switch (docs/switch.md). On the first init_next_level, while the Tower is
@@ -1682,4 +1707,34 @@ int PlayerWriteSaveFile(int player, int file);
 int PlayerLoadSaveFile(int player, int file);
 int PlayerWriteSaveFile(int player, int file);
 int gdl_store_slot_level(int plyr, int slot, int level); /* savestore.c */
+>>>
+
+# Rollback's picture smoothing (src/game/rollback_smooth.c, docs/rollback.md
+# "Pictures after a go-back"): after a go-back a character the replays moved
+# is drawn where the frame before showed it, sliding into place over the
+# next frames. Only the matrix it is drawn with moves, a copy: sDrawGeom
+# takes its Local2Cam from it before pbDrawObject returns, and nothing the
+# game keeps is written.
+@@ src/code/mb/pb_objects.c
+<<<
+int pbDrawObject(float (*mtx)[4], struct mbnode *node, unsigned int *buffer)
+{
+===
+typedef float GdlMat4[4];
+GdlMat4 *gdl_rollback_draw_matrix(GdlMat4 *mtx, struct mbnode *node, GdlMat4 *tmp); /* src/game/rollback_smooth.c */
+
+int pbDrawObject(float (*mtx)[4], struct mbnode *node, unsigned int *buffer)
+{
+    float gdl_smat[4][4];
+>>>
+@@ src/code/mb/pb_objects.c
+<<<
+    if (node->index == 0)
+        return 0;
+    model = node->index >> 16;
+===
+    if (node->index == 0)
+        return 0;
+    mtx = gdl_rollback_draw_matrix(mtx, node, gdl_smat);
+    model = node->index >> 16;
 >>>

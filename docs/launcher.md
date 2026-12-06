@@ -53,11 +53,23 @@ The launcher only adds friendly labels and choices for each setting
 (`rows` and `c_pad` in `launcher/launcher_gui.c`); a setting the table
 doesn't know is left out.
 
+## Invite links
+
+A release launcher is the handler for `legacy-unbound://join/CODE` links
+(docs/online.md, "Invite links"): started with one, it starts the game
+straight into that room with no window, or shows why it couldn't (no game
+files, say). On a Mac the link arrives while the window opens and does the
+same. It registers itself when its window opens (Windows: per-user
+registry; Linux: a hidden .desktop file and `xdg-mime`; macOS: the app's
+Info.plist), only if another launcher or none has the links.
+
 ## Without a window
 
 ```
 gdl-launcher --cli paths                 the launcher, root, game files, gdlboot.exe, gdl.ini
 gdl-launcher --cli hw                    the screen, graphics card and what vsync gives there
+gdl-launcher --cli links [on|off]        which launcher opens invite links; make it this one, or none
+gdl-launcher --cli invite <link>         the room an invite link names (starts nothing)
 gdl-launcher --cli get video.vsync       a setting, by section.key or GDL_ name
 gdl-launcher --cli set video.vsync 1
 gdl-launcher --cli play                  starts the game and waits; its exit code
@@ -72,7 +84,8 @@ gdl-launcher --cli update check | apply  a newer release, and installing it ([up
 for a fixed typical PC with default settings. The states are `home`,
 `home-modal`, `home-update`, `home-update-notify`, `home-update-notes`,
 `home-update-notes-notify`, `home-updating`, `graphics`, `graphics-open`, `controls`,
-`controls-capture`, `controls-pad`, `controls-pad-open`, `hd` and
+`controls-capture`, `controls-pad`, `controls-pad-open`, `hd`,
+`hd-fetching` (Make HD textures getting the upscaler first),
 `hd-building` and `review`; `seconds`
 picks the time of day (one day is 48 s: 10 is night, 21 dawn, 30 midday).
 The `launcher_screenshots` test renders them all. `GDL_LAUNCHER_DISPLAY_FONT=<file.ttf>`

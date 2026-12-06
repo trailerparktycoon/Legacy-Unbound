@@ -5,8 +5,10 @@
  * letterboxed into the window. */
 #include "launcher_gui.h"
 
+#include "gdl_invite.h"
 #include "gdl_platform.h"
 #include "launcher_core.h"
+#include "lc_links.h"
 #include "lc_update.h"
 #include "texpack_build.h"
 #include "texpack_review.h"
@@ -866,7 +868,10 @@ static void page_home(UiCanvas *c)
     button(c, ID_TO_GRAPHICS, x + 162, y, w, 56, "Graphics", 0, 16);
     upd_banner(c, x + 162 + w + 12, y, LW - 40 - (x + 162 + w + 12), 56);
     y += 56 + 18;
-    card(c, ID_CARD + 0, x, y, cw, "Game files", lc_has_disc() ? lc_disc_where() : "Not found yet: click for how",
+    card(c, ID_CARD + 0, x, y, cw, "Game files",
+         lc_has_disc()          ? lc_disc_where()
+         : lc_disc_video_only() ? "Only VIDEO_TS: click for why"
+                                : "Not found yet: click for how",
          lc_has_disc() ? 1 : -1);
     card(c, ID_CARD + 1, x + cw + 12, y, cw, "Game build", exe[0] ? exe : "Not built yet: click for how",
          exe[0] ? 1 : -1);
@@ -1084,6 +1089,9 @@ static TpBuildOpts hd_opts;
 static TpProgress hd_pr;
 static char hd_err[512];
 static volatile int hd_fetch_cancel, hd_fetch_done, hd_fetch_ok;
+/* One click makes the textures (LU issue #2): a build that needs the
+ * upscaler gets it first, then starts. 1 + the card waiting on it, or 0. */
+static int hd_then;
 static volatile int hd_copy_done = 1, hd_copy_ok;
 static char hd_copy_err[256];
 
@@ -1091,6 +1099,32 @@ static char hd_copy_err[256];
  * (tr_choices_target). Players never see them; with --dev the model and
  * the review show, and in a checkout they edit the shipped file itself. */
 static int launcher_dev;
+
+static const char *notice_title, *notice_text;
+
+void launcher_gui_set_notice(const char *title, const char *text)
+{
+    notice_title = title;
+    notice_text = text;
+}
+
+/* An invite link opened while the window is up (macOS hands links to the
+ * app as SDL_DROPFILE, with the link as the "file"): straight into its
+ * room. Anything else dropped is left alone. */
+static void invite_dropped(const char *what)
+{
+    char code[7];
+    static char err[600];
+    if (!gdl_invite_parse(what, code))
+        return;
+    printf("launcher: invite link: room %s\n", code);
+    if (lc_invite_play(code, err, sizeof err) != 0) {
+        modal_open("The invite didn't open the game", err, NULL, NULL);
+        return;
+    }
+    st.launched = 1;
+    st.quit = 1;
+}
 
 void launcher_gui_set_dev(int on)
 {
@@ -1181,6 +1215,19 @@ static int SDLCALL hd_copy_thread(void *u)
     return 0;
 }
 
+static void hd_fetch_start(void)
+{
+    SDL_Thread *th;
+
+    hd_fetch_done = hd_fetch_cancel = 0;
+    hd_then = 0;
+    th = SDL_CreateThread(hd_fetch_thread, "fetch", NULL);
+    if (th) {
+        SDL_DetachThread(th);
+        st.hd_fetching = 1;
+    }
+}
+
 static void hd_start(int nx)
 {
     SDL_Thread *th;
@@ -1215,8 +1262,10 @@ static void hd_start(int nx)
     if (nx && st.hd_count[0] > 0 && st.hd_scale[0] == 4)
         hd_opts.from_pack = lc_hd_pack(0);
     else if (!tp_upscaler_exe(lc_upscaler_dir())[0]) {
-        modal_open("Get the upscaler first", "Building from the disc needs the upscaler: click Get the upscaler.",
-                   NULL, NULL);
+        /* Get it first; hd_poll starts this build when it's in. */
+        if (!st.hd_fetching)
+            hd_fetch_start();
+        hd_then = st.hd_fetching ? 1 + nx : 0;
         return;
     }
     th = SDL_CreateThread(hd_build_thread, "texpack", NULL);
@@ -1274,19 +1323,17 @@ static void hd_click(int id)
                          hd_pick_use, hd_use_x, hd_use_y, 120, 32);
         break;
     case ID_HD_FETCH:
-        if (!st.hd_fetching) {
-            SDL_Thread *th;
-            hd_fetch_done = hd_fetch_cancel = 0;
-            th = SDL_CreateThread(hd_fetch_thread, "fetch", NULL);
-            if (th) {
-                SDL_DetachThread(th);
-                st.hd_fetching = 1;
-            }
-        }
+        if (!st.hd_fetching)
+            hd_fetch_start();
         break;
     case ID_HD_BUILD_PC: hd_start(0); break;
     case ID_HD_BUILD_NX: hd_start(1); break;
-    case ID_HD_CANCEL: hd_pr.cancel = 1; break;
+    case ID_HD_CANCEL:
+        if (st.hd_fetching)
+            hd_fetch_cancel = 1;
+        else
+            hd_pr.cancel = 1;
+        break;
     case ID_HD_FOLDER:
         snprintf(dir, sizeof dir, "%s", lc_hd_pack(1));
         n = strlen(dir);
@@ -1336,10 +1383,14 @@ static void hd_poll(void)
                          "%d textures at 2x, %s. Copy the switch folder inside switch-sd to the root of the "
                          "SD card (Open the folder shows it)%s. The game finds the pack there by itself.",
                          hd_pr.textures, size, st.sd_drive[0] ? ", or click Copy to the SD card" : "");
-            else
+            else {
+                /* The player asked for them: a pack made is a pack used. */
+                if (SDL_strcasecmp(saved("GDL_HD_TEXTURES"), "off") == 0)
+                    save("GDL_HD_TEXTURES", c_hd_use[0].value);
                 snprintf(msg, sizeof msg, "%d textures at 4x, %s. The game uses them from its next start.",
                          hd_pr.textures, size);
-            modal_open(st.hd_nx ? "The Switch's pack is ready" : "HD textures are ready", msg, NULL, NULL);
+            }
+            modal_open(st.hd_nx ? "The Switch's pack is ready" : "HD textures are on", msg, NULL, NULL);
         } else if (hd_pr.result < 0) {
             modal_open("The build stopped", hd_pr.err, NULL, NULL);
         } else {
@@ -1347,10 +1398,15 @@ static void hd_poll(void)
         }
     }
     if (st.hd_fetching && hd_fetch_done) {
+        int then = hd_then;
         st.hd_fetching = 0;
-        if (hd_fetch_ok)
-            toast(st.hd_count[0] > 0 ? "The upscaler is ready."
-                                     : "The upscaler is ready. Next: Build for this " LC_HERE ".");
+        hd_then = 0;
+        if (hd_fetch_ok && then)
+            hd_start(then - 1); /* the build the click asked for */
+        else if (hd_fetch_ok)
+            toast("The upscaler is ready.");
+        else if (hd_fetch_cancel)
+            toast("Stopped. Nothing was changed.");
         else
             modal_open("The download stopped", hd_err, NULL, NULL);
     }
@@ -1379,7 +1435,9 @@ static void progress_bar(UiCanvas *c, float x, float y, float w, double f)
 static void hd_card(UiCanvas *c, int nx, float x, float y, float w, float h)
 {
     char line[200], size[32];
-    int busy = st.hd_building && st.hd_nx == nx, other = st.hd_building && st.hd_nx != nx;
+    int fetching = st.hd_fetching && hd_then == 1 + nx;
+    int busy = (st.hd_building && st.hd_nx == nx) || fetching;
+    int other = (st.hd_building && st.hd_nx != nx) || (st.hd_fetching && !fetching);
     float by = y + h - 16 - 40;
 
     ui_round_rect(c, x, y, w, h, 12, CARD);
@@ -1392,10 +1450,7 @@ static void hd_card(UiCanvas *c, int nx, float x, float y, float w, float h)
         ui_text(c, UI_BOLD, 13, x + 34, y + 52, TEXT, line);
     } else {
         ui_circle(c, x + 22.5f, y + 47, 4.5f, DIM);
-        /* The upscaler alone changes nothing in the game: point at the build. */
-        ui_text(c, UI_BOLD, 13, x + 34, y + 52, TEXT2,
-                !nx && !st.typical && tp_upscaler_exe(lc_upscaler_dir())[0] ? "Not built yet. Next: Build for this " LC_HERE
-                                                                        : "Not built yet");
+        ui_text(c, UI_BOLD, 13, x + 34, y + 52, TEXT2, "Not built yet");
     }
     if (nx)
         ui_text_wrap(c, UI_REGULAR, 12, x + 18, y + 76, w - 36, 17, MUTED,
@@ -1413,7 +1468,15 @@ static void hd_card(UiCanvas *c, int nx, float x, float y, float w, float h)
         ui_text(c, UI_REGULAR, 13, x + 18, y + 169, TEXT2, "In the game");
         field(c, ID_HD_USE, hd_use_x, hd_use_y, 120, 32, off ? "Off" : "On", 0, st.drop_ch == c_hd_use);
     }
-    if (busy) {
+    if (fetching) {
+        /* The first step of a build: no size to show, so a bar that moves. */
+        double f = st.t * 0.25 - (int)(st.t * 0.25);
+        ui_text(c, UI_REGULAR, 12, x + 18, by + 10, TEXT2, "Getting the upscaler first (about 80 MB)");
+        ui_round_rect(c, x + 18, by + 22, w - 36 - 96, 8, 4, LINE);
+        ui_round_rect(c, x + 18 + (float)((w - 36 - 96 - 60) * (f < 0.5 ? f * 2 : 2 - f * 2)), by + 22, 60, 8, 4,
+                      ACCENT);
+        button(c, ID_HD_CANCEL, x + w - 18 - 84, by, 84, 40, "Stop", 0, 13);
+    } else if (busy) {
         static const char *const stages[] = {"Reading the textures", "Upscaling", "Packing", "Done"};
         int total = hd_pr.total > 0 ? hd_pr.total : 1;
         snprintf(line, sizeof line, "%s: %d of %d", stages[hd_pr.stage & 3], hd_pr.done, hd_pr.total);
@@ -1433,8 +1496,9 @@ static void hd_card(UiCanvas *c, int nx, float x, float y, float w, float h)
                    "Open the folder", 0, 13);
         }
     } else {
-        button(c, other ? ID_BLOCK : ID_HD_BUILD_PC, x + 18, by, button_w(c, "Build for this " LC_HERE, 13, 32), 40,
-               "Build for this " LC_HERE, !other, 13);
+        /* One button gets the upscaler when it's missing, then builds. */
+        const char *label = st.hd_count[0] > 0 ? "Build again" : "Make HD textures";
+        button(c, other ? ID_BLOCK : ID_HD_BUILD_PC, x + 18, by, button_w(c, label, 13, 32), 40, label, !other, 13);
     }
 }
 
@@ -1462,7 +1526,9 @@ static void page_hd(UiCanvas *c)
         ui_text(c, UI_REGULAR, 13, x0, top + 16, TEXT2, "Each texture goes through the upscaler model");
         ui_text(c, UI_REGULAR, 13, x0, top + 33, TEXT2, "the port picked for it.");
     }
-    if (st.hd_fetching) {
+    if (st.hd_fetching && hd_then) {
+        /* The card that asked for it shows the download. */
+    } else if (st.hd_fetching) {
         ui_text(c, UI_REGULAR, 13, x0 + 392, top + 23, TEXT2, "Downloading the upscaler (about 80 MB)...");
     } else if (have) {
         ui_circle(c, x0 + 396.5f, top + 18, 4.5f, GOOD);
@@ -1470,9 +1536,14 @@ static void page_hd(UiCanvas *c)
         if (launcher_dev)
             button(c, st.hd_building ? ID_BLOCK : ID_HD_REVIEW, LW - 32 - button_w(c, "Review textures", 13, 32), top,
                    button_w(c, "Review textures", 13, 32), 36, "Review textures", 0, 13);
-    } else {
+    } else if (launcher_dev) {
+        /* The review needs it before any build. */
         button(c, ID_HD_FETCH, x0 + 388, top, button_w(c, "Get the upscaler (80 MB)", 13, 32), 36,
-               "Get the upscaler (80 MB)", 1, 13);
+               "Get the upscaler (80 MB)", 0, 13);
+    } else {
+        /* Players never fetch it by hand: the build does (LU issue #2). */
+        ui_text(c, UI_REGULAR, 13, x0 + 392, top + 16, MUTED, "The first build also downloads");
+        ui_text(c, UI_REGULAR, 13, x0 + 392, top + 33, MUTED, "the upscaler (about 80 MB).");
     }
     hd_card(c, 0, x0, top + 52, cw, LH - (top + 52) - 22);
     hd_card(c, 1, x0 + cw + 14, top + 52, cw, LH - (top + 52) - 22);
@@ -2242,6 +2313,9 @@ static void draw(UiCanvas *c)
     sidebar(c);
     ui_scene_draw(c, SIDE_W, 0, LW - SIDE_W, st.hero, st.t);
     hero_title(c);
+    /* A build, or the download before one, goes on from any page. */
+    if (st.page != PAGE_HD && (st.hd_building || st.hd_fetching))
+        hd_poll();
     if (st.page == PAGE_HOME)
         page_home(c);
     else if (st.page == PAGE_GRAPHICS)
@@ -2284,6 +2358,10 @@ static void card_help(int i)
     static char text[1600];
 
     if (i == 0) {
+        if (lc_disc_video_only()) {
+            modal_open("That's the disc's video part", lc_disc_help(), NULL, NULL);
+            return;
+        }
         snprintf(text, sizeof text, "The game runs from your own disc. %s", lc_disc_help());
         modal_open("Game files", text, NULL, NULL);
     } else if (i == 1)
@@ -2516,6 +2594,10 @@ int launcher_gui_run(void)
     gdl_config_load();
     first_run = gdl_config_is_new();
     state_init(0);
+    /* A release launcher is the handler for invite links (lc_links.c). */
+    lc_links_auto();
+    if (notice_title)
+        modal_open(notice_title, notice_text, NULL, NULL);
     if (first_run) {
         apply_recommended();
         toast("Graphics are set for this " LC_HERE ". Change them in Graphics.");
@@ -2577,6 +2659,11 @@ int launcher_gui_run(void)
             float x, y;
             switch (ev.type) {
             case SDL_QUIT: st.quit = 1; break;
+            case SDL_DROPFILE:
+                if (ev.drop.file)
+                    invite_dropped(ev.drop.file);
+                SDL_free(ev.drop.file);
+                break;
             case SDL_MOUSEMOTION:
                 to_layout(ev.motion.x, ev.motion.y, &st.mx, &st.my);
                 break;
@@ -2698,7 +2785,7 @@ const char *const launcher_gui_states[] = {"home",         "home-modal",       "
                                            "home-update-notes-notify", "home-caption",
                                            "graphics",
                                            "graphics-open", "controls",         "controls-capture",
-                                           "controls-pad", "controls-pad-open", "hd", "hd-building", "review",
+                                           "controls-pad", "controls-pad-open", "hd", "hd-fetching", "hd-building", "review",
                                            "report-type", "report-confirm", "report-sent", "report-saved", NULL};
 
 /* The update dialog's notes for screenshots: GDL_SHOT_NOTES (a Markdown
@@ -2821,6 +2908,11 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
      * their glyphs, the PC's close button turns red). */
     if (!strcmp(state, "home-caption"))
         st.hover = ID_CLOSE;
+    if (!strcmp(state, "hd-fetching")) {
+        /* Make HD textures clicked with no upscaler yet: its download first. */
+        st.hd_fetching = 1;
+        hd_then = 1;
+    }
     if (!strcmp(state, "hd-building")) {
         /* A build part way through, as the page shows it. */
         st.hd_building = 1;

@@ -28,6 +28,25 @@ if(NOT GDL_FETCH_SDL2)
 endif()
 
 include(FetchContent)
+if(ANDROID)
+  # Android (docs/android.md): the 2.32 series, whose android-project
+  # Java (SDLActivity) the APK carries, as libSDL2.so beside libmain.so.
+  FetchContent_Declare(SDL2
+    GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+    GIT_TAG release-2.32.10
+    GIT_SHALLOW TRUE)
+  set(SDL_SHARED ON CACHE BOOL "" FORCE)
+  set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+  set(SDL_TEST OFF CACHE BOOL "" FORCE)
+  set(SDL2_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+  set(SDL2_DISABLE_UNINSTALL ON CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(SDL2)
+  if(NOT TARGET SDL2::SDL2 AND TARGET SDL2)
+    add_library(SDL2::SDL2 ALIAS SDL2)
+  endif()
+  message(STATUS "SDL2: built from source (release-2.32.10, shared, Android)")
+  return()
+endif()
 FetchContent_Declare(SDL2
   GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
   GIT_TAG release-2.30.9

@@ -419,14 +419,13 @@ it to your SD card. It reads the same game files the game plays from: your
 
 1. Open the launcher (`gdl-launcher.exe`, `gdl-launcher` on Linux, or
    Legacy Unbound.app) and go to **HD textures**.
-2. **Get the upscaler** (once, about 80 MB; it needs a graphics card with
-   Vulkan, or a Mac).
-3. **Build for this PC** (**this Mac** on a Mac): about 15 minutes on a
-   fast graphics card, hours on a Steam Deck. The game uses the pack from
-   its next start. Getting the upscaler alone changes nothing in the game:
-   the build is the step that makes the HD textures, and the card shows
-   how many it made when it's done.
-4. **Build for the Switch**: a smaller pack that fits the Switch's memory.
+2. **Make HD textures**: one click. The first time, it downloads the
+   upscaler (about 80 MB; it needs a graphics card with Vulkan, or a Mac),
+   then builds the pack: about 15 minutes on a fast graphics card, hours on
+   a Steam Deck. You can switch pages while it works. When it's done the
+   launcher says **HD textures are on**, and the game uses them from its
+   next start.
+3. **Build for the Switch**: a smaller pack that fits the Switch's memory.
    **Open the folder** shows it; copy `hd-textures.gtp` to `/switch/gdl/` on
    the SD card (or use **Copy to** with the card in your PC).
 
@@ -493,10 +492,12 @@ an Xbox disc, which holds the message telling you to put it in an Xbox; the
 game itself is in a part only an Xbox (or a drive made for dumping Xbox
 discs) can read. Make the disc image from your disc that way, and put it
 next to the game as `gdl.iso`, or the files extracted from it in `disc`, so
-that `default.xbe` is there.
+that `default.xbe` is there. The launcher's **Game files** card, and the
+game when started on its own, say so when `VIDEO_TS` is all the `disc`
+folder holds.
 
 **I built HD textures but the game looks the same.**
-Check that **Build for this PC** finished: the card on the **HD textures**
+Check that **Make HD textures** finished: the card on the **HD textures**
 page shows how many textures the pack has, and **In the game** is **On**.
 The game loads the pack when it starts, so restart it after a build. Its
 log says `gdl: hd textures:` and the pack's path when it loaded one.

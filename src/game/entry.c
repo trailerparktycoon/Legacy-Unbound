@@ -74,12 +74,32 @@ static void shot(uint64_t f)
     gdl_rt_release(); /* read here, on this thread */
     if (!read_pixels)
         read_pixels = (ReadPixels)SDL_GL_GetProcAddress("glReadPixels");
+#ifdef GDL_GLES
+    /* ES reads RGBA for certain, not RGB: RGBA after the RGB rows, packed
+     * down into them. */
+    px = malloc((size_t)w * h * 7);
+    if (!px || !read_pixels) {
+        free(px);
+        return;
+    }
+    {
+        unsigned char *rgba = px + (size_t)w * h * 3;
+        size_t i, n = (size_t)w * h;
+        read_pixels(0, 0, w, h, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, rgba);
+        for (i = 0; i < n; i++) {
+            px[i * 3] = rgba[i * 4];
+            px[i * 3 + 1] = rgba[i * 4 + 1];
+            px[i * 3 + 2] = rgba[i * 4 + 2];
+        }
+    }
+#else
     px = malloc((size_t)w * h * 3 * 2);
     if (!px || !read_pixels) {
         free(px);
         return;
     }
     read_pixels(0, 0, w, h, 0x1907 /* GL_RGB */, 0x1401 /* GL_UNSIGNED_BYTE */, px);
+#endif
     /* Top row first, flipped in memory, then one write: a row at a time
      * through stdio's small buffer took about 12 s on the Switch's SD card
      * (hundreds of small writes), stalling the game for every shot. */
@@ -114,6 +134,8 @@ static void frame_stats(uint64_t f)
     static uint64_t shown_last, shown_sum, shown_worst;
     static unsigned shown_n, shown_over, late_last, shown_rep;
     static uint64_t gpu_last;
+    /* GDL_FRAME_SLEEP (timer.c) and the process's CPU time. */
+    static uint64_t sleep_n_last, sleep_us_last, cpu_last;
     Uint64 now, freq, dt;
     uint64_t shown;
     unsigned late;
@@ -160,6 +182,18 @@ static void frame_stats(uint64_t f)
         }
         printf("gdl: frame stats to %llu: mean %.2f ms (%.1f fps), worst %.2f ms, %u of %u over 34 ms\n",
                (unsigned long long)f, sum / 1000.0 / n, 1e6 * n / (double)sum, worst / 1000.0, over, n);
+        {
+            uint64_t sn, sus, margin, cpu = gdl_process_cpu_us();
+            gdl_timer_sleep_stats(&sn, &sus, &margin);
+            if (cpu && cpu_last)
+                printf("gdl: frame wait to %llu: CPU %.0f%% of a core; slept %.2f ms a frame in %.1f sleeps, "
+                       "spin margin %.2f ms\n",
+                       (unsigned long long)f, 100.0 * (double)(cpu - cpu_last) / (double)sum,
+                       (sus - sleep_us_last) / 1000.0 / n, (double)(sn - sleep_n_last) / n, margin / 1000.0);
+            cpu_last = cpu;
+            sleep_n_last = sn;
+            sleep_us_last = sus;
+        }
         if (gdl_vsync_lead_us())
             printf("gdl: frames paced by the vblanks: the wait ends %.1f ms before one\n",
                    (double)gdl_vsync_lead_us() / 1000.0);
@@ -238,7 +272,7 @@ int gdl_game_main(int argc, char **argv)
         gdl_win_reserve_low();
         gdl_win_profile_start();
     }
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
     {
         void gdl_linux_reserve_low(void); /* linux_crash.c: the 64-bit Linux build */
         gdl_linux_reserve_low();
@@ -285,9 +319,16 @@ int gdl_game_main(int argc, char **argv)
                 "Put your own disc image next to gdl as gdl.iso, or the files extracted from it in a folder "
                 "named disc there.";
 #endif
+            /* LU issue #2: disc/ holds what a PC's DVD drive reads of the
+             * disc (main.c finds it). */
+            static const char video[] =
+                "The disc folder holds only VIDEO_TS. That's the disc's small video part, the only part a "
+                "PC's DVD drive can read, and the game isn't in it. The game needs a full image of your disc, "
+                "made on an Xbox or a drive made for dumping Xbox discs, next to the game as gdl.iso.";
             char text[1800];
             const char *log = getenv("GDL_LOG"), *launched = getenv("GDL_FROM_LAUNCHER");
-            int n = snprintf(text, sizeof text, "%s", help);
+            const char *vo = getenv("GDL_DISC_VIDEO_ONLY");
+            int n = snprintf(text, sizeof text, "%s", vo && *vo == '1' ? video : help);
 
             if (n > 0 && (size_t)n < sizeof text) {
                 if (log && *log)

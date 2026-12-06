@@ -264,6 +264,21 @@ void gdl_timer_wait_begin(void);
 void gdl_timer_wait_end(void);
 /* timer: once per frame before the clock advances (timeSetEvent). */
 void gdl_timer_frame(void);
+/* timer: MBEndFrame (src/game/patches.txt) is about to wait for the tick
+ * count to reach target, its 34-tick frame. On the live clock on a PC, Mac
+ * or Linux the tick count sleeps through most of that wait in place of the
+ * game's spin (GDL_FRAME_SLEEP=0 spins as before); elsewhere it does
+ * nothing. */
+void gdl_timer_frame_wait(uint32_t target);
+/* Sleeps about us microseconds, finer than SDL_Delay where the host can
+ * (src/platform/sdl/sleep.c); it may wake late, never early. */
+void gdl_sleep_us(uint64_t us);
+/* The process's CPU time so far, every thread, user and system; 0 where
+ * the host can't say (the Switch). */
+uint64_t gdl_process_cpu_us(void);
+/* GDL_FRAME_SLEEP's sleeps so far: how many, their total and the margin
+ * spun now (timer.c). */
+void gdl_timer_sleep_stats(uint64_t *count, uint64_t *total_us, uint64_t *margin_us);
 /* timer: GDL_INTERPOLATE's held frame to the window now, if it is still
  * held. In a netplay session the frame's hold (net.c) calls this half way,
  * in real time, in place of the tick count's half way. */

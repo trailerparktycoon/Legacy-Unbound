@@ -12,20 +12,25 @@ In the launcher, open **HD textures**. The build reads the same game files
 the game plays from: `gdl.iso` next to the launcher, or the files extracted
 from it in `disc` (the folder when both are there).
 
-1. **Get the upscaler** (once, about 80 MB): Real-ESRGAN's ncnn upscaler
-   and the models, into `upscaler/` next to the launcher. It runs on any
+1. **Make HD textures** (**Build again** once there is a pack): one click
+   for both steps. When the upscaler isn't there yet it downloads it first
+   (about 80 MB: Real-ESRGAN's ncnn upscaler and the models, into
+   `upscaler/` next to the launcher), then builds. The upscaler runs on any
    graphics card with Vulkan. On Linux and the Steam Deck it is the same
    release's Linux build, fetched with `curl` and unpacked with `unzip`
-   (both come with SteamOS); the Deck's own GPU (RADV) runs it.
-2. **Build for this PC**: about 15 minutes on a fast graphics card. The
-   pack, `hd-textures.gtp`, goes next to `gdl.ini`, where the game finds
-   it; the game uses it from its next start. **In the game** turns it off
-   and on again without deleting it. The upscaler alone changes nothing,
-   so once it's there the card says "Not built yet. Next: Build for this
-   PC" until a pack is.
-3. **Build for the Switch**: a 2x pack, which fits the Switch's memory. It
+   (both come with SteamOS); the Deck's own GPU (RADV) runs it. The build
+   takes about 15 minutes on a fast graphics card. The pack,
+   `hd-textures.gtp`, goes next to `gdl.ini`, where the game finds it; the
+   game uses it from its next start, and the launcher ends with "HD
+   textures are on" (it turns **In the game** back on if it was off). Both
+   steps keep going while the player looks at other pages, and **Stop**
+   ends either. **In the game** turns the pack off and on again without
+   deleting it. Players never fetch the upscaler on its own any more: in
+   LU issue #2 a player did that, saw "Upscaler ready" and thought the
+   textures were made.
+2. **Build for the Switch**: a 2x pack, which fits the Switch's memory. It
    is cut from the PC's pack in a few seconds when there is one, or built
-   from the disc otherwise. It lands in `switch-sd/switch/gdl/` in the
+   from the disc otherwise (getting the upscaler first, as above). It lands in `switch-sd/switch/gdl/` in the
    settings folder: copy the `switch` folder inside `switch-sd` to the root
    of the SD card (**Open the folder** shows it), or, with the card in the
    PC, click **Copy to E:**. The game finds
@@ -183,9 +188,26 @@ its mips, even where the game's original had none, since it is several
 times the size the game drew it at. UVs don't change: the game never
 knows.
 
+BC7 goes into immutable storage (`glTexStorage2D`, then each level with
+`glCompressedTexSubImage2D`) where the driver has it: on the Switch a
+texture made level by level cost about 0.3 ms a level, a quarter less this
+way. Such a texture uploaded again (a palette change) gets a new GL name
+and goes level by level from then on. `GDL_HD_STORAGE=0`: level by level
+always.
+
+With the render thread, a helper thread reads the pack ahead of the
+uploads (`GDL_HD_PREFETCH=0` turns it off). The game's uploads reach the
+render thread as a queue, each with a copy of the texture's bits; the
+helper works down the same queue, decodes each top level, finds its key
+in the pack and reads it, on the Switch on the interpolation helper's
+core, idle while a level loads. The render thread checks the key itself
+and reads as before when the helper's isn't the one it needs. At most
+48 MB is read ahead. `GDL_LOAD_STATS=1` logs the split: `hd upload: N read
+ahead (ms waiting for them), ms reading here, ms in GL`.
+
 ### On a Mac
 
-The same page and steps. Get the upscaler fetches Real-ESRGAN's macOS
+The same page and button. Its download fetches Real-ESRGAN's macOS
 build (Apple Silicon, MoltenVK inside: nothing else to install) into
 `upscaler/` in the settings folder; the pack goes next to `gdl.ini`
 there. Apple's OpenGL has no BC7, so the game decodes the pack's textures
@@ -245,3 +267,13 @@ frames, 2026-11-25), with the pack against without it:
 
 Play runs at the same speed. Startup and the level load take longer with
 the pack, by up to 7 s on that first run.
+
+Reading ahead and immutable storage (the test Switch, four players into A1, fixed
+clock, `GDL_LOAD_STATS=1`, 2026-12-06; two runs each):
+
+| | Before | After |
+| --- | --- | --- |
+| A1 load (frames 800-805) | 1848, 1977 ms | 1313, 1457 ms |
+| The pack's textures, reading and uploading | 1365, 1452 ms | 665, 673 ms |
+| Pack reads on the render thread | 560, 657 ms | 20, 18 ms (329 of 333 read ahead; 80, 114 ms waiting) |
+| GL calls (2,496 levels) | 804, 794 ms | 644, 654 ms |

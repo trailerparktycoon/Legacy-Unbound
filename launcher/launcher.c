@@ -18,10 +18,15 @@
  *   gdl-launcher --cli version            this build's version and release feed
  *   gdl-launcher --cli update check       is there a newer release (docs/updater.md)
  *   gdl-launcher --cli update apply       download, check and swap it in (no restart)
+ *   gdl-launcher --cli links [on|off]     the handler for invite links (lc_links.c)
+ *   gdl-launcher --cli invite <link>      the room an invite link names (nothing started)
+ *   gdl-launcher legacy-unbound://join/CODE   start the game straight into that room
  */
 #include "gdl_platform.h"
 #include "launcher_core.h"
+#include "gdl_invite.h"
 #include "launcher_gui.h"
+#include "lc_links.h"
 #include "lc_update.h"
 #include "texpack_build.h"
 #include "texpack_review.h"
@@ -246,7 +251,9 @@ static int cli(int argc, char **argv)
         const char *exe = lc_game_exe();
         printf("launcher  %s\nroot      %s\ndisc      %s (%s)\ngame      %s\nsettings  %s\n", lc_exe_dir(),
                lc_root(), lc_disc_where(),
-               lc_has_disc() ? "found" : "not found: disc\\ or gdl.iso next to the launcher",
+               lc_has_disc()         ? "found"
+               : lc_disc_video_only() ? "not found: the disc folder holds only VIDEO_TS, not the game"
+                                      : "not found: disc\\ or gdl.iso next to the launcher",
                exe[0] ? exe : "(not built)", gdl_config_path()[0] ? gdl_config_path() : "(none)");
         printf("portable  %s\n",
                lc_portable_locked() ? "off (GDL_USER_DIR is set)" : lc_portable_on() ? "on" : "off");
@@ -302,6 +309,30 @@ static int cli(int argc, char **argv)
     }
     if (!strcmp(cmd, "update") && argc > 3 && (!strcmp(argv[3], "check") || !strcmp(argv[3], "apply")))
         return cli_update(!strcmp(argv[3], "apply"));
+    if (!strcmp(cmd, "links")) {
+        char msg[1300];
+        int rc = 0;
+        if (argc > 3 && !strcmp(argv[3], "on"))
+            rc = lc_links_register(msg, (int)sizeof msg);
+        else if (argc > 3 && !strcmp(argv[3], "off"))
+            rc = lc_links_unregister(msg, (int)sizeof msg);
+        else if (argc > 3) {
+            fprintf(stderr, "usage: gdl-launcher --cli links [on|off]\n");
+            return 2;
+        } else
+            lc_links_status(msg, (int)sizeof msg);
+        printf("%s\n", msg);
+        return rc != 0;
+    }
+    if (!strcmp(cmd, "invite") && argc > 3) {
+        char code[7];
+        if (!gdl_invite_parse(argv[3], code)) {
+            printf("invite    not an invite link\n");
+            return 1;
+        }
+        printf("invite    room %s\n", code);
+        return 0;
+    }
     if (!strcmp(cmd, "play")) {
         char err[600];
         int code = 0;
@@ -334,5 +365,22 @@ int main(int argc, char **argv)
     }
     if (argc > 1 && !strcmp(argv[1], "--dev"))
         launcher_gui_set_dev(1);
+    /* An invite link (the system starts the launcher with it, lc_links.c):
+     * straight into the room, no window. Only a link of exactly the right
+     * shape counts; anything else opens the window as usual. */
+    if (argc > 1 && !strncmp(argv[1], GDL_INVITE_SCHEME ":", sizeof GDL_INVITE_SCHEME)) {
+        char code[7];
+        static char err[600];
+        if (!gdl_invite_parse(argv[1], code)) {
+            launcher_gui_set_notice("That invite link isn't right",
+                                    "Ask for the link again, or type the room's code under Join online.");
+        } else {
+            printf("launcher: invite link: room %s\n", code);
+            gdl_config_load(); /* where gdl.ini and last-run.log are, as Play has them */
+            if (lc_invite_play(code, err, sizeof err) == 0)
+                return 0;
+            launcher_gui_set_notice("The invite didn't open the game", err);
+        }
+    }
     return launcher_gui_run();
 }

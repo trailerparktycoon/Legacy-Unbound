@@ -3,6 +3,7 @@ add_library(gdl_xdk_xapi STATIC
   file.c
   hostfs.c
   net.c
+  net_log.c
   net_sim.c
   net_wire.c
   os.c
@@ -86,6 +87,8 @@ gdl_xapi_test(charrec)
 gdl_xapi_test(store)
 # LAN play's packets: protocol 2's header and the 1,200-byte cap (net_wire.c).
 gdl_xapi_test(net)
+# A session's log of final frames, for catching a console up (net_log.c).
+gdl_xapi_test(net_log)
 gdl_xapi_test(timer)
 add_test(NAME xapi_timer_live COMMAND xapi_timer live)
 set_tests_properties(xapi_timer_live PROPERTIES ENVIRONMENT "GDL_HEADLESS=1;GDL_FIXED_CLOCK=0;SDL_AUDIODRIVER=dummy")

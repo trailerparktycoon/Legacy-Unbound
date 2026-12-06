@@ -59,6 +59,8 @@ def main():
     ap.add_argument("--ref-leave", type=int, default=None, metavar="PORT",
                     help="a player leaves mid-game (GDL_NET_LEAVE_AT): the reference unplugs this game port "
                          "from the frame the host dropped it")
+    ap.add_argument("--late", type=float, default=None, metavar="SECONDS",
+                    help="the last joiner joins the game under way, this long after the host starts")
     ap.add_argument("--timeout", type=int, default=900, help="seconds for the whole run")
     ap.add_argument("--exe", default=os.path.join(WT, "build", "pc64", "RelWithDebInfo", "gdl.exe"))
     ap.add_argument("--relay", default=os.path.join(WT, "scratch", "gdl-relay.exe"))
@@ -112,7 +114,7 @@ def main():
         helpers.append(px)
 
     hd, he = env_for("host", "")
-    he.update({"GDL_NET_PLAYERS": str(a.joiners + 1), "GDL_PAD_SCRIPT": pads[0]})
+    he.update({"GDL_NET_PLAYERS": str(a.joiners + (0 if a.late is not None else 1)), "GDL_PAD_SCRIPT": pads[0]})
     if not a.server:
         he["GDL_NET_BIND"] = "127.0.0.1"
     server = a.server or "127.0.0.1:%d" % target
@@ -156,6 +158,9 @@ def main():
         for kv in filter(None, extras[j].split(",")):
             k, v = kv.split("=", 1)
             je[k] = v
+        if a.late is not None and j + 1 == a.joiners:
+            time.sleep(max(0.0, a.late - (time.time() - t0)))
+            print("netrun: join%d joins the game under way (%.0f s in)" % (j + 1, time.time() - t0), flush=True)
         procs.append(("join%d" % (j + 1), subprocess.Popen([a.exe], cwd=jd, env=je)))
         time.sleep(0.3)  # in order: joiner 1 is player 2
     codes = {}

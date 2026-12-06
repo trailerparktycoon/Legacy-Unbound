@@ -514,6 +514,44 @@ int main(void)
         gdl_store_view(-1);
         CHECK(disk_body("full", 7, back));
         CHECK_EQ(gold(back), 4444);
+
+        /* Joining mid-game: a three-player session's set, then player 4
+         * arrives with its eight. Its own console takes the set as it was
+         * at the start and its own characters on top; a record changed on
+         * the way is refused there. Player 1's console takes them too. */
+        {
+            static unsigned char three[GDL_STORE_MAX], four_mine[GDL_CHAR_SLOTS * GDL_CHAR_RECORD];
+            size_t len3;
+            /* Each seat's disk as it is now (player 4 saved over slot 7). */
+            for (int seat = 0; seat < 3; seat++)
+                CHECK_EQ(gdl_store_mine((unsigned)seat, full[seat]), 8);
+            nrecs[3] = 0;
+            len3 = gdl_store_assign(three, prefs, 0x7, recs, nrecs);
+            CHECK_EQ(three[6], 24);
+            CHECK_EQ(gdl_store_mine(3, four_mine), 8);
+            CHECK_EQ(gdl_store_load_late(three, len3, 3), 0);
+            gdl_store_view(3);
+            CHECK_EQ(game_list(), 0);
+            four_mine[GDL_CHAR_RECORD + 40] ^= 1;
+            CHECK_EQ(gdl_store_seat_set(3, four_mine, 8), -1);
+            four_mine[GDL_CHAR_RECORD + 40] ^= 1;
+            CHECK_EQ(gdl_store_seat_set(3, four_mine, 8), 0);
+            CHECK_EQ(game_list(), 0xFF);
+            CHECK(game_load(2, back));
+            CHECK_EQ(gold(back), 1002);
+            gdl_store_view(0);
+            CHECK_EQ(game_list(), 0xFF);
+            gdl_store_view(-1);
+            /* Player 1's console. */
+            CHECK_EQ(gdl_store_mine(0, full[0]), 8);
+            CHECK_EQ(gdl_store_load(three, len3, 0), 0);
+            gdl_store_view(3);
+            CHECK_EQ(game_list(), 0);
+            CHECK_EQ(gdl_store_seat_set(3, four_mine, 8), 0);
+            CHECK_EQ(game_list(), 0xFF);
+            CHECK_EQ(gdl_store_seat_set(0, four_mine, 8), -1); /* not seat 0's records */
+            gdl_store_view(-1);
+        }
     }
 
     gdl_host_remove_tree(test_root);

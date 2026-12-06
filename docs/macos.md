@@ -168,7 +168,7 @@ refuses a Mac zip with `._` or `__MACOSX/` entries.
 
 | In the app | What |
 | --- | --- |
-| `Contents/Info.plist` | `io.github.trailerparktycoon.legacy-unbound`, the build's version (0.0.0 for dev), `LSMinimumSystemVersion` 13.0, `LSApplicationCategoryType` public.app-category.games, `NSLocalNetworkUsageDescription` (macOS asks before LAN play) |
+| `Contents/Info.plist` | `io.github.trailerparktycoon.legacy-unbound`, the build's version (0.0.0 for dev), `LSMinimumSystemVersion` 13.0, `LSApplicationCategoryType` public.app-category.games, `NSLocalNetworkUsageDescription` (macOS asks before LAN play), `CFBundleURLTypes` claiming `legacy-unbound:` invite links (docs/online.md) |
 | `Contents/MacOS/gdl-launcher` | the app's executable |
 | `Contents/MacOS/gdl` | the game, which the launcher starts |
 | `Contents/Frameworks/` | FFmpeg's dylibs under their install names (`libavcodec.61.dylib`, ...), real files, no links |
@@ -225,15 +225,15 @@ a plain double-click.
   settings folder, as on Linux. In the app the game runs in the settings
   folder (its run files land there too; nothing is written inside the
   bundle).
-- **HD textures**: Get the upscaler fetches Real-ESRGAN's macOS build
+- **HD textures**: Make HD textures fetches Real-ESRGAN's macOS build
   (`realesrgan-ncnn-vulkan-20220424-macos.zip`, universal, MoltenVK
   inside) with `/usr/bin/curl` and ditto, and sets its execute bit (the
   zip doesn't keep it); 4x-UltraSharp as on the PC. In the app it goes to
   `upscaler/` in the settings folder, never into the bundle (that breaks
   the signature, an update replaces it, and a translocated app is
   read-only).
-- It calls the machine a Mac ("Fan-made Mac port", "Build for this Mac",
-  "FOR THIS MAC"), and the game's save screens say "Mac HardDisk" and
+- It calls the machine a Mac ("Fan-made Mac port", "THIS MAC" on the HD
+  textures page), and the game's save screens say "Mac HardDisk" and
   "your Mac" (button_words.c).
 - Its borderless window draws the Mac's own controls: close, minimise
   and zoom as the three lights at the top left, their glyphs shown while

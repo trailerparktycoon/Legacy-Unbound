@@ -212,11 +212,35 @@ early or late of 33.3 ms often (17-35% of gaps over 42 ms), balanced on
 average. Leaving out the in-between picture after a long gap was tried
 and dropped: it fired on that jitter and ran the game faster than 30.
 
+## Recording on the helper, and state in parts
+
+Two more changes, measured on the test Switch with four players in A1 (fixed
+clock, so every run draws the same frames; render thread and
+interpolation on):
+
+- **Recording finished on the helper.** `gdl_interp_record_draw` now only
+  copies a draw into the frame's pools; the per-draw state hashes, centres
+  and signatures that pairing needs are computed on the helper thread in
+  batches of 64 draws while the game carries on, and the frame end
+  finishes what is left. The hashes are the same bytes in the same order
+  as before. Recording on the render thread: 2.65 to 0.87 ms a step (the
+  helper does the other ~1.8 ms). `GDL_INTERP_HELPER=2` keeps the helper's
+  other work but records on the render thread as before.
+- **State sent in parts.** A draw's state is seven parts (shader key, FVF
+  layout, the uniforms up to the fog block, the rest of them, render
+  state, texture-stage state, textures); only the parts that differ from
+  the last ones sent go into the queue. State in the queue: about 1.75 MB
+  a frame to 210 KB (pc64, four players in A1).
+
+Together the render thread's CPU went from about 24.3 to 22.4 ms a step
+in that scene. pc64: the state hashes and the pictures at frames 900,
+1200 and 1500 the same byte for byte, and the in-between pictures' pairing
+the same draw for draw.
+
 ## Next
 
-- Recording on the helper too (about 2.2 ms a step on the render thread).
-- Fewer copies: state that matches the previous submit needn't be sent
-  again (about 2 KB a submit now).
+- The driver's own time per draw call (6-7 ms a step) is now the largest
+  part; fewer, larger draws are the next lever.
 
 ## Risks
 

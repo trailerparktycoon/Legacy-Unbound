@@ -101,6 +101,7 @@ static void game(UiNetGame *g, const char *code, unsigned a, unsigned b, int pla
     g->locked = locked;
     g->difficulty = diff;
     g->mp_mode = mp;
+    g->ping_ms = 0;
 }
 
 int main(int argc, char **argv)
@@ -167,6 +168,7 @@ int main(int argc, char **argv)
     s.loss[2] = 4;
     s.path[2] = 2;
     s.copy_hint = 1;
+    s.copy_link = 1; /* the build's own server: an invite link */
     bad |= both(dir, "host-lobby-not-ready", s);
     s.ready_mask = (1u << 1) | (1u << 2);
     bad |= both(dir, "host-lobby-all-ready", s);
@@ -277,6 +279,13 @@ int main(int argc, char **argv)
     game(&s.find[3], "GHJKMN", 17, 1, 2, 4, 1, 0, 1, 0);
     game(&s.find[4], "XYZ234", 30, 28, 1, 4, 0, 1, 1, 0);
     game(&s.find[5], "Q9W8E7", 2, 31, 4, 4, 0, 0, 1, 2);
+    /* Estimates as net.c's browse_got gives them: closest open first. */
+    s.find[0].ping_ms = 34;
+    s.find[1].ping_ms = 72;
+    s.find[2].ping_ms = 61;
+    s.find[3].ping_ms = 180;
+    s.find[4].ping_ms = 0; /* the host hasn't said yet */
+    s.find[5].ping_ms = 48;
     s.find_n = 6;
     s.find_total = 6;
     s.find_sel = 1;

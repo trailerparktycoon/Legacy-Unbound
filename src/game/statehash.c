@@ -333,6 +333,14 @@ uint64_t gdl_statehash_now(void)
     return r.all;
 }
 
+/* GDL_NET_SPOIL=<frame> (tests, rollback.c): this console's game made to
+ * differ from the others' on purpose, as a desync would, so a resync can
+ * be seen to put it right: player 1's armour a little higher. */
+void gdl_statehash_spoil(void)
+{
+    players[0].atts.armor += 0.25f;
+}
+
 /* Each player's state, for netstate.c's bench report. */
 int gdl_statehash_player_states(int out[4])
 {

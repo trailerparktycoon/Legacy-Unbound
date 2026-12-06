@@ -390,7 +390,11 @@ uint64_t gdl_tick_spin_take(void)
     return v;
 }
 
-DWORD WINAPI GetTickCount(void)
+static int frame_sleep(DWORD t);
+
+/* The tick count as the game sees it, with GDL_INTERPOLATE's held frame
+ * and the frame stats' spin measured. */
+static DWORD tick_report(void)
 {
     DWORD t = tick_count();
     {
@@ -405,6 +409,151 @@ DWORD WINAPI GetTickCount(void)
     /* A netplay session runs the fixed clock, whose ticks race through the
      * wait: its frame hold shows the held frame instead, in real time. */
     return gdl_config.interpolate && mid_wait && !gdl_net_active() ? mid_frame(t) : t;
+}
+
+DWORD WINAPI GetTickCount(void)
+{
+    DWORD t = tick_report();
+
+    /* After a sleep, the count as it is now. */
+    if (frame_sleep(t))
+        t = tick_report();
+    return t;
+}
+
+/* GDL_FRAME_SLEEP: MBEndFrame's wait for its 34-tick frame spun on the tick
+ * count, a whole core busy for the frame's idle part (0.8-0.9 of one on the
+ * PC). Told the count it waits for (gdl_timer_frame_wait, from
+ * src/game/patches.txt), the tick count sleeps until a margin before that
+ * count comes, and the game's own loop spins the margin. A sleep ends
+ * early for GDL_INTERPOLATE's held frame, which goes out from the tick
+ * count half way (mid_frame). Only on the live clock: on the fixed clock
+ * (tests, netplay) the count races through the wait, and a netplay frame's
+ * hold already sleeps (net.c). Never on the Switch, whose frames keep to
+ * its vblanks from the tick count (vblank_frame), or Android.
+ *
+ * The margin is the worst a sleep woke late lately plus SLEEP_PAD_US,
+ * easing off SLEEP_EASE_US a sleep: a host whose sleeps run late (a busy
+ * PC, a timer at 1 ms) spins more of the wait instead of ending frames
+ * late. GDL_FRAME_SLEEP=0 spins the whole wait, as the game did. */
+#if defined(__SWITCH__) || defined(__ANDROID__)
+#define FRAME_SLEEP_DEFAULT 0
+#else
+#define FRAME_SLEEP_DEFAULT 1
+#endif
+#define SLEEP_START_US 1000u /* the margin before any sleep is seen */
+#define SLEEP_PAD_US 300u
+#define SLEEP_EASE_US 20u
+/* A Mac's nanosleep from a process with no window (GDL_HEADLESS) wakes 4-7
+ * ms late, timer coalescing for an app not in front: at 4 ms the frames
+ * ran 37.3 ms (26.8 fps) in A1. Windowed it wakes within 2 ms and the
+ * margin never gets near this. */
+#ifdef __APPLE__
+#define SLEEP_MARGIN_MAX_US 10000u
+#else
+#define SLEEP_MARGIN_MAX_US 4000u
+#endif
+#define SLEEP_MIN_US 200u    /* a sleep shorter than this isn't worth it */
+#define SLEEP_LONGEST_US 50000u
+static int sleep_env = -1, wait_armed;
+static DWORD wait_target;
+static uint64_t sleep_worst_us = SLEEP_START_US, sleep_margin_us = SLEEP_START_US + SLEEP_PAD_US;
+static uint64_t sleep_count, sleep_total_us;
+
+void gdl_timer_frame_wait(uint32_t target)
+{
+    if (sleep_env < 0) {
+        const char *e = SDL_getenv("GDL_FRAME_SLEEP");
+        sleep_env = e ? SDL_atoi(e) > 0 : FRAME_SLEEP_DEFAULT;
+    }
+    wait_target = (DWORD)target;
+    wait_armed = sleep_env && !gdl_config.fixed_clock;
+}
+
+void gdl_timer_sleep_stats(uint64_t *count, uint64_t *total_us, uint64_t *margin_us)
+{
+    *count = sleep_count;
+    *total_us = sleep_total_us;
+    *margin_us = sleep_margin_us;
+}
+
+/* When the live clock's tick count reaches target, cur being the count
+ * now; 0 when it can't say. */
+static int tick_due_us(DWORD cur, DWORD target, uint64_t *due)
+{
+    int32_t d = (int32_t)(target - cur);
+    uint64_t period = gdl_clock_vsync_us(), now = gdl_clock_us();
+
+    if (d <= 0)
+        return 0;
+    if (!period) {
+        *due = (now / 1000u + (uint64_t)d) * 1000u;
+        return 1;
+    }
+    {
+        /* tick_count under vsync: the count is (vsync_game_us + the ramp
+         * at e) / 1000, e from vsync_start_us; the ramp climbs to 34 ms
+         * over the period less the lead, holds to two periods, then runs
+         * with real time. */
+        uint64_t lead_us = vblank_paced ? vsync_lead_us : VSYNC_LEAD_US;
+        uint64_t lead = period > lead_us + VSYNC_MIN_RAMP_US ? period - lead_us : VSYNC_MIN_RAMP_US;
+        uint64_t e = now > vsync_start_us ? now - vsync_start_us : 0;
+        uint64_t game = vsync_game_us + gdl_vsync_game_lead_us(e, period, lead_us);
+        uint64_t want = (game / 1000u + (uint64_t)d) * 1000u;
+        uint64_t r = want > vsync_game_us ? want - vsync_game_us : 0;
+
+        if (r <= GAME_FRAME_US)
+            e = (r * lead + GAME_FRAME_US - 1) / GAME_FRAME_US;
+        else
+            e = 2 * period + (r - GAME_FRAME_US);
+        *due = vsync_start_us + e;
+    }
+    return 1;
+}
+
+/* Sleeps toward the frame wait's count; returns 1 when it slept. */
+static int frame_sleep(DWORD t)
+{
+    uint64_t due, cap, now, want, after, late;
+
+    if (!wait_armed)
+        return 0;
+    if ((int32_t)(t - wait_target) >= 0 || gdl_config.fixed_clock) {
+        wait_armed = 0;
+        return 0;
+    }
+    if (!tick_due_us(t, wait_target, &due))
+        return 0;
+    /* GDL_INTERPOLATE: up for the held frame (mid_frame). */
+    if (gdl_config.interpolate && mid_wait && !gdl_net_active()) {
+        if (vblank_paced)
+            cap = mid_due_us;
+        else if (mid_wait != 2 || !tick_due_us(t, mid_tick + GAME_FRAME_US / 2000u, &cap))
+            cap = 0;
+        if (cap && cap < due)
+            due = cap;
+    }
+    now = gdl_clock_us();
+    if (due < now + sleep_margin_us + SLEEP_MIN_US)
+        return 0;
+    want = due - sleep_margin_us - now;
+    if (want > SLEEP_LONGEST_US)
+        want = SLEEP_LONGEST_US;
+    gdl_sleep_us(want);
+    after = gdl_clock_us();
+    late = after - now > want ? after - now - want : 0;
+    sleep_worst_us = late > sleep_worst_us ? late
+                     : sleep_worst_us > SLEEP_EASE_US ? sleep_worst_us - SLEEP_EASE_US
+                                                      : 0;
+    if (sleep_worst_us > SLEEP_MARGIN_MAX_US - SLEEP_PAD_US)
+        sleep_worst_us = SLEEP_MARGIN_MAX_US - SLEEP_PAD_US;
+    sleep_margin_us = sleep_worst_us + SLEEP_PAD_US;
+    /* Waiting, as the frame stats count the spin. */
+    spin_us += after - now;
+    spin_last_us = after;
+    sleep_count++;
+    sleep_total_us += after - now;
+    return 1;
 }
 
 /* tick_count's fixed-clock state: the frame it last counted in and the

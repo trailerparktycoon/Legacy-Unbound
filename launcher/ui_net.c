@@ -443,7 +443,7 @@ static void find_page(UiCanvas *c, const UiNet *s)
     }
     snprintf(line, sizeof line, s->find_total == 1 ? "1 public game" : "%d public games", s->find_total);
     ui_text(c, UI_BOLD, 24, X0, y, TITLE, line);
-    ui_text(c, UI_REGULAR, 13, X0 + 300, y, MUTED, "Open games first. The list updates by itself.");
+    ui_text(c, UI_REGULAR, 13, X0 + 300, y, MUTED, "Open games first, the closest first. The list updates by itself.");
     top = y + 16;
     if (s->find_sel >= show)
         first = s->find_sel - show + 1;
@@ -460,6 +460,16 @@ static void find_page(UiCanvas *c, const UiNet *s)
         ui_text(c, UI_REGULAR, 13, X0 + 270, ry + 21, open ? TEXT2 : DIM, line);
         ui_text(c, UI_BOLD, 13, UI_NET_W - X0 - 18 - ui_text_width(c, UI_BOLD, 13, st), ry + 21, open ? GOOD : DIM,
                 st);
+        /* The estimate (net.c's browse_got): bars as in the lobby, and the
+         * number; nothing from a server that doesn't say. */
+        if (gm->ping_ms > 0) {
+            int n = gm->ping_ms < 40 ? 4 : gm->ping_ms < 80 ? 3 : gm->ping_ms < 150 ? 2 : 1;
+            float px = UI_NET_W - X0 - 210;
+            snprintf(line, sizeof line, gm->ping_ms >= 1000 ? "over 1 s" : "about %d ms",
+                     (gm->ping_ms + 5) / 10 * 10);
+            signal_bars(c, px, ry + 6, open ? n : 0);
+            ui_text(c, UI_REGULAR, 13, px + 32, ry + 21, open ? TEXT2 : DIM, line);
+        }
     }
     if (s->find_n > show) {
         int last = first + show < s->find_n ? first + show : s->find_n;
@@ -775,7 +785,8 @@ void ui_net_draw(UiCanvas *c, const UiNet *s)
             x = pad_button(c, x, y, xb, s->details ? "Hide details" : "Details");
         x = pad_button(c, x, y, back, "Leave");
         if (s->copy_hint && s->online && s->mode == 1 && s->stage != LOOKING)
-            ui_text(c, UI_REGULAR, 13, ui_text(c, UI_BOLD, 13, x, y, TEXT, "Ctrl+C") + 8, y, TEXT2, "Copy the code");
+            ui_text(c, UI_REGULAR, 13, ui_text(c, UI_BOLD, 13, x, y, TEXT, "Ctrl+C") + 8, y, TEXT2,
+                    s->copy_link ? "Copy an invite link" : "Copy the code");
     }
     if (s->page == UI_NET_LOBBY && s->toast && *s->toast) {
         float tw = ui_text_width(c, UI_BOLD, 14, s->toast) + 40, tx = UI_NET_W - X0 - tw, ty = UI_NET_H - 64;

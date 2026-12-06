@@ -20,6 +20,7 @@
  * launcher/ui_report.c), and the first start after a crash asks whether to
  * report it. */
 #include "gdl_gl.h"
+#include "gdl_invite.h"
 #include "gdl_net.h"
 #include "gdl_platform.h"
 #include "gdl_report.h"
@@ -224,19 +225,46 @@ static unsigned pressed(void)
     return down;
 }
 
-/* Ctrl+C on the PC's keyboard, pressed since the last call. */
-static int copy_pressed(void)
+/* Ctrl (or Cmd on a Mac) and a key on the keyboard, pressed since the
+ * last call: C copies, V pastes. */
+static int ctrl_held(void)
+{
+    const Uint8 *k = SDL_GetKeyboardState(NULL);
+    return k[SDL_SCANCODE_LCTRL] || k[SDL_SCANCODE_RCTRL] || k[SDL_SCANCODE_LGUI] || k[SDL_SCANCODE_RGUI];
+}
+
+static int ctrl_key(SDL_Scancode sc, int *was)
 {
 #ifdef __SWITCH__
+    (void)sc;
+    (void)was;
     return 0;
 #else
-    static int was;
-    const Uint8 *k = SDL_GetKeyboardState(NULL);
-    int now = k[SDL_SCANCODE_C] && (k[SDL_SCANCODE_LCTRL] || k[SDL_SCANCODE_RCTRL]);
-    int down = now && !was;
-    was = now;
+    int now = SDL_GetKeyboardState(NULL)[sc] && ctrl_held();
+    int down = now && !*was;
+    *was = now;
     return down;
 #endif
+}
+
+static int copy_pressed(void)
+{
+    static int was;
+    return ctrl_key(SDL_SCANCODE_C, &was);
+}
+
+static int paste_pressed(void)
+{
+    static int was;
+    return ctrl_key(SDL_SCANCODE_V, &was);
+}
+
+/* The host's room can be shared as an invite link only on the build's own
+ * server: the link's page and a friend's game both mean that one. */
+static int invite_server(void)
+{
+    const char *s = gdl_net_server();
+    return s && (!SDL_strcasecmp(s, GDL_DEFAULT_SERVER) || !SDL_strcasecmp(s, GDL_DEFAULT_SERVERS));
 }
 
 /* The host's picked card: the next joiner in, from `from` in direction d. */
@@ -356,6 +384,7 @@ static int lobby_hook(const GdlNetLobby *l)
         g.s.settings_open = 0;
 #ifndef __SWITCH__
     g.s.copy_hint = 1;
+    g.s.copy_link = invite_server();
 #endif
     /* The host's picked joiner stays on one that is in. */
     if (l->mode == 1 && (g.s.sel_player < 1 || !((l->in_mask >> g.s.sel_player) & 1)))
@@ -365,10 +394,19 @@ static int lobby_hook(const GdlNetLobby *l)
     if (now >= toast_until)
         g.s.toast = NULL;
     if (copy_pressed() && l->mode == 1 && l->online && l->code[0]) {
-        SDL_SetClipboardText(l->code);
-        g.s.toast = "Room code copied";
+        char link[96];
+        if (invite_server()) {
+            /* A friend clicks it: their launcher opens the game straight
+             * into this room (include/gdl_invite.h). */
+            gdl_invite_link(l->code, link, sizeof link);
+            SDL_SetClipboardText(link);
+            g.s.toast = "Invite link copied";
+        } else {
+            SDL_SetClipboardText(l->code);
+            g.s.toast = "Room code copied";
+        }
         toast_until = now + 2000;
-        printf("gdl: net: the room code is on the clipboard\n");
+        printf("gdl: net: the room %s is on the clipboard\n", invite_server() ? "invite link" : "code");
         fflush(stdout);
     }
     if (g.s.kick_confirm) {
@@ -666,6 +704,21 @@ static int code_entry(char *code)
         }
         b = pressed();
         c = typed();
+        if (ctrl_held())
+            c = 0; /* Ctrl+V's V isn't a letter typed */
+        if (paste_pressed()) {
+            /* A code, an invite link or its page's address, pasted. */
+            char pasted[7];
+            char *t = SDL_GetClipboardText();
+            if (gdl_invite_from_text(t, pasted)) {
+                memcpy(g.s.code, pasted, 7);
+                g.s.code_pos = 5;
+                g.s.note = "Pasted. Press Enter to join.";
+            } else {
+                g.s.note = "The clipboard holds no room code or invite link.";
+            }
+            SDL_free(t);
+        }
         if (c) {
             /* Z and X on the keyboard are also the game's A and B. */
             b &= ~(unsigned)(B_OK | B_BACK);
@@ -710,6 +763,7 @@ static int find_page(char *code)
 {
     static GdlNetBrowse b;
     static uint64_t note_until;
+    char sel_code[8] = {0};
     int refresh = 0;
 
     g.s.page = UI_NET_FIND;
@@ -747,6 +801,13 @@ static int find_page(char *code)
             o->locked = l->locked;
             o->difficulty = l->difficulty;
             o->mp_mode = l->mp_mode;
+            o->ping_ms = l->ping_ms;
+        }
+        /* The list reorders as it updates: the pick stays on its room. */
+        if (sel_code[0] && b.state == GDL_NET_BROWSE_LISTED) {
+            for (int i = 0; i < b.n; i++)
+                if (!strcmp(b.rooms[i].code, sel_code))
+                    g.s.find_sel = i;
         }
         if (g.s.find_sel >= b.n)
             g.s.find_sel = b.n > 0 ? b.n - 1 : 0;
@@ -754,6 +815,8 @@ static int find_page(char *code)
             g.s.find_sel--;
         if ((k & B_DOWN) && g.s.find_sel + 1 < b.n)
             g.s.find_sel++;
+        if (g.s.find_sel < b.n)
+            memcpy(sel_code, b.rooms[g.s.find_sel].code, sizeof sel_code);
         if (k & B_BACK) {
             gdl_net_browse_stop();
             return 0;
@@ -817,7 +880,8 @@ static int run_lobby(void)
 
 /* The release asset this build installs: gdl.nro replaces itself; the
  * Linux folder build takes its tarball (src/update/update_linux.c). */
-#if defined(__linux__) && !defined(__SWITCH__)
+/* Android has no updater (the store or the player's sideload updates it). */
+#if defined(__linux__) && !defined(__SWITCH__) && !defined(__ANDROID__)
 #define UPD_ASSET GDL_UPDATE_LINUX_ASSET
 #define UPD_LINUX 1
 #include <unistd.h>
@@ -1385,7 +1449,8 @@ void gdl_start_screen(void)
             /* Recording the lobby (frames_save): drawn, as a player sees it. */
             run_lobby();
             screen_close();
-        } else if (gdl_config.net) {
+        } else if (gdl_config.net || getenv("GDL_NET_CATCHUP")) {
+            /* GDL_NET_CATCHUP: a session's log played back (tests, net.c). */
             gdl_net_start();
         }
         /* Refused by the host: say why (no start screen to go back to),

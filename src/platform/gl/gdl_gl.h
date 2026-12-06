@@ -2,6 +2,11 @@
  * functions the renderer uses, loaded through SDL_GL_GetProcAddress. The
  * values are the public numbers from the OpenGL 3.3 core specification.
  *
+ * GDL_GLES (Android, docs/android.md): the same table over OpenGL ES 3.2,
+ * which has every function and constant here with the same numbers, except
+ * glDepthRange and glClearDepth, which take floats there (glDepthRangef,
+ * glClearDepthf); the loader puts double-taking shims in their place.
+ *
  * Functions are called through one table, `GLF(Name)` for glName, so these
  * declarations never clash with a system <GL/gl.h>. Don't include both in
  * one file.
@@ -249,6 +254,13 @@ extern GdlGlFuncs gdl_glf;
 int gdl_gl_load(void);
 /* 1 once gdl_gl_load succeeded. */
 int gdl_gl_loaded(void);
+
+#ifdef GDL_GLES
+/* The context's ES minor version: 2, or 0 where only ES 3.0 was had (the
+ * Android emulator on a Mac). And 1 where GL_CLAMP_TO_BORDER works (ES
+ * 3.2, or GL_EXT/OES_texture_border_clamp); else edges clamp instead. */
+extern int gdl_gles_minor, gdl_gles_border;
+#endif
 
 #ifdef __cplusplus
 }

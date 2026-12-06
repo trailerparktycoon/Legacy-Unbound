@@ -80,10 +80,27 @@ ten tries a second apart, and its own checks still hold.
 **Find a game** on the start screen lists the public rooms of the same
 version on the server: each row says the room's name, its players out of
 its most, the difficulty and shots, and whether it is open, full, closed or
-in a game. Open rooms come first, the fullest of them first. Up and down
-pick one, A (B on the Switch) joins it as Join online would with its code,
-Y (X on the Switch) joins the first open one (quick join), X (Y) asks
-again, B (A) goes back. The list asks again every five seconds by itself.
+in a game, and about how long a round trip to its host takes ("about
+80 ms", with the lobby's signal bars). Open rooms come first, the closest
+of them first (by bars, so a few ms don't move a room), then the fullest.
+Up and down pick one (the pick stays on its room as the list reorders), A
+(B on the Switch) joins it as Join online would with its code, Y (X on
+the Switch) joins the first open one (quick join, so the closest), X (Y)
+asks again, B (A) goes back. The list asks again every five seconds by
+itself.
+
+The estimate is the host's round trip to the server plus this console's,
+which is the relayed path; a direct path (punch-through) is usually
+shorter. The host measures its own from the server's answers (its CREATE,
+and the lobby's keepalives; the least of the last four, as an answer can
+come late but never early) and tells the server in its SETTINGS and every
+KEEPALIVE. The console finding a game measures its own from its LISTs'
+answers (the least so far). It asks for the estimates with a byte after
+the LIST's first entry, and the server answers ROOMS_PING, each entry
+with the host's round trip. A server from before it ignores the byte and
+answers ROOMS: the list then shows no estimates. A host from before it
+never says, and its row shows none. No address or region is ever shown,
+and the answer is still no larger than the LIST.
 
 Nothing in the list was typed by a player: a room's name is two words
 from two fixed lists and a number (`netw_room_name`, net_wire.c), and the
@@ -97,6 +114,51 @@ first open public room within 10 seconds.
 Headless and in tests: `GDL_NET=host-online` or `GDL_NET=join-online` with
 `GDL_NET_ROOM=<code>`, and `GDL_NET_SERVER=host:port`. The host logs
 `room code XXXXXX`.
+
+### Invite links
+
+On the PC, Mac and Linux, an online host's lobby says **Ctrl+C Copy an
+invite link** (Cmd+C on a Mac): the clipboard gets
+`https://legacy-unbound.duckdns.org/join/K7QX2M`. A friend who clicks it
+gets a small page (server/report/join.go, behind the same Caddy as problem
+reports) with the code in large letters and an **Open in Legacy Unbound**
+button, which opens `legacy-unbound://join/K7QX2M`. The launcher is the
+system's handler for that scheme, and starts the game straight into the
+room (`GDL_NET=join-online`, `GDL_NET_ROOM=K7QX2M`, which last one session
+as the start screen's own join does). If the room is gone, full or
+closed, the game says why and goes to its start screen.
+
+- Windows: the launcher of a release registers itself per user under
+  `HKEY_CURRENT_USER\Software\Classes\legacy-unbound` each time its window
+  opens and the handler is another launcher or none (a moved install).
+- Linux and the Steam Deck: the same, as a hidden
+  `~/.local/share/applications/legacy-unbound-invite.desktop` made the
+  handler with `xdg-mime`. Links open from Desktop Mode's browser; Game
+  Mode has none.
+- macOS: the app's Info.plist claims the scheme (package_macos.py), and
+  macOS registers it once the app has been opened. The link reaches the
+  launcher as an SDL drop event (SDL's Cocoa GetURL handler).
+- A dev build registers only with `gdl-launcher --cli links on` (and
+  `off`; `--cli links` says which launcher has it). `GDL_NO_LINKS=1` stops
+  a release from registering.
+- The Switch has no browser links and no clipboard: its host reads the code
+  out, as before. Anyone can still type the code under Join online, and
+  Join online takes a pasted code, link or page address (Ctrl+V).
+
+Only a link of exactly the shape `legacy-unbound://join/` and six code
+letters (and at most one `/` after) is used, case aside
+(include/gdl_invite.h, ctest `platform_invite` and `launcher_invite*`);
+anything else opens the launcher's window with "That invite link isn't
+right". Nothing else from a link reaches the game. The page checks the
+code the same way, answers 404 for anything else, runs no script but its
+own (by hash, in its Content-Security-Policy), and stores and logs
+nothing; it works while problem reports are switched off.
+
+The copy is a link only when the game's server is the build's own
+(`GDL_DEFAULT_SERVER`): the page and a friend's game both mean that one.
+Against another server, Ctrl+C copies the bare code as before. A build
+with its own server changes `GDL_INVITE_WEB` in include/gdl_invite.h with
+`GDL_DEFAULT_SERVER`.
 
 ## The server
 
@@ -299,7 +361,7 @@ of version 1 gets exactly what it got before.
 | 3 JOIN | joiner | code (6), build, its local address, the cookie; padded to 64 |
 | 4 PEER | server | handle, the joiner's place (1-3, or 0 once the host moved), key, code, the host's public and local addresses; in version 2 then the host's place |
 | 5 ERROR | server | reason: 1 room full, 2 unknown code, 3 another build, 4 slow down, 5 bad request, 6 too many rooms from this address, 7 not a member, 8 busy (the server is at its room or bandwidth limit), 9 too many members from this address, 10 the host removed this address from the room, 11 another version (then the oldest and newest versions the server speaks; sent in the console's version), 12 the host closed the room to new players |
-| 6 KEEPALIVE | console, echoed | handle, place, key, and (optional) its local address; from a new address with the right key it moves the member there, and the local address replaces the one it had (a host back in its lobby after a game) |
+| 6 KEEPALIVE | console, echoed | handle, place, key, and (optional) its local address, then (optional) its round trip to the server (16 bits, ms, 0 unknown, 5000 at most); from a new address with the right key it moves the member there, and the local address replaces the one it had (a host back in its lobby after a game). A host's round trip goes into Find a game's estimates. |
 | 7 LEAVE | console | handle |
 | 8 STATUS | anyone, answered | (padded to 32) rooms, players, uptime, packets relayed |
 | 9 JOINED | server, to the host | handle, place, the joiner's public and local addresses (with every PEER) |
@@ -309,10 +371,11 @@ of version 1 gets exactly what it got before.
 | 13 INTRO | server, to both sides | handle, the other side's place, its public and local addresses |
 | 14 COOKIE | server | the cookie (8) for the address a CREATE or JOIN came from, which had none or a wrong one |
 | 15 DROP | host | handle, place, key, removed (0 or 1); padded to 32: the host took that joiner out of its game (dropped, left, or removed). Its member goes; its place is kept for its address for `-rejoin-for`, or, removed, that address may not join the room again. No answer. |
-| 16 SETTINGS | host, echoed | handle, key, flags (1 listed, 2 closed, 4 in a game), most players (2-4; anything else is 4), difficulty, shots, name (two 16-bit word numbers and a number); padded to 32. Echoed as it came. |
-| 17 LIST | anyone | build, the first entry wanted (16 bits); padded to 64 or more: the answer is never larger than the LIST, so a console pads it to the size it wants back (the game: 651 bytes, 40 rooms). 30 a minute from one address, then "slow down". |
+| 16 SETTINGS | host, echoed | handle, key, flags (1 listed, 2 closed, 4 in a game), most players (2-4; anything else is 4), difficulty, shots, name (two 16-bit word numbers and a number), the host's round trip to the server (16 bits, ms; 0, as in an older host's padding, unknown); padded to 32. Echoed as it came. |
+| 17 LIST | anyone | build, the first entry wanted (16 bits), want (optional: 1 asks for ROOMS_PING); padded to 64 or more: the answer is never larger than the LIST, so a console pads it to the size it wants back (the game: 731 bytes, 40 rooms with estimates). 30 a minute from one address, then "slow down". |
 | 18 ROOMS | server | how many public rooms of that build (16 bits), the first entry (16 bits), the count, then each: code (6), players, most, flags (2 closed, 4 in a game), difficulty, shots, name (5) |
 | 19 PROMOTE | member, echoed (version 2) | handle, its place, key; padded to 32: that member takes the host's place (host migration, below). Echoed as it came. |
+| 20 ROOMS_PING | server | as ROOMS, each entry then the host's round trip to the server (16 bits, ms, 0 unknown): the answer to a LIST with want 1 |
 
 DROP, SETTINGS and ADDRS are the host's, at whatever place it is; JOINED
 goes to it.

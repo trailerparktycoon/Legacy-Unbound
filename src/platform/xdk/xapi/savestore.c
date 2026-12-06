@@ -332,6 +332,8 @@ static size_t meta_text(const unsigned char *body, unsigned char out[64])
     return k;
 }
 
+static int load_late; /* gdl_store_load_late: this seat's records aren't checked */
+
 int gdl_store_load(const unsigned char *set, size_t len, unsigned seat)
 {
     static unsigned char bodies[GDL_STORE_RECORDS][GDL_CHAR_SIZE];
@@ -363,7 +365,7 @@ int gdl_store_load(const unsigned char *set, size_t len, unsigned seat)
         last = key;
         /* Ours: one of our own characters, exactly as we sent it, in the
          * save slot it came from. */
-        if (rseat[i] == seat) {
+        if (rseat[i] == seat && !load_late) {
             if (mine_seat != seat || !(mine_mask >> rslot[i] & 1) ||
                 memcmp(mine_body[rslot[i]], bodies[i], GDL_CHAR_SIZE) != 0)
                 return -1;
@@ -372,7 +374,7 @@ int gdl_store_load(const unsigned char *set, size_t len, unsigned seat)
     }
     /* And every one of them: a slot shown empty here gets a new character,
      * which this console saves over that slot on its disk. */
-    if (ours != (mine_seat == seat ? mine_mask : 0u))
+    if (!load_late && ours != (mine_seat == seat ? mine_mask : 0u))
         return -1;
 
     for (int i = 0; i < ENTS; i++)
@@ -402,6 +404,61 @@ int gdl_store_load(const unsigned char *set, size_t len, unsigned seat)
     owned_mask = (uint8_t)ours;
     viewer = -1;
     active = 1;
+    return 0;
+}
+
+int gdl_store_load_late(const unsigned char *set, size_t len, unsigned seat)
+{
+    int r;
+    load_late = 1;
+    r = gdl_store_load(set, len, seat);
+    load_late = 0;
+    if (r == 0)
+        owned_mask = 0; /* the seat's own characters come with gdl_store_seat_set */
+    return r;
+}
+
+int gdl_store_seat_set(unsigned seat, const unsigned char *recs, int n)
+{
+    static unsigned char bodies[GDL_CHAR_SLOTS][GDL_CHAR_SIZE];
+    unsigned have = 0;
+
+    if (!active || seat == 0 || seat >= GDL_STORE_SEATS || n < 0 || n > GDL_CHAR_SLOTS || (n && !recs))
+        return -1;
+    for (int i = 0; i < n; i++) {
+        unsigned rs, sl;
+        if (gdl_char_unpack(recs + (size_t)i * GDL_CHAR_RECORD, GDL_CHAR_RECORD, bodies[i], &rs, &sl) != 0 ||
+            rs != seat || sl >= GDL_CHAR_SLOTS || (have >> sl & 1))
+            return -1;
+        have |= 1u << sl;
+        /* This console's own: exactly what gdl_store_mine read, each in its slot. */
+        if (seat == my_seat &&
+            (mine_seat != seat || !(mine_mask >> sl & 1) || memcmp(mine_body[sl], bodies[i], GDL_CHAR_SIZE) != 0))
+            return -1;
+    }
+    if (seat == my_seat && have != (mine_seat == seat ? mine_mask : 0u))
+        return -1;
+    for (int i = 0; i < ENTS; i++)
+        if (ents[i].used && ents[i].ns == (int)seat && ents[i].path[0] == 'U')
+            drop(&ents[i]);
+    for (int i = 0; i < n; i++) {
+        char d[13], path[PATH_LEN];
+        static unsigned char xsv[XSV_SIZE];
+        unsigned char meta[64];
+        unsigned rs, sl;
+        gdl_char_unpack(recs + (size_t)i * GDL_CHAR_RECORD, GDL_CHAR_RECORD, bodies[0], &rs, &sl);
+        slot_dir((int)sl, d);
+        snprintf(path, sizeof(path), "U:\\%s", d);
+        add_in(path, 1, (int)seat);
+        snprintf(path, sizeof(path), "U:\\%s\\SAVEMETA.XBX", d);
+        put_file_in(path, meta, meta_text(bodies[0], meta), (int)seat);
+        gdl_save_sign(bodies[0], GDL_CHAR_SIZE, xsv);
+        memcpy(xsv + 20, bodies[0], GDL_CHAR_SIZE);
+        snprintf(path, sizeof(path), "U:\\%s\\GAME.XSV", d);
+        put_file_in(path, xsv, sizeof(xsv), (int)seat);
+    }
+    if (seat == my_seat)
+        owned_mask = (uint8_t)have;
     return 0;
 }
 

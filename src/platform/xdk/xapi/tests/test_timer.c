@@ -72,6 +72,28 @@ static int live_run(void)
         SDL_Delay(5);
     CHECK(SDL_AtomicGet(&live_count) >= 3);
     CHECK_EQ(timeKillEvent(id), TIMERR_NOERROR);
+
+    /* GDL_FRAME_SLEEP: MBEndFrame's wait for 34 ticks, as patched. The
+     * count still reaches the target, never more than a few ms late, and
+     * on a PC, Mac or Linux most of the wait went in sleeps. */
+    for (int frame = 0; frame < 3; frame++) {
+        uint64_t n0, n1, slept0, slept1, margin, t0;
+        DWORD start = GetTickCount(), target = start + 34, t;
+
+        gdl_timer_sleep_stats(&n0, &slept0, &margin);
+        t0 = gdl_clock_us();
+        gdl_timer_frame_wait(target);
+        do
+            t = GetTickCount();
+        while (t - start < 34);
+        gdl_timer_sleep_stats(&n1, &slept1, &margin);
+        CHECK(t - target < 10); /* a busy test machine may wake late */
+        CHECK(gdl_clock_us() - t0 >= 33000u);
+#if !defined(__SWITCH__) && !defined(__ANDROID__)
+        CHECK(n1 > n0);
+        CHECK(slept1 - slept0 >= 20000u);
+#endif
+    }
     SDL_Quit();
     return check_result("xapi_timer_live");
 }

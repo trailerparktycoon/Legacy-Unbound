@@ -51,13 +51,17 @@
 #include <unistd.h>
 #endif
 
-#ifdef __APPLE__
-/* arm64 macOS (docs/macos.md): the kernel's pages are 16 KB. */
+#if defined(__linux__) || defined(__APPLE__)
+/* The kernel's page size, read at run time: 16 KB on arm64 macOS
+ * (docs/macos.md) and on some Android devices (docs/android.md), 4 KB on
+ * x86-64 Linux. */
 static uintptr_t wp_page_size(void)
 {
     static uintptr_t n;
-    if (!n)
-        n = (uintptr_t)getpagesize();
+    if (!n) {
+        long v = sysconf(_SC_PAGESIZE);
+        n = v >= 4096 ? (uintptr_t)v : 4096u;
+    }
     return n;
 }
 #define WP_PAGE wp_page_size()
@@ -70,11 +74,11 @@ static uintptr_t wp_page_size(void)
 void gdl_wt_log(uintptr_t a); /* netstate_track.c: copy the page aside (undo log) */
 
 /* The undo log's pages are 4 KB (netstate_track.c); where the kernel's
- * are bigger (16 KB on Apple Silicon), every one of them in the page at a
+ * are bigger (16 KB on Apple Silicon and some Android devices), every one of them in the page at a
  * is logged. Elsewhere this is gdl_wt_log. */
 static void wt_log_page(uintptr_t a)
 {
-#ifdef __APPLE__
+#if defined(__linux__) || defined(__APPLE__)
     uintptr_t page = a & ~(uintptr_t)(WP_PAGE - 1);
     for (uintptr_t o = 0; o < WP_PAGE; o += 4096u)
         gdl_wt_log(page + o);
@@ -417,6 +421,31 @@ void gdl_wp_open_all_held(void)
     for (int i = 0; i < wp.nrun; i++)
         if (set_run(i, 0))
             wp.stuck++; /* a page left read-only: its fault opens it later */
+}
+
+/* Before a restore writes [a, a + n): its read-only pages writable, without
+ * logging them (the caller holds the lock; the restore's writes are the
+ * state going back, not a store to log). Only the pages a go-back puts
+ * back are opened, and the next interval protects them again: opening
+ * every page and protecting them all again cost a system call for each
+ * stretch between two hot pages, twice, at every go-back. */
+void gdl_wp_open_range_held(uintptr_t a, size_t n)
+{
+    uintptr_t e = a + n;
+    if (!wp.on || !n)
+        return;
+    for (uintptr_t p = a & ~(uintptr_t)(WP_PAGE - 1); p < e; p += WP_PAGE)
+        for (int i = 0; i < wp.nrun; i++)
+            if (p >= wp.r[i].lo && p < wp.r[i].hi) {
+                size_t k = (p - wp.r[i].lo) / WP_PAGE;
+                if (wp.r[i].prot[k]) {
+                    if (set_ro(p, WP_PAGE, 0) == 0)
+                        wp.r[i].prot[k] = 0;
+                    else if (set_run(i, 0))
+                        wp.stuck++; /* as gdl_wp_open_all_held */
+                }
+                break;
+            }
 }
 
 /* The first faults, for the log (printed at the next interval start, out
@@ -793,20 +822,53 @@ __asm__(
     "  b    7b\n"
     ".previous\n");
 #elif defined(__linux__)
-/* 64-bit Linux (docs/linux.md): mprotect and a SIGSEGV handler. A store
- * to a protected page of ours (x86-64's page-fault error code has bit 1
- * set for a write) is handled and the store runs again on return. Anything
+/* 64-bit Linux (docs/linux.md) and Android: mprotect and a SIGSEGV
+ * handler. A store to a protected page of ours (x86-64's page-fault error
+ * code has bit 1 set for a write; arm64's ESR, wp_esr) is handled and the store runs again on return. Anything
  * else goes to the handler that was there before (the crash report,
  * linux_crash.c), or the default action. On its own stack: the game's may
  * be what faulted. */
 static struct sigaction wp_prev;
 
+#ifdef __aarch64__
+/* arm64 Linux and Android (docs/android.md): the fault's ESR is a record
+ * in the signal frame's reserved area (the kernel's struct esr_context,
+ * magic ESR_MAGIC). A data abort (EC 0x24 or 0x25) with WnR (bit 6) set
+ * is a store. 0 when the frame has none. */
+static unsigned wp_esr(const ucontext_t *uc)
+{
+    const unsigned char *p = (const unsigned char *)uc->uc_mcontext.__reserved;
+    const unsigned char *end = p + sizeof uc->uc_mcontext.__reserved;
+
+    while (p + 8 <= end) {
+        uint32_t magic, size;
+        memcpy(&magic, p, 4);
+        memcpy(&size, p + 4, 4);
+        if (!magic || size < 8 || size > (size_t)(end - p))
+            break;
+        if (magic == 0x45535201u && size >= 16) {
+            uint64_t esr;
+            memcpy(&esr, p + 8, 8);
+            return (unsigned)esr;
+        }
+        p += size;
+    }
+    return 0;
+}
+#endif
+
 static void wp_segv(int sig, siginfo_t *si, void *ctx)
 {
     ucontext_t *uc = (ucontext_t *)ctx;
+#ifdef __aarch64__
+    unsigned err = wp_esr(uc), ec = err >> 26;
+    if (wp.on && (ec == 0x24 || ec == 0x25) && (err & (1u << 6)) && fault((uintptr_t)si->si_addr, err))
+        return;
+#else
     unsigned long err = (unsigned long)uc->uc_mcontext.gregs[REG_ERR];
     if (wp.on && (err & 2) && fault((uintptr_t)si->si_addr, (unsigned)err))
         return;
+#endif
     if (wp_prev.sa_flags & SA_SIGINFO) {
         if (wp_prev.sa_sigaction) {
             wp_prev.sa_sigaction(sig, si, ctx);

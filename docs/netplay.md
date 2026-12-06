@@ -92,11 +92,18 @@ B on the Switch, A or Z on the PC; Enter or + works too).
   the host has ended a game and is back there. Online, Join online has the
   last room's code filled in; on a LAN, Join a LAN game finds the host as
   before. Coming back within five minutes from the same address, it is the
-  same player number again. While the host is mid-game it can't: there is
-  no way yet to bring a console into a game that is already running (that
-  needs the game's state sent over), so it shows "The game has already
-  started" and goes back to its start screen; it can try again once the
-  host is back in its lobby.
+  same player number again.
+- **Joining a game under way.** Join online with the room's code, or Join
+  a LAN game, works while the host is mid-game too. The console shows
+  "Joining the game" while it catches up: it plays the session from its
+  start, silent and without drawing the game, then joins as a new player
+  number with its own characters, and the game carries on for the others
+  without a pause (a second at most while it joins). Catching up takes
+  about 4 s per 6,000 frames (three and a half minutes) of play on a PC,
+  and about 17 s on a Switch. Only a player number no one has had in this
+  game can be taken, one console at a time, and not while the room is
+  closed or full; otherwise it shows "The game has already started" and
+  can try again once the host is back in its lobby.
 
 - **Room settings.** In its lobby the host presses X (Y on the Switch)
   for the room's settings; up and down pick a row, left and right change
@@ -149,6 +156,11 @@ the Switch):
 | `port` | `GDL_NET_PORT` | 47474 | The host's UDP port. |
 | | `GDL_NET_PLAYERS=N` | | The host starts once N players (itself included) are in, without START. For tests. |
 | `timeout` | `GDL_NET_TIMEOUT` | 20 | Seconds of silence before a console is dropped (at least 4); the link shows as lost after 2. |
+| | `GDL_NET_RESYNC=0` | 1 | Tests: end the session at the first desync instead of resyncing (docs/rollback.md, "Resyncing"). |
+| | `GDL_NET_SPOIL=<frame>` | | Tests: this console's game state spoiled on purpose at that frame (player 1's armour), to see a resync put it right. |
+| | `GDL_NET_LOG_OUT=<file>` | | Write the session's log of final frames there when it ends. |
+| | `GDL_NET_CATCHUP=<file>` | | Tests: play a session's log back without a network (above, "The session's log"). |
+| | `GDL_NET_LATE=0` | 1 | The host refuses consoles that say hello mid-game, as before joining mid-game ("Joining mid-game"). |
 | | `GDL_NET_DESYNC=log` | stop | Only log a desync and play on, instead of the report, the message and stopping (exit 4). |
 | | `GDL_NET_PACE=0` | 1 | No 34 ms hold per frame: run as fast as the slowest console. For tests. |
 | | `GDL_NET_BIND=a.b.c.d` | | The address to listen on; `127.0.0.1` keeps a test on one machine. |
@@ -317,14 +329,33 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   (src/game/statehash.c, the `all=` value of a GDL_STATEHASH line; the RNG
   seed, players, enemies and items) and the host compares it with its own
   for that frame. A difference is logged as `DESYNC at frame N` on the host
-  and the joiner. Only pads cross the network, so the games can't be
-  brought back together: 90 frames later (by when every joiner has heard
-  of it) every console writes every hashed field to
+  and the joiner, and the joiner resyncs: it puts its game back to a
+  checkpoint and runs the frames since again on the final pads
+  (docs/rollback.md, "Resyncing"). When every joiner's game differs from
+  the host's, the host resyncs its own. Only when that doesn't bring the
+  hashes back together (or there is no checkpoint to go back to, as just
+  after a load) does the session end as before: 90 frames later (by when
+  every joiner has heard of it) every console writes every hashed field to
   `<user folder>/desync-<frame>-host.txt` or `-join.txt`, shows "The two
   games came apart" over the game and stops. Diffing two of those files
-  names the field. `GDL_NET_DESYNC=log` only logs and plays on (for
-  tests); `GDL_STATEHASH` and `GDL_STATEHASH_DUMP` around the frame give
-  more, as in docs/statehash.md.
+  names the field. `GDL_NET_RESYNC=0` ends the session at the first
+  desync; `GDL_NET_DESYNC=log` only logs and plays on (for tests);
+  `GDL_STATEHASH` and `GDL_STATEHASH_DUMP` around the frame give more, as
+  in docs/statehash.md.
+- **The session's log.** Every console keeps each final frame from the
+  session's first (`src/platform/xdk/xapi/net_log.c`): the players in it
+  and the pads that changed, a byte a frame when nobody presses anything,
+  with the session's sim settings, difficulty and multiplayer mode at frame
+  0. Every console plays the same game from the same pads, so the log is
+  all a console needs to build the session's game again by running it,
+  which is how a friend arriving late catches up (a memory image
+  couldn't: each platform's build lays its memory out its own way, and PCs
+  and Switches play together). `GDL_NET_LOG_OUT=<file>` writes it when the
+  session ends; `GDL_NET_CATCHUP=<file>` plays one back without a network,
+  unpaced, gameplay frames undrawn, with the session's sim settings from
+  the log. A 6,000-frame, three-player session's log is 7.7 KB and plays
+  back in about 4 s on the PC, its state hashes matching the host's; 53,000
+  frames (30 minutes) of four-player soak play take 39 s undrawn.
 - **Leaving.** A console that leaves (BACK and START held, the window
   closed, `GDL_NET_LEAVE_AT`) says `T_BYE` with a reason (left, the host
   ended the game, a desync, the lobby cancelled), three times a few
@@ -367,10 +398,34 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   preference: when no other is free, a newcomer takes it. In the host's
   lobby a joiner silent for the `[net] timeout` is let go the same way. A
   console that says hello to a host that is mid-game (its T_FIND gets
-  T_HERE as in the lobby) gets `T_REJECT` "playing" and shows "The game
-  has already started". That refusal is the one hook for drop-in later:
-  with the game's state sent over, it would welcome the console into its
-  kept port instead.
+  T_HERE as in the lobby) joins the game under way (next), or when it
+  can't gets `T_REJECT` "playing" and shows "The game has already
+  started".
+- **Joining mid-game** (net.c, "Joining mid-game"; protocol 6). The host
+  welcomes a mid-game hello as in the lobby (the same build, sim settings,
+  closed and full checks) into a seat no player has had in this session:
+  online the room's place for it, if it is one. A seat whose player left
+  stays empty, because the session's log would write that player's saves
+  over the new one's on the console catching up. It sends its characters
+  (`T_CHARS`), then gets the saves the session started with plus the
+  characters of every player who joined mid-game since (`T_BLOB`), and
+  `T_LATE`: the session's first delay and players, the start saves' hash,
+  rollback, difficulty and mode. It boots and plays the session's log
+  from frame 0 as it comes (`T_LOG` chunks, answered by `T_LOGACK` with
+  the bytes it has, the frame it plays and its last final frame),
+  unpaced, silent (`gdl_audio_mute`) and undrawn in gameplay. Meanwhile
+  the host sends its characters to every other joiner (`T_SEATRECS`,
+  `T_SEATACK`). Each console, the host included, puts them in its saves
+  as they arrive: nobody can read that seat's saves before its first
+  frame, so the moment doesn't matter. Once its game is within 120 frames
+  of the final ones and every joiner has its characters, the host picks
+  the frame it joins at, 30 frames past the last final one plus the delay
+  (`T_LATEGO`, resent until its first pads come). From there its port is
+  in the merged pads (`Peer.join_frame`), and the frames it still lacks
+  come in `T_MERGED` as any joiner's do. It runs unpaced until it reaches
+  the final frames, then at the session's pace. Its log carries on from
+  frame 0, so it could hand the game to the next one too. An older build
+  gets the protocol refusal. `GDL_NET_LATE=0` refuses as before.
 - **Room settings** (Playing, above). The host keeps them in `room_set`;
   `T_ROSTER` ends with them (`NETW_ROOM_BYTES`: a serial, the flags, the
   most players, the difficulty, the shots and the name), and each change

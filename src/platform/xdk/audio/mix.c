@@ -552,6 +552,10 @@ static int drain_cushioned(int16_t *out, int frames, uint32_t target)
     return i;
 }
 
+/* Set while a netplay console catches up (src/game/netstate.c): the mix
+ * runs as ever, so the game's sound keeps its time, and plays silence. */
+volatile int gdl_audio_mute;
+
 void gdl_audio_mix(void *stream, int len)
 {
     int16_t *out = (int16_t *)stream;
@@ -576,6 +580,8 @@ void gdl_audio_mix(void *stream, int len)
     gdl_ds_unlock();
     /* An underrun (or a stray odd tail) plays silence. */
     memset((uint8_t *)stream + (size_t)i * 4, 0, (size_t)len - (size_t)i * 4);
+    if (gdl_audio_mute)
+        memset(stream, 0, (size_t)len);
 }
 
 static void put32(uint8_t *p, uint32_t v)

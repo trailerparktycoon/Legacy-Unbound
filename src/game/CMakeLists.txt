@@ -108,8 +108,23 @@ if(MSVC)
   target_compile_definitions(gdl_game PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
   target_compile_options(gdl_game PRIVATE -w -fpermissive)
-  if(GDL_MACOS)
-    # Apple clang has no -fpermissive: the same mismatches back to
+  if(GDL_ANDROID)
+    # bionic's <stdlib.h> includes <stdio.h>, whose printf declaration
+    # breaks in a unit that #defines printf before including it
+    # (world.1b.c): those units get <stdio.h> before anything, so the later
+    # include is a no-op.
+    foreach(src IN LISTS GDL_GAME_SRCS)
+      file(RELATIVE_PATH rel "${GDL_GEN_DIR}" "${src}")
+      if(EXISTS "${GDL_DECOMP_DIR}/${rel}")
+        file(STRINGS "${GDL_DECOMP_DIR}/${rel}" def_printf REGEX "^#define printf[ (]")
+        if(def_printf)
+          set_property(SOURCE "${src}" APPEND PROPERTY COMPILE_OPTIONS -include stdio.h)
+        endif()
+      endif()
+    endforeach()
+  endif()
+  if(GDL_MACOS OR GDL_ANDROID)
+    # Apple clang (and the NDK's) has no -fpermissive: the same mismatches back to
     # warnings (which -w hides), one by one.
     target_compile_options(gdl_game PRIVATE -Wno-error=implicit-function-declaration
       -Wno-error=implicit-int -Wno-error=incompatible-function-pointer-types
@@ -282,7 +297,7 @@ add_dependencies(gdl_game_models gdl_gen)
 # GDL_STATEHASH, docs/statehash.md): reads the players, enemies and items
 # through the decomp's headers, so it needs the generated include tree. The
 # bot (trailer_bot.c, GDL_BOT) reads the same state.
-add_library(gdl_game_statehash STATIC statehash.c trailer_bot.c netstate.c netstate_track.c netstate_wp.c rollback.c)
+add_library(gdl_game_statehash STATIC statehash.c trailer_bot.c netstate.c netstate_track.c netstate_wp.c rollback.c rollback_smooth.c)
 # The tracker also needs the port's code that writes the game's memory for
 # it: the pads and files it fills in (fakelib, g3d_pads, xapi), the model
 # setup.
@@ -411,6 +426,11 @@ else()
     foreach(lib IN LISTS GDL_STUBS_OVERRIDE)
       list(APPEND GDL_STUBS_OVERRIDE_ARGS "$<TARGET_FILE:${lib}>")
     endforeach()
+  elseif(GDL_ANDROID)
+    # arm64 Android: bionic's, libc++'s and the builtins' names aren't
+    # stubbed; the forwarders are arm64 branches (docs/android.md).
+    set(GDL_STUBS_TOOLCHAIN android --cc "${CMAKE_C_COMPILER}" --cc-target "${CMAKE_C_COMPILER_TARGET}"
+        --sysroot "${CMAKE_SYSROOT}")
   else()
     set(GDL_STUBS_TOOLCHAIN gnu)
   endif()

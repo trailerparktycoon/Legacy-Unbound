@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Join room {{.Code}} · Legacy Unbound</title>
+<meta property="og:title" content="Join my Legacy Unbound game">
+<meta property="og:description" content="Room {{.Code}}. Click to open the game straight into the room.">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+         background: #12131c; color: #ece6d8; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 34rem; padding: 2rem 1.5rem; }
+  .eyebrow { color: #f3e2b8; letter-spacing: .14em; font-size: .8rem; text-transform: uppercase; margin: 0; }
+  h1 { color: #fff8ea; font-size: 1.9rem; margin: .3rem 0 1.2rem; }
+  .code { display: flex; align-items: center; gap: 1rem; margin: 0 0 1.5rem; }
+  .code span { font: 700 2.6rem/1 ui-monospace, "Cascadia Mono", Menlo, monospace; letter-spacing: .25em;
+               color: #fff8ea; background: #1b1d2a; border: 1px solid #262838; border-radius: 10px;
+               padding: .6rem .5rem .6rem .8rem; }
+  a.open { display: inline-block; background: #e2b25c; color: #1a1408; font-weight: 700; text-decoration: none;
+           padding: .8rem 1.4rem; border-radius: 10px; font-size: 1.1rem; }
+  a.open:hover { background: #ecc277; }
+  button { background: none; color: #c9c3b6; border: 1px solid #3a3d52; border-radius: 8px; padding: .45rem .8rem;
+           font: inherit; cursor: pointer; }
+  h2 { font-size: 1rem; color: #fff8ea; margin: 2rem 0 .3rem; }
+  p, li { color: #c9c3b6; margin: .3rem 0; }
+  ul { padding-left: 1.2rem; }
+  a { color: #e2b25c; }
+  .small { color: #a9a39a; font-size: .85rem; margin-top: 2rem; }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow">Legacy Unbound · online game</p>
+  <h1>You're invited to a game</h1>
+  <div class="code"><span>{{.Code}}</span><button id="copy" type="button" data-code="{{.Code}}">Copy code</button></div>
+  <a class="open" href="{{.Link}}">Open in Legacy Unbound</a>
+  <p>Your browser may ask first. The game opens straight into the room.</p>
+
+  <h2>Nothing happened?</h2>
+  <ul>
+    <li>Open the game yourself, choose <b>Join online</b> and type <b>{{.Code}}</b>, or paste this page's address there with Ctrl+V.</li>
+    <li>On the PC, Mac and Steam Deck, the link works once the game's launcher has been opened one time.</li>
+    <li>On a Switch, choose <b>Join online</b> and type the code.</li>
+  </ul>
+
+  <h2>Haven't got the game?</h2>
+  <p>Legacy Unbound is a free port that plays from your own copy of the original Xbox disc. Get it from the
+    <a href="https://github.com/trailerparktycoon/Legacy-Unbound/releases">Releases page</a>, then come back to this link.</p>
+
+  <p class="small">The room stays open while its host is in the lobby. If the code isn't found, ask the host for a new link.</p>
+</main>
+<script>{{.Script}}</script>
+</body>
+</html>
