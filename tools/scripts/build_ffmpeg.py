@@ -16,6 +16,7 @@ unchanged (a stamp file holds it).
     python tools/scripts/build_ffmpeg.py --target switch   # devkitA64, static
     python tools/scripts/build_ffmpeg.py --target linux    # x86-64 Linux, shared (docs/linux.md)
     python tools/scripts/build_ffmpeg.py --target macos    # arm64 macOS 13+, dylibs (docs/macos.md)
+    python tools/scripts/build_ffmpeg.py --target android --ndk <NDK>  # arm64 Android 7+, .so (docs/android.md)
     python tools/scripts/build_ffmpeg.py --target tool     # the ffmpeg program for the tests' clips
 
 The tool target is only for movie_decode's clip (make_clip.py, through
@@ -151,7 +152,8 @@ def unpack(tarball, top):
 # FFmpeg keeps its configure line in each library (avutil_configuration),
 # and the package must not carry the builder's path (package_linux.py,
 # package_macos.py). build() installs through DESTDIR into the usual folder.
-NEUTRAL_PREFIX = {"linux": "/ffmpeg-linux", "macos": "/ffmpeg-macos"}
+NEUTRAL_PREFIX = {"linux": "/ffmpeg-linux", "macos": "/ffmpeg-macos", "android": "/ffmpeg-android"}
+ANDROID_API = 24  # android/app/build.gradle's minSdk
 
 # The tool target's own list, in place of COMMON's decoders-only one.
 TOOL = [
@@ -167,7 +169,23 @@ TOOL = [
 ]
 
 
-def target_args(target, prefix):
+def target_args(target, prefix, ndk=None):
+    if target == "android":
+        # Shared, as on Linux, in the APK's lib/arm64-v8a beside libmain.so
+        # (LGPL: a player can swap them). configure's android target names
+        # them libavcodec.so and so on, unversioned, as Android loads them.
+        # The NDK's clang for the oldest API the app runs on; 16 KB pages.
+        if not ndk:
+            sys.exit("build_ffmpeg: --target android needs --ndk")
+        host = "darwin-x86_64" if sys.platform == "darwin" else "linux-x86_64"
+        tc = os.path.join(ndk, "toolchains", "llvm", "prebuilt", host, "bin")
+        return ["--prefix=" + NEUTRAL_PREFIX["android"], "--enable-cross-compile", "--arch=aarch64",
+                "--target-os=android", "--cc=%s/aarch64-linux-android%d-clang" % (tc, ANDROID_API),
+                "--cxx=%s/aarch64-linux-android%d-clang++" % (tc, ANDROID_API),
+                "--nm=%s/llvm-nm" % tc, "--ar=%s/llvm-ar" % tc, "--ranlib=%s/llvm-ranlib" % tc,
+                "--strip=%s/llvm-strip" % tc, "--host-cc=cc",
+                "--enable-shared", "--disable-static", "--enable-pic",
+                "--extra-ldflags=-Wl,-z,max-page-size=16384"]
     if target == "tool":
         return ["--prefix=" + host_path(prefix)]
     if target == "pc64":
@@ -224,12 +242,12 @@ def shell_run(script, env, cwd):
     return subprocess.run(cmd, env=env, cwd=cwd)
 
 
-def build(target, top, jobs):
+def build(target, top, jobs, ndk=None):
     prefix = os.path.join(top, target)
     work = os.path.join(top, target + "-build")
     stamp = os.path.join(prefix, "configure-line.txt")
     src = unpack(fetch(os.path.join(top, "dl")), top)
-    args = (TOOL if target == "tool" else COMMON) + target_args(target, prefix)
+    args = (TOOL if target == "tool" else COMMON) + target_args(target, prefix, ndk)
     line = "ffmpeg-%s configure %s" % (VERSION, " ".join(args))
     try:
         with open(stamp, encoding="utf-8") as f:
@@ -294,7 +312,8 @@ def build(target, top, jobs):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--target", choices=("pc64", "switch", "linux", "macos", "tool"), required=True)
+    ap.add_argument("--target", choices=("pc64", "switch", "linux", "macos", "android", "tool"), required=True)
+    ap.add_argument("--ndk", help="android: the NDK's folder")
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "ffmpeg"),
                     help="the folder for the tarball, source and installs (default build/ffmpeg)")
     ap.add_argument("--jobs", type=int, default=4)
@@ -304,7 +323,7 @@ def main():
     m = re.match(r"^/([A-Za-z])(/.*)?$", out) if WINDOWS else None
     if m:
         out = m.group(1).upper() + ":" + (m.group(2) or "/")
-    print(build(a.target, os.path.abspath(out), a.jobs))
+    print(build(a.target, os.path.abspath(out), a.jobs, a.ndk))
 
 
 if __name__ == "__main__":

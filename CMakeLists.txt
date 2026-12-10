@@ -41,8 +41,6 @@ if(ANDROID)
   set(GDL_GAME_C ON CACHE BOOL "" FORCE)
   set(GDL_DATA_AT_RUNTIME ON CACHE BOOL "" FORCE)
   set(GDL_FETCH_SDL2 ON CACHE BOOL "" FORCE)
-  # No FFmpeg in phase 1: movies are skipped (movie_none.c).
-  set(GDL_FFMPEG OFF CACHE BOOL "" FORCE)
   # GLES instead of desktop GL (gdl_gl.h, d3d_shader.c, platform.c).
   add_compile_definitions(GDL_GLES=1)
   # 16 KB pages: Google Play's requirement for Android 15 devices; still

@@ -21,6 +21,10 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <errno.h>
+#include <unistd.h>
+#endif
 
 static const char magic[20] = {'M', 'I', 'C', 'R', 'O', 'S', 'O', 'F', 'T', '*',
                                'X', 'B', 'O', 'X', '*', 'M', 'E', 'D', 'I', 'A'};
@@ -51,12 +55,70 @@ static int read_at(GdlXiso *iso, uint64_t pos, void *buf, size_t n)
     return fread(buf, 1, n, iso->fp) == n ? 0 : -1;
 }
 
+#ifdef __ANDROID__
+/* "fd:N": a disc image the player picked in Android's file picker
+ * (DiscActivity.java), open as descriptor N for the app's life. Each FILE
+ * reads it at a position of its own with pread, so handles on different
+ * threads don't share one (funopen is funopen64 here, _FILE_OFFSET_BITS
+ * 64, which bionic has from API 24; _BSD_SOURCE from the xapi
+ * CMakeLists.txt). */
+typedef struct FdFile {
+    int fd;
+    off_t pos;
+} FdFile;
+
+static int fd_read(void *c, char *buf, int n)
+{
+    FdFile *f = (FdFile *)c;
+    ssize_t got = pread(f->fd, buf, (size_t)n, f->pos);
+    if (got > 0)
+        f->pos += got;
+    return (int)got;
+}
+
+static fpos_t fd_seek(void *c, fpos_t off, int whence)
+{
+    FdFile *f = (FdFile *)c;
+    off_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? f->pos : lseek(f->fd, 0, SEEK_END);
+    if (base < 0 || base + off < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    f->pos = base + off;
+    return f->pos;
+}
+
+static int fd_close(void *c)
+{
+    free(c);
+    return 0;
+}
+#endif
+
+FILE *gdl_xiso_fopen(const char *path)
+{
+#ifdef __ANDROID__
+    if (strncmp(path, "fd:", 3) == 0) {
+        FdFile *c = (FdFile *)calloc(1, sizeof(*c));
+        FILE *fp;
+        if (!c)
+            return NULL;
+        c->fd = atoi(path + 3);
+        fp = funopen(c, fd_read, NULL, fd_seek, fd_close);
+        if (!fp)
+            free(c);
+        return fp;
+    }
+#endif
+    return fopen(path, "rb");
+}
+
 int gdl_xiso_open(GdlXiso *iso, const char *path)
 {
     uint8_t vd[GDL_XISO_SECTOR];
 
     memset(iso, 0, sizeof(*iso));
-    iso->fp = fopen(path, "rb");
+    iso->fp = gdl_xiso_fopen(path);
     if (!iso->fp)
         return -1;
     for (size_t i = 0; i < sizeof(partition_bases) / sizeof(partition_bases[0]); i++) {

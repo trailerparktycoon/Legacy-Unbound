@@ -280,9 +280,9 @@ add_custom_command(
 # The node-tree trace wraps two game functions with GNU ld's --wrap, which
 # the MSVC linker has no form of, so it is GCC only.
 if(MSVC)
-  add_library(gdl_game_models STATIC model_expand.c netstate_mark.c player_watch.c gfx_menu.c buttons_menu.c game_wide.c wide_hold.c "${GDL_LAYOUTS_C}")
+  add_library(gdl_game_models STATIC model_expand.c netstate_mark.c player_watch.c gfx_menu.c buttons_menu.c quick_chat.c game_wide.c wide_hold.c "${GDL_LAYOUTS_C}")
 else()
-  add_library(gdl_game_models STATIC model_expand.c netstate_mark.c mbtree_trace.c player_watch.c gfx_menu.c buttons_menu.c game_wide.c wide_hold.c
+  add_library(gdl_game_models STATIC model_expand.c netstate_mark.c mbtree_trace.c player_watch.c gfx_menu.c buttons_menu.c quick_chat.c game_wide.c wide_hold.c
     "${GDL_LAYOUTS_C}")
 endif()
 gdl_target_defaults(gdl_game_models)
@@ -579,6 +579,10 @@ if(TARGET gdl)
       message(FATAL_ERROR "GDL_WRITE_TRACK needs the GNU linker's --wrap; not on macOS")
     endif()
   else()
+    if(GDL_ANDROID)
+      # The crash report and run files (docs/android.md).
+      target_sources(gdl PRIVATE android_crash.c)
+    endif()
     if(GDL_LINUX)
       # The crash report, run files and the low 4 GB reserved, as
       # win_crash.c does on Windows (docs/linux.md).

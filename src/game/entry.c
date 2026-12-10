@@ -272,7 +272,12 @@ int gdl_game_main(int argc, char **argv)
         gdl_win_reserve_low();
         gdl_win_profile_start();
     }
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif defined(__ANDROID__)
+    {
+        void gdl_android_game_start(void); /* android_crash.c: run files, crash report */
+        gdl_android_game_start();
+    }
+#elif defined(__linux__)
     {
         void gdl_linux_reserve_low(void); /* linux_crash.c: the 64-bit Linux build */
         gdl_linux_reserve_low();
@@ -291,6 +296,10 @@ int gdl_game_main(int argc, char **argv)
     gdl_net_hash = gdl_statehash_now;
     gdl_net_dump = gdl_statehash_write_dump;
     gdl_net_audio_dry = gdl_audio_dry_count;
+    {
+        void gdl_quick_chat_install(void); /* quick_chat.c */
+        gdl_quick_chat_install();
+    }
     /* GDL_VSYNC, as the boot path and gdlrc have it: the swap interval
      * nearest the game's 34 ms frame and the tick count shaped to it. Off,
      * the swap interval stays as gdl_platform_init set it. */

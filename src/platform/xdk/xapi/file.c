@@ -21,6 +21,9 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <unistd.h>
+#endif
 
 #define FILE_MAGIC 0x46646C47u /* "GldF" */
 #define MAX_COMPONENTS 64
@@ -599,7 +602,7 @@ static HANDLE open_image_file(const GdlPath *path, DWORD access, DWORD dispositi
         return fail(ERROR_NOT_ENOUGH_MEMORY);
     /* Each handle reads through its own FILE, so threads don't share a
      * file position. */
-    f->fp = fopen(getenv("GDL_DISC_IMAGE"), "rb");
+    f->fp = gdl_xiso_fopen(getenv("GDL_DISC_IMAGE"));
     if (!f->fp) {
         free(f);
         return fail(ERROR_FILE_NOT_FOUND);
@@ -1051,6 +1054,32 @@ static void open_failed(const char *xbox_path, const char *mode, const char *why
     }
 }
 
+/* tmpfile(), but Android's (bionic before API 34) only tries
+ * /data/local/tmp, which an app can't write: there a file in TMPDIR (the
+ * app's cache folder, GameActivity.java), removed at once. */
+static FILE *temp_file(void)
+{
+#ifdef __ANDROID__
+    const char *dir = getenv("TMPDIR");
+    char path[1100];
+    int fd;
+    FILE *f;
+
+    if (dir && *dir) {
+        snprintf(path, sizeof path, "%s/gdl-XXXXXX", dir);
+        fd = mkstemp(path);
+        if (fd >= 0) {
+            unlink(path);
+            f = fdopen(fd, "w+b");
+            if (f)
+                return f;
+            close(fd);
+        }
+    }
+#endif
+    return tmpfile();
+}
+
 /* A game text file (*.ROM) with START named as the Switch's + button
  * (gdl_button_words.h): the whole file, rewritten, in a temporary file.
  * On any failure the original is returned as it is. */
@@ -1068,7 +1097,7 @@ static FILE *switch_words(FILE *f, const char *xbox_path)
     if (!buf)
         return f;
     if (fread(buf, 1, (size_t)n, f) != (size_t)n || (changed = gdl_button_words_text(buf, (size_t)n)) == 0 ||
-        !(tmp = tmpfile())) {
+        !(tmp = temp_file())) {
         free(buf);
         fseek(f, 0, SEEK_SET);
         return f;
@@ -1347,7 +1376,7 @@ static FILE *open_disc_file(const char *xbox_path, const char *mode, char **disc
             open_failed(xbox_path, mode, "not in the disc image");
             return NULL;
         }
-        tmp = tmpfile();
+        tmp = temp_file();
         while (tmp && ReadFile(h, buf, sizeof(buf), &got, NULL) && got)
             if (fwrite(buf, 1, got, tmp) != got) {
                 fclose(tmp);

@@ -382,6 +382,19 @@ static void add_controller(int device_index)
 
     if (!SDL_IsGameController(device_index))
         return;
+#ifdef __ANDROID__
+    {
+        /* Handhelds' own pad-to-touchscreen mappers show up as a second
+         * pad that repeats the built-in one (Anbernic's joy2touch on an
+         * RG552); first to be listed, it took player 1. */
+        const char *name = SDL_JoystickNameForIndex(device_index);
+        if (name && strstr(name, "joy2touch")) {
+            printf("gdl: pad: %s is the system's touch mapper, not a pad; skipped\n", name);
+            fflush(stdout);
+            return;
+        }
+    }
+#endif
     id = SDL_JoystickGetDeviceInstanceID(device_index);
     if (port_of_joystick(id) >= 0)
         return;
@@ -395,6 +408,8 @@ static void add_controller(int device_index)
     ports[i].gc = gc;
     ports[i].joy = id;
     ports[i].slot = device_index;
+    printf("gdl: pad: player %d's controller is %s\n", i + 1, SDL_GameControllerName(gc));
+    fflush(stdout);
     /* Port 0 is always there for the keyboard; a pad joining it is not a
      * new device. */
     if (i != 0 && port_present(i))

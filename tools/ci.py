@@ -646,7 +646,7 @@ STATE_EXE = {"pc": os.path.join(ROOT, "build", "ci-pc64", CONFIG, "gdl.exe"),
 def step_state():
     """Rollback's snapshots, waits on the sound side and rollback itself
     (netstate_sync, waits_free_check, rollback_checks, rollback_load_check,
-    mesh_check, rollback_jitter_check, migration_check, relay_rate_check,
+    mesh_check, chat_check, rollback_jitter_check, migration_check, relay_rate_check,
     rollback_leave_check, best_host_check, rollback_queue_check) on this
     machine's game build, with the disc. None of them is about the platform,
     so they run where STEP_HOSTS puts them."""
@@ -663,7 +663,7 @@ def step_state():
     if HOST == "mac":
         env["SDL_VIDEODRIVER"] = "offscreen"  # no window, as the mac step's runs
     return (netstate_sync(exe, work, env) or waits_free_check(exe, work, env) or rollback_checks(exe, work, env)
-            or rollback_load_check(exe, work, env) or mesh_check(exe, work, env)
+            or rollback_load_check(exe, work, env) or mesh_check(exe, work, env) or chat_check(exe, work, env)
             or rollback_jitter_check(exe, work, env) or migration_check(exe, work, env)
             or relay_rate_check(exe, work, env) or rollback_leave_check(exe, work, env)
             or best_host_check(exe, work, env) or rollback_queue_check(exe, work, env))
@@ -852,6 +852,43 @@ def mesh_check(exe, work, env):
     return None
 
 
+def chat_check(exe, work, env):
+    """Quick chat (docs/netplay.md): three consoles in a LAN session, unpaced,
+    each player says one phrase (GDL_NET_CHAT_AT); every console shows all
+    three once, and the game is the same on every console and as a
+    one-console run of the same pads with no chat at all (the reference)."""
+    net = os.path.join(ROOT, "tools", "scripts", "netrun.py")
+    scripts = os.path.join(ROOT, "tools", "scripts")
+    run([sys.executable, net, "ci-chat", "--frames", "900", "--joiners", "2", "--exe", exe,
+         "--disc", env["GDL_DISC_DIR"], "--timeout", "180",
+         "--host-extra", "GDL_NET_CHAT_AT=300:4", "--join-extra", "GDL_NET_CHAT_AT=350:0",
+         "--join2-extra", "GDL_NET_CHAT_AT=400:2",
+         "--pad", os.path.join(scripts, "four_players_pad.txt"),
+         "--pad", os.path.join(scripts, "net_join_pad.txt"),
+         "--pad", os.path.join(scripts, "net_join_pad.txt")])
+    runs = os.path.join(ROOT, "scratch", "runs", "ci-chat")
+    check = os.path.join(ROOT, "tools", "scripts", "rollback_check.py")
+    want = ("player 1: Good game", "player 2: Need food!", "player 3: Wait for me")
+    for who in ("host", "join1", "join2"):
+        try:
+            with open(os.path.join(runs, who, "gdl.log"), encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            return "chat: the three-console session left no %s log" % who
+        if "GDL_NET_TEST_ID" in text:
+            return "chat: a joiner reached another test run's host (%s)" % who
+        for w in want:
+            n = text.count("quick chat: " + w)
+            if n != 1:
+                return "chat: %s showed \"%s\" %d times (once wanted)" % (who, w, n)
+    for a, b in (("host", "join1"), ("host", "join2"), ("host", "ref")):
+        p = run([sys.executable, check, os.path.join(runs, a, "statehash.txt"),
+                 os.path.join(runs, b, "statehash.txt"), "--skip-last", "60"])
+        if p.returncode != 0:
+            return "chat: the %s's and %s's state hashes differ" % (a, b)
+    return None
+
+
 ROLLBACK_RTT = 100   # ms, the proxy's round trip in the paced session
 
 
@@ -910,9 +947,16 @@ def rollback_checks(exe, work, env):
     disc = ["--disc", env["GDL_DISC_DIR"]]
     runs = os.path.join(ROOT, "scratch", "runs", "ci-rollback")
 
+    # The host leaves the whole window to rollback, as before the delay
+    # began to trade for fewer corrections (docs/rollback.md, "Input
+    # delay"): at 100 ms the new pick's 3 frames would leave the joiner
+    # almost nothing to go back for, and this session checks the go-backs.
+    cover = ",GDL_NET_ROLLBACK_COVER=4"
+
     def session():
         p = run([sys.executable, net, "ci-rollback", "--frames", "1500", "--exe", exe] + disc + [
-                 "--proxy", "--rtt %d --jitter 5" % ROLLBACK_RTT, "--host-extra", paced, "--join-extra", paced])
+                 "--proxy", "--rtt %d --jitter 5" % ROLLBACK_RTT, "--host-extra", paced + cover,
+                 "--join-extra", paced])
         compared = p.stdout
         raised = False
         for who in ("host", "join1"):
@@ -1164,13 +1208,15 @@ def rollback_leave_check(exe, work, env):
     scripts = os.path.join(ROOT, "tools", "scripts")
     runs = os.path.join(ROOT, "scratch", "runs", "ci-leave")
     # Every console's sim settings alike (net_sim.c refuses others), paced as
-    # a real session: unpaced, three consoles keep raising the delay.
+    # a real session: unpaced, three consoles keep raising the delay. The
+    # host leaves the whole window to rollback (GDL_NET_ROLLBACK_COVER=4, as
+    # rollback_checks' session), so the leave lands in predicted frames.
     settings = "GDL_START_WAVE=0x100,GDL_NO_DAMAGE=1,GDL_NET_PACE=1"
     for attempt in (1, 2):
         p = run([sys.executable, net, "ci-leave", "--frames", "1500", "--ref-leave", "2", "--joiners", "2",
                  "--exe", exe, "--disc", env["GDL_DISC_DIR"], "--timeout", "150",
                  "--proxy", "--rtt %d --jitter 10" % ROLLBACK_LEAVE_RTT,
-                 "--host-extra", settings, "--join-extra", settings,
+                 "--host-extra", settings + ",GDL_NET_ROLLBACK_COVER=4", "--join-extra", settings,
                  "--join2-extra", settings + ",GDL_NET_LEAVE_AT=%d" % ROLLBACK_LEAVE_AT,
                  "--pad", os.path.join(scripts, "rollback_leave_host_pad.txt"),
                  "--pad", os.path.join(scripts, "rollback_leave_join1_pad.txt"),

@@ -15,10 +15,16 @@ elseif(GDL_LINUX)
   set(GDL_FFMPEG_TARGET linux)
 elseif(GDL_MACOS)
   set(GDL_FFMPEG_TARGET macos)
+elseif(GDL_ANDROID)
+  set(GDL_FFMPEG_TARGET android)
 else()
   set(GDL_FFMPEG_TARGET pc64)
 endif()
 set(GDL_FFMPEG_PREFIX "")
+set(_ff_extra)
+if(GDL_ANDROID)
+  set(_ff_extra --ndk "${CMAKE_ANDROID_NDK}")
+endif()
 if(GDL_FFMPEG)
   if(GDL_FFMPEG_DIR)
     set(GDL_FFMPEG_PREFIX "${GDL_FFMPEG_DIR}")
@@ -27,7 +33,7 @@ if(GDL_FFMPEG)
     message(STATUS "gdl: FFmpeg for the movies (build/ffmpeg/${GDL_FFMPEG_TARGET}; minutes the first time)")
     execute_process(
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/scripts/build_ffmpeg.py"
-              --target ${GDL_FFMPEG_TARGET} --out "${_ff_top}"
+              --target ${GDL_FFMPEG_TARGET} --out "${_ff_top}" ${_ff_extra}
       RESULT_VARIABLE _ff_rc
       OUTPUT_VARIABLE _ff_out
       ERROR_VARIABLE _ff_out)
@@ -55,6 +61,10 @@ if(GDL_FFMPEG_PREFIX)
   endforeach()
   if(WIN32)
     file(GLOB GDL_FFMPEG_DLLS "${GDL_FFMPEG_PREFIX}/bin/*.dll")
+  elseif(GDL_ANDROID)
+    # Beside libmain.so, where Gradle packages the build's .so files from
+    # (lib/arm64-v8a in the APK): gdl_movie_copy_dlls below.
+    file(GLOB GDL_FFMPEG_DLLS "${GDL_FFMPEG_PREFIX}/lib/*.so")
   endif()
 endif()
 # For gdl_movie_copy_dlls, called from other folders.

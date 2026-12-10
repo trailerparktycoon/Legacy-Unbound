@@ -24,9 +24,19 @@
 
 GdlConfig gdl_config;
 
-/* The PC's GPUs take both at little cost; the Switch's GPU has no time to
- * spare at full speed yet, so it starts with both off. */
-#ifdef __SWITCH__
+/* The PC's GPUs take both at little cost (a Steam Deck at 1280x800 with
+ * the 4x HD pack: 10% GPU busy with both off, 15% at 16x and 4x MSAA). On
+ * the Switch (the test Switch handheld, four bots in A1, 60 fps, 2x HD pack) 16x
+ * anisotropy costs about 0.3 ms of render time a frame (26.0 to 26.3 of
+ * 33.3) and misses no vblank, but MSAA 2x takes it to 32 ms, with no room
+ * left, and 4x drops it to 44 fps, so MSAA stays off there. A gdl.ini that
+ * already has a value keeps it. */
+#if defined(__SWITCH__)
+#define GDL_DEFAULT_ANISOTROPY "16"
+#define GDL_DEFAULT_MSAA "0"
+#elif defined(__ANDROID__)
+/* Android: an RG552 (Mali-T860) ran the game at a quarter speed with 4x
+ * MSAA at 3x (docs/android.md). */
 #define GDL_DEFAULT_ANISOTROPY "1"
 #define GDL_DEFAULT_MSAA "0"
 #else
@@ -40,6 +50,12 @@ GdlConfig gdl_config;
 #ifdef __APPLE__
 #define GDL_DEFAULT_SCALE "3"
 #define GDL_DEFAULT_SCALE_N 3
+#elif defined(__ANDROID__)
+/* Android: 1x. An RG552 (Mali-T860) with the render thread shows about 53
+ * pictures a second at 1x, 40 at 2x (its GPU's fill rate), and ran at a
+ * quarter speed at 3x with MSAA (docs/android.md). */
+#define GDL_DEFAULT_SCALE "1"
+#define GDL_DEFAULT_SCALE_N 1
 #else
 #define GDL_DEFAULT_SCALE "0"
 #define GDL_DEFAULT_SCALE_N 0
@@ -60,7 +76,7 @@ static const Setting settings[] = {
      "anti-aliasing (MSAA): 0 (off), 2, 4 or 8 samples; smoother edges, costs GPU time"},
     {"GDL_ASPECT", "video", "aspect", "auto",
      "auto (as wide as the window or screen), 4:3 (the original), 16:9 or any W:H, or stretch"},
-#if defined(__SWITCH__) || defined(__APPLE__)
+#if defined(__SWITCH__) || defined(__APPLE__) || defined(__ANDROID__)
     /* The Switch's screen and TV output are 60 Hz: two vblanks a frame is
      * a steady 30.00 fps (measured on A1: 33.33 ms a frame, worst 35 ms).
      * A Mac's 120 Hz screen: four, with the frame in between at two, 60.0
@@ -99,6 +115,12 @@ static const Setting settings[] = {
     /* A Mac swap waits for its vblank, and without a thread of its own the
      * held frame's swap held the game's thread half a frame: busy frames
      * in A1 came 50 ms (docs/macos.md). */
+    {"GDL_RENDER_THREAD", "video", "render_thread", "1",
+     "1 = draw and swap on a thread of their own, so a swap waiting for the display\n"
+     "# never holds the game; 0 = on the game's thread"},
+#elif defined(__ANDROID__)
+    /* Android (docs/android.md): handhelds' big cores are few (an RG552's
+     * RK3399 has two), and the swap waits for the display, as on the Mac. */
     {"GDL_RENDER_THREAD", "video", "render_thread", "1",
      "1 = draw and swap on a thread of their own, so a swap waiting for the display\n"
      "# never holds the game; 0 = on the game's thread"},

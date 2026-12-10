@@ -241,6 +241,15 @@ extern void (*gdl_net_end_hook)(const char *title, const char *line);
  * ("host-online;GDL_NET_KEEP_ROOM=...": a host back in its lobby).
  * Unset, net.c exits. */
 extern void (*gdl_net_title_hook)(int code, const char *next);
+/* Quick chat (docs/netplay.md, "Quick chat"): set by the game layer
+ * (src/game/quick_chat.c). Called once for each message said in the
+ * session, this console's own included: port is the game port (0-3) of
+ * the player who said it, phrase 0-4 (gdl_net_chat_phrase). Called from
+ * gdl_net_frame, outside the game's state; the game layer only draws it. */
+extern void (*gdl_net_chat_hook)(int port, int phrase);
+/* A phrase's text ("Need food!"), NULL out of range. */
+const char *gdl_net_chat_phrase(int phrase);
+
 /* Closes the session's socket and leaves the online room (once); with
  * keep_room the room stays (the host goes back to its lobby). */
 void gdl_net_close(int keep_room);

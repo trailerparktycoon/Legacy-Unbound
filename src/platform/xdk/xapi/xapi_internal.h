@@ -43,6 +43,9 @@ typedef struct GdlXisoEntry {
 #define GDL_XISO_ATTR_DIRECTORY 0x10
 
 int gdl_xiso_open(GdlXiso *iso, const char *path);
+/* The image at path for reading: fopen, or on Android "fd:N" (a descriptor
+ * from the file picker) through a FILE of its own. */
+FILE *gdl_xiso_fopen(const char *path);
 void gdl_xiso_close(GdlXiso *iso);
 /* Looks a '\' or '/' separated path up from the root, case-insensitively.
  * The empty path is the root. Returns 0 if found. */

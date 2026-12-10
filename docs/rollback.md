@@ -90,8 +90,26 @@ The snapshots are docs/netstate.md's dirty-page slots.
   there goes back as from a nested loop's frame (to a slot, the main loop's
   frames again, the loop's top), never across a load, whose own barrier put
   every pad before it right.
-- **Input delay.** With rollback the host picks the pings' delay less the
-  window, at least 2 frames. Mid-session it rises a frame only when
+- **Input delay.** With rollback the delay is a trade: each frame of it is
+  34 ms between a press and its move, and each frame of the round trip it
+  leaves to rollback is a frame a remote press can come late and be
+  corrected (a character slides into place). A joiner sees the host's
+  press a whole round trip after it, since it comes with the merged pads.
+  So the host takes the pings' delay (docs/netplay.md, "The delay") less
+  2 frames (`GDL_NET_ROLLBACK_COVER`), at most 4 frames for that alone,
+  and never less than the pings' delay less the window (or frames would
+  wait) nor under 2 frames (`delay_pick` in net.c). Round trips up to
+  92 ms give 2 frames, up to 126 ms 3, longer ones 4: on a steady link a
+  correction then goes back at most 2 frames. Before, the window took all
+  it could and the delay stayed at 2 up to about 160 ms. Through badnet at
+  a 100 ms round trip (two consoles, 1,500 paced frames) the joiner's
+  rollbacks went from 30 to 0 at delay 3; at 150 ms with three consoles
+  and seeded play (4,000 frames) the joiners' went from 60 and 60 to 6 and
+  18 at delay 4, the waits from about 320 a console to 1 and 42, and no
+  go-back was deeper than 2 frames. Every console and the one-console
+  reference MATCHed in all of them. A player who joins mid-game is pinged
+  once it plays and the delay picked again from every player's round trip
+  (docs/netplay.md, "Joining mid-game"); it only goes up. Mid-session it rises a frame only when
   gameplay frames keep waiting past the window; a menu's, a load's or a
   barrier's frames wait for the real pads by design and count for nothing.
 - **Desync check.** The state hashes the consoles swap are of the frame 30

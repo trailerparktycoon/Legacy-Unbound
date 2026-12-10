@@ -46,6 +46,7 @@ typedef int sock_t;
 #include "gdl_net.h"
 #include "gdl_platform.h"
 #include "gdl_server.h"
+#include "net_chat.h"
 #include "net_log.h"
 #include "net_sim.h"
 #include "net_wire.h"
@@ -105,6 +106,7 @@ void (*gdl_net_desync_hook)(unsigned frame, const char *report);
 void (*gdl_net_notice_hook)(const char *text, const char *line);
 void (*gdl_net_end_hook)(const char *title, const char *line);
 void (*gdl_net_title_hook)(int code, const char *next);
+void (*gdl_net_chat_hook)(int port, int phrase);
 static char report_dir[1024];
 int (*gdl_net_lobby_hook)(const GdlNetLobby *lobby);
 static GdlNetLobby lobby;
@@ -2944,6 +2946,9 @@ static void host_replaced(int i);
 static void host_to_joiner(int i, Buf *in);
 static void join_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *from);
 static void host_pong(Peer *p, Buf *in);
+static void chat_from_joiner(int i, Buf *in);
+static void chat_heard(const NetHeader *h, Buf *in);
+static void chat_tick(uint32_t n);
 
 /* A T_MERGED's term (the top half of its fifth byte after the header) is
  * newer than this console's: takeovers come one at a time, modulo 16. */
@@ -3014,6 +3019,10 @@ static void host_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *f
     }
     if (h->type == T_SEATACK) {
         late_seat_ack(i, in);
+        return;
+    }
+    if (h->type == T_CHAT) {
+        chat_from_joiner(i, in);
         return;
     }
     if (h->type != T_INPUT)
@@ -3161,7 +3170,7 @@ static void raise_apply(uint32_t n, GdlNetPad *ring)
     last = ring[(n + delay - 1) & (RING - 1)];
     for (uint32_t f = n + delay; f < n + raise_to; f++)
         ring[f & (RING - 1)] = last;
-    say("frame %u: the delay is now %u frames (was %u): frames kept waiting for pads", (unsigned)n, raise_to, delay);
+    say("frame %u: the delay is now %u frames (was %u)", (unsigned)n, raise_to, delay);
     delay = raise_to;
     ss.raises++;
 }
@@ -3210,6 +3219,88 @@ static void raise_check(uint32_t n, uint64_t wait)
     raise_to = delay + 1;
     say("frame %u: %u waits for pads, %u ms, in %u frames: the delay goes to %u frames at frame %u", (unsigned)n,
         rw_waits, (unsigned)(rw_wait_us / 1000), (unsigned)(n - rw_start + 1), raise_to, (unsigned)raise_frame);
+    rw_start = raise_frame + RAISE_COOL;
+    rw_waits = 0;
+    rw_wait_us = 0;
+}
+
+/* The delay picked again when a player joins mid-game (docs/netplay.md,
+ * "Joining mid-game"): the host pings the new player as the lobby does
+ * (T_PING, PINGS of them, PING_EVERY_US apart) once it plays, then takes the
+ * delay for the worst round trip of every player's, as at the start. A
+ * delay that comes out higher goes in as a raise does (every T_MERGED
+ * carries it and its frame, so every console starts it at the same frame);
+ * a lower one is left: the delay never goes down mid-session. Only a delay
+ * from the pings, and not with GDL_NET_RAISE=0. */
+static unsigned delay_pick(uint32_t rtt_us, int window);
+static uint32_t peer_p90(const Peer *p);
+static struct {
+    int seat;          /* the player joined mid-game being pinged (0 none) */
+    uint64_t since_us; /* when it began */
+} repick;
+
+static void repick_check(uint32_t n)
+{
+    Peer *p;
+    uint64_t t = now_us();
+    uint32_t worst = 0;
+    int who = -1;
+    unsigned d;
+
+    if (!repick.seat)
+        return;
+    p = &peers[repick.seat];
+    if (mode != 1 || !p->used || p->dropped || !delay_auto || raise_setting == 0) {
+        repick.seat = 0;
+        return;
+    }
+    if (p->rtt_n < PINGS && t - repick.since_us < PING_WAIT_US) {
+        if (t - p->last_ping >= PING_EVERY_US) {
+            Buf o;
+            p->last_ping = t;
+            header(&o, T_PING);
+            p32(&o, ++p->ping_seq);
+            p->ping_sent[p->ping_seq % 64] = t;
+            p->ping_back[p->ping_seq % 64] = 0;
+            p64(&o, t);
+            p16(&o, 0xFFFFu);
+            p8(&o, delay);
+            send_to(&p->addr, &o);
+        }
+        return;
+    }
+    /* A raise already on its way, a takeover or a hand-over: wait. */
+    if (raise_to > delay || mig.on || hand.on)
+        return;
+    for (int i = 1; i < PORTS; i++) {
+        uint32_t q;
+        if (!peers[i].used || peers[i].dropped)
+            continue;
+        q = peer_p90(&peers[i]);
+        if (q == UINT32_MAX && i == repick.seat)
+            q = NO_PING_US;
+        if (q != UINT32_MAX && q >= worst) {
+            worst = q;
+            who = i;
+        }
+    }
+    repick.seat = 0;
+    if (who < 0)
+        return;
+    d = delay_pick(worst, gdl_net_rollback_window);
+    if (d > DELAY_MAX)
+        d = DELAY_MAX;
+    if (d <= delay) {
+        say("frame %u: a player joined; the delay stays %u frames (the slowest round trip, player %d's, %u ms)",
+            (unsigned)n, delay, who + 1, (unsigned)((worst + 500) / 1000));
+        return;
+    }
+    /* As raise_check: from past every frame any console may have run. */
+    raise_frame = final_through + 2 + (gdl_net_rollback_window > 0 ? (uint32_t)gdl_net_rollback_window : 0);
+    raise_to = d;
+    say("frame %u: a player joined: the delay goes to %u frames at frame %u (the slowest round trip, player %d's, "
+        "%u ms)",
+        (unsigned)n, raise_to, (unsigned)raise_frame, who + 1, (unsigned)((worst + 500) / 1000));
     rw_start = raise_frame + RAISE_COOL;
     rw_waits = 0;
     rw_wait_us = 0;
@@ -3415,6 +3506,7 @@ static void host_frame(uint32_t n)
                 host_other(&h, &from);
         }
     }
+    repick_check(n);
     raise_check(n, late);
 }
 
@@ -4243,6 +4335,10 @@ static void join_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *f
         mig_packet(in, h, from);
         return;
     }
+    if (h->type == T_CHAT) {
+        chat_heard(h, in);
+        return;
+    }
     if (h->type == T_MERGED && h->key == key && h->peer != host_port)
         mig_adopt(in, h);
     /* The host is known by its port (0, or a takeover's) and the key; it
@@ -4649,6 +4745,7 @@ void gdl_net_frame(void)
         if (mode == 1)
             host_frame(n); /* it took the host's place in the frame's wait */
     }
+    chat_tick(n);
     if (mig.said_until_us && now_us() < mig.said_until_us && gdl_net_notice_hook)
         gdl_net_notice_hook(mig.said, "");
     log_finals();
@@ -4781,10 +4878,169 @@ static unsigned movie_tag(void)
     return movie_seq % 15u + 1u;
 }
 
+/* Quick chat (net_chat.h, docs/netplay.md "Quick chat") ---------------------
+ *
+ * Outside the game: the combo's buttons come out of this console's pad
+ * before the pad goes into a frame (so every console plays the same pads
+ * with or without chat), and the messages go in packets of their own. */
+static NetcInput chat_in;
+static NetcRate chat_rate;
+static NetcSeen chat_seen;
+static unsigned chat_serial;
+static struct {
+    int phrase, left;
+    unsigned serial;
+    uint64_t next_us;
+} chat_out;
+/* GDL_NET_CHAT_AT=frame:phrase[,frame:phrase...] (tests): this console
+ * says those at those frames, as if from the pad. */
+#define CHAT_AT_MAX 8
+static uint32_t chat_at_frame[CHAT_AT_MAX];
+static int chat_at_phrase[CHAT_AT_MAX], chat_at_n;
+
+/* A message said here or heard: shown once (copies and the second path's
+ * dropped). */
+static void chat_show(int port, unsigned serial, int phrase)
+{
+    if (!netc_fresh(&chat_seen, port, serial, now_us()))
+        return;
+    say("quick chat: player %d: %s", port + 1, netc_phrase(phrase));
+    if (gdl_net_chat_hook)
+        gdl_net_chat_hook(port, phrase);
+}
+
+/* One copy of this console's message: the host's to every joiner in the
+ * game; a joiner's to the host and to each joiner it has a direct path to
+ * (the host passes it on to the rest, so a copy reaches every console
+ * either way). */
+static void chat_send_copy(void)
+{
+    Buf o;
+
+    header(&o, T_CHAT);
+    {
+        unsigned char b[NETC_BYTES];
+        netc_put(b, local_port, chat_out.serial, chat_out.phrase);
+        pbytes(&o, b, sizeof(b));
+    }
+    if (mode == 1) {
+        for (int i = 0; i < PORTS; i++)
+            if (i != (int)host_port && peers[i].used && !peers[i].dropped && peers[i].addr.sin_family)
+                send_to(&peers[i].addr, &o);
+        return;
+    }
+    send_to(&host_addr, &o);
+    for (int k = 0; k < PORTS; k++) {
+        struct sockaddr_in to;
+        if (!mesh_with(k))
+            continue;
+        if (online)
+            stand_in(&to, (unsigned)k);
+        else
+            to = mates[k].addr;
+        send_to(&to, &o);
+    }
+}
+
+/* This console's player says a phrase: shown here at once, sent now and
+ * again NETC_COPIES - 1 times (chat_tick), unless it's too soon after the
+ * last one. */
+static void chat_say(int phrase)
+{
+    if (!active || !netc_phrase(phrase))
+        return;
+    if (!netc_rate_ok(&chat_rate, now_us())) {
+        say("quick chat: %s not sent (too soon after the last)", netc_phrase(phrase));
+        return;
+    }
+    chat_out.phrase = phrase;
+    chat_out.serial = ++chat_serial & 0xFFu;
+    chat_out.left = NETC_COPIES;
+    chat_out.next_us = 0;
+    chat_show(local_port, chat_out.serial, phrase);
+}
+
+/* Each frame: the message's copies when due; GDL_NET_CHAT_AT's phrases. */
+static void chat_tick(uint32_t n)
+{
+    uint64_t t = now_us();
+
+    for (int i = 0; i < chat_at_n; i++)
+        if (chat_at_frame[i] == n)
+            chat_say(chat_at_phrase[i]);
+    if (chat_out.left > 0 && t >= chat_out.next_us) {
+        chat_send_copy();
+        chat_out.left--;
+        chat_out.next_us = t + NETC_COPY_US;
+    }
+}
+
+/* The host: a joiner's message, passed on to every other joiner (as the
+ * host's own packet: a joiner takes the host's by its port) and shown. A
+ * joiner speaks only for itself. */
+static void chat_from_joiner(int i, Buf *in)
+{
+    int port, phrase;
+    unsigned serial;
+    Buf o;
+    unsigned char b[NETC_BYTES];
+
+    if (!active || !netc_get(in->r, in->left, &port, &serial, &phrase) || port != i)
+        return;
+    header(&o, T_CHAT);
+    netc_put(b, port, serial, phrase);
+    pbytes(&o, b, sizeof(b));
+    for (int k = 0; k < PORTS; k++)
+        if (k != i && k != (int)host_port && peers[k].used && !peers[k].dropped && peers[k].addr.sin_family)
+            send_to(&peers[k].addr, &o);
+    chat_show(port, serial, phrase);
+}
+
+/* A joiner: a message from the host (anyone's, passed on) or from another
+ * joiner straight (its own). */
+static void chat_heard(const NetHeader *h, Buf *in)
+{
+    int port, phrase;
+    unsigned serial;
+
+    if (!active || !key || h->key != key || h->peer >= PORTS)
+        return;
+    if (!netc_get(in->r, in->left, &port, &serial, &phrase) || port == local_port)
+        return;
+    if (h->peer != host_port && h->peer != (unsigned)port)
+        return;
+    chat_show(port, serial, phrase);
+}
+
+const char *gdl_net_chat_phrase(int phrase)
+{
+    return netc_phrase(phrase);
+}
+
+/* The F keys' bits for netc_input: bit i while F(i+1) is down. */
+static unsigned chat_keys(void)
+{
+    int n = 0;
+    const uint8_t *k = gdl_pad_keys(&n);
+    unsigned bits = 0;
+
+    if (!k)
+        return 0;
+    for (int i = 0; i < NETC_PHRASES; i++)
+        if (SDL_SCANCODE_F1 + i < n && k[SDL_SCANCODE_F1 + i])
+            bits |= 1u << i;
+    return bits;
+}
+
 /* This console's pad for a frame, with the movie tag while it's done. */
 static void local_pad(GdlNetPad *p)
 {
+    int said;
+
     gdl_pad_local_state(p);
+    said = netc_input(&chat_in, p, chat_keys());
+    if (said >= 0)
+        chat_say(said);
     p->buttons &= (uint16_t)~GDL_NET_MOVIE_BITS;
     if (movie_in && movie_done_here)
         p->buttons |= (uint16_t)(movie_tag() << GDL_NET_MOVIE_SHIFT);
@@ -5480,8 +5736,12 @@ static void late_tick(void)
     if (late.on == 4) {
         Peer *p = &peers[late.seat];
         if (!p->used || p->dropped || !p->late_go) {
-            if (p->used && !p->dropped)
+            if (p->used && !p->dropped) {
                 say("player %d is in the game", late.seat + 1);
+                repick.seat = late.seat;
+                repick.since_us = t;
+                p->rtt_n = p->rtt_at = 0;
+            }
             free(late.blob);
             memset(&late, 0, sizeof(late));
             return;
@@ -6285,6 +6545,48 @@ static unsigned delay_for(uint32_t rtt_us)
     return d < DELAY_MIN ? DELAY_MIN : d > DELAY_MAX ? DELAY_MAX : d;
 }
 
+/* The delay for a round trip with rollback's window (0: lockstep). The
+ * window can run ahead of the final pads for `window` frames, so the delay
+ * must cover the rest of the round trip, or frames wait (`reach`). Past that
+ * the delay is a trade: each frame of it is 34 ms more between a press and
+ * its move, and each frame of the round trip it leaves to rollback is a
+ * frame a remote player's press may come late, the game put back and run
+ * again (a correction: a character slides into place). So the delay also
+ * covers all of the round trip but the last `cover` frames, up to
+ * ROLLBACK_DELAY_CALM, and rollback the rest: a joiner sees the host's
+ * press a round trip after it (it comes with the merged pads), so on a
+ * steady link a correction goes back at most `cover` frames. Up to 92 ms
+ * gives 2, 126 ms 3, more 4 (docs/rollback.md, "Input delay"). */
+#define ROLLBACK_COVER 2u      /* GDL_NET_ROLLBACK_COVER: frames of the round trip left to rollback */
+#define ROLLBACK_DELAY_CALM 4u /* the most the delay goes to for fewer corrections alone */
+static unsigned rollback_cover = ROLLBACK_COVER;
+
+static unsigned delay_pick(uint32_t rtt_us, int window)
+{
+    unsigned d = delay_for(rtt_us), reach, calm;
+
+    if (window <= 0)
+        return d;
+    reach = d > (unsigned)window + ROLLBACK_DELAY_MIN ? d - (unsigned)window : ROLLBACK_DELAY_MIN;
+    calm = d > rollback_cover + ROLLBACK_DELAY_MIN ? d - rollback_cover : ROLLBACK_DELAY_MIN;
+    if (calm > ROLLBACK_DELAY_CALM)
+        calm = ROLLBACK_DELAY_CALM;
+    return calm > reach ? calm : reach;
+}
+
+/* The host's lobby: the window the session would have if it started now
+ * (the smallest of every console's; 0 lockstep). */
+static int lobby_window(void)
+{
+    int w = rollback_want;
+    if (host_rollback_state(NULL) != 1)
+        return 0;
+    for (int k = 1; k < PORTS; k++)
+        if (peers[k].used && peers[k].rollback && peers[k].rollback_window < w)
+            w = peers[k].rollback_window;
+    return w;
+}
+
 /* The delay from the pings so far (the worst joiner's), or the set one; 0
  * when none is known yet. */
 static unsigned delay_now(void)
@@ -6302,7 +6604,7 @@ static unsigned delay_now(void)
                 worst = q;
         }
     }
-    return any ? delay_for(worst) : 0;
+    return any ? delay_pick(worst, lobby_window()) : 0;
 }
 
 /* In the lobby, every PING_EVERY_US: a ping to each joiner (it answers
@@ -6437,13 +6739,13 @@ static void choose_delay(void)
     }
     ss.rtt_us = worst == NO_PING_US ? 0 : worst;
     if (delay_auto && gdl_net_rollback_window > 0) {
-        /* Rollback: the window covers what it can of the round trip; the
-         * delay the rest, at least ROLLBACK_DELAY_MIN frames. */
-        unsigned d = delay_for(worst);
-        delay = d > (unsigned)gdl_net_rollback_window + ROLLBACK_DELAY_MIN ? d - (unsigned)gdl_net_rollback_window
-                                                                           : ROLLBACK_DELAY_MIN;
-        say("delay %u frames with rollback's %d-frame window (the slowest round trip, player %d's, %u ms)", delay,
-            gdl_net_rollback_window, who + 1, (unsigned)((worst + 500) / 1000));
+        /* Rollback: the delay covers the round trip but the last
+         * `rollback_cover` frames (and what the window can't), at least
+         * ROLLBACK_DELAY_MIN frames (delay_pick). */
+        delay = delay_pick(worst, gdl_net_rollback_window);
+        say("delay %u frames with rollback's %d-frame window, %u left to rollback (the slowest round trip, player "
+            "%d's, %u ms)",
+            delay, gdl_net_rollback_window, rollback_cover, who + 1, (unsigned)((worst + 500) / 1000));
     } else if (delay_auto) {
         delay = delay_for(worst);
         say("delay %u frames, from the pings (the slowest round trip, player %d's, %u ms)", delay, who + 1,
@@ -7386,6 +7688,20 @@ int gdl_net_start(void)
         rebind_frame = (uint32_t)atoi(setting("GDL_NET_REBIND", "0"));
         leave_at = (uint32_t)atoi(setting("GDL_NET_LEAVE_AT", "0"));
         {
+            const char *c = setting("GDL_NET_CHAT_AT", "");
+            unsigned f;
+            int ph, used;
+            chat_at_n = 0;
+            while (chat_at_n < CHAT_AT_MAX && sscanf(c, "%u:%d%n", &f, &ph, &used) == 2) {
+                chat_at_frame[chat_at_n] = f;
+                chat_at_phrase[chat_at_n++] = ph;
+                c += used;
+                if (*c != ',')
+                    break;
+                c++;
+            }
+        }
+        {
             const char *k = setting("GDL_NET_KICK", "0"), *c = strchr(k, ':');
             kick_player = atoi(k);
             kick_after_us = (c && atol(c + 1) > 0 ? (uint64_t)atol(c + 1) : 2000u) * 1000u;
@@ -7450,6 +7766,11 @@ int gdl_net_start(void)
         raise_setting = SDL_strcasecmp(rs, "auto") == 0 ? -1 : atoi(rs);
         raise_max = 0; /* the host sets it with the delay (choose_delay) */
     }
+    {
+        int c = atoi(setting("GDL_NET_ROLLBACK_COVER", "2"));
+        rollback_cover = c < 0 ? 0u : c > DELAY_MAX ? (unsigned)DELAY_MAX : (unsigned)c;
+    }
+    memset(&repick, 0, sizeof(repick));
     {
         /* Rollback (src/game/rollback.c, which reads the same settings):
          * its window, 4 frames on the PC and 2 on the Switch. */

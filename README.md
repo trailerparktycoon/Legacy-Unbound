@@ -2,15 +2,16 @@
 
 **Legacy Unbound** is an unofficial, fan-made port of **Gauntlet Dark Legacy**
 for the original Xbox (Midway, 2002). It runs the game natively on **Windows
-PC**, on **Linux and the Steam Deck**, on a **Mac** with Apple Silicon, and on
-a **Nintendo Switch** running homebrew, with widescreen, 60 fps, HD textures,
+PC**, on **Linux and the Steam Deck**, on a **Mac** with Apple Silicon, on
+a **Nintendo Switch** running homebrew, and on **Android** phones and
+handhelds, with widescreen, 60 fps, HD textures,
 the game's movies, button remapping, and multiplayer over a LAN or the
 internet.
 
 It is code only. No game files come with it: you play with your own copy of
 the game.
 
-> **Beta (version 0.9.0).** The game is playable, but expect rough edges,
+> **Beta (version 0.9.5).** The game is playable, but expect rough edges,
 > and please report what you find (see
 > [Reporting a problem](#reporting-a-problem)).
 
@@ -20,6 +21,7 @@ the game.
 - [Play on Linux or a Steam Deck](#play-on-linux-or-a-steam-deck)
 - [Play on a Mac](#play-on-a-mac)
 - [Play on a Switch](#play-on-a-switch)
+- [Play on Android](#play-on-android)
 - [Features](#features)
 - [Controls](#controls)
 - [Settings and saves](#settings-and-saves)
@@ -27,6 +29,7 @@ the game.
 - [Playing together online](#playing-together-online)
 - [HD textures](#hd-textures)
 - [Updates](#updates)
+- [Known issues](#known-issues)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [License](#license)
 
@@ -50,12 +53,18 @@ the game.
   1 GB free for the files extracted from your disc, more for HD textures.
   A whole disc image is about 7.8 GB, too big for a FAT32 card (the usual
   format), so use the extracted files, or an exFAT card for `gdl.iso`.
+- **For Android:** a 64-bit (arm64) phone, tablet or handheld (Anbernic,
+  Retroid, AYN, Ayaneo and the like) with Android 7 or later and OpenGL ES
+  3.2, and about 1 GB free for your game files (2 GB while a folder is
+  copied in). A controller, or a handheld's own buttons; there are no
+  touch controls.
 
-Windows, Linux (including the Steam Deck), the Mac and the Switch all have
-releases.
+Windows, Linux (including the Steam Deck), the Mac, the Switch and Android
+all have releases.
 
 Legacy Unbound never downloads, shares or uploads your game files. They stay
-on your PC, your Mac, your Steam Deck and your SD card.
+on your PC, your Mac, your Steam Deck, your SD card and your Android
+device.
 
 ## Getting Legacy Unbound
 
@@ -69,6 +78,7 @@ Each platform is one download:
 | Linux and the Steam Deck | `legacy-unbound-linux-x86_64.tar.gz` |
 | Mac (Apple Silicon) | `legacy-unbound-macos-arm64.zip` |
 | Switch | `legacy-unbound-switch.zip` |
+| Android (arm64) | `legacy-unbound-android-arm64.apk` |
 
 The release also holds `gdl.nro` on its own (what the Switch's update
 downloads), FFmpeg's source code (the movies play with FFmpeg, whose
@@ -199,10 +209,56 @@ The Switch plays at 60 fps by default, as the PC does. If an earlier build
 had you at 30 fps, this one moves you to 60 once; after that, **Options >
 Graphics > Frame Rate** keeps whatever you choose.
 
+## Play on Android
+
+1. Copy your disc image (`.iso`) or the folder of files extracted from
+   your disc onto the device: its storage or its SD card, over USB or
+   however you usually copy files.
+2. Download `legacy-unbound-android-arm64.apk` on the device (or copy it
+   over) and open it. Android asks once to allow installing apps from
+   wherever you opened it (the browser, the file manager): allow it, then
+   choose **Install**. On some handhelds that setting is under **Settings >
+   Security > Unknown sources** instead.
+3. Open **Legacy Unbound**. The first time it asks for your game files:
+   - **Disc image**: pick your `.iso`. It's used where it is, nothing is
+     copied, and the game remembers it.
+   - **Folder**: pick the folder that holds `default.xbe`. Its files are
+     copied into the game's own folder once (a minute or two); after that
+     you can delete your copy.
+
+   The D-pad moves between the choices and **A** picks; Android's file
+   picker works the same way.
+4. Press **Play**, as on the other platforms.
+
+The game is landscape, fills the screen, and takes the 4:3 or widescreen
+picture that suits it. A handheld's own buttons are player 1; more
+controllers join as players 2 to 4. To pick other game files later, press
+and hold the app's icon and choose **Change game files**.
+
+Settings and saves are in the app's own storage. **Uninstalling the app
+deletes them, and a folder copied in**; an update keeps them.
+
+Graphics start at 1x resolution with anti-aliasing and anisotropic
+filtering off, which keeps handhelds at full speed. A faster phone or
+tablet can raise them in **Options > Graphics**.
+
+What to know on Android in this release:
+
+- **A and B follow the printed labels on some handhelds**, not the
+  buttons' positions as on the Switch. On an Anbernic RG552 the button
+  printed A (on the right) does what the Xbox's A does, and B (at the
+  bottom) the Xbox's B; X and Y likewise. The prompts match the labels,
+  but the buttons sit the other way round from an Xbox pad.
+  **Options > Controls > Buttons** can swap them.
+- **After a LAN or online game the app closes** instead of going back to
+  the start screen. Open it again to play on.
+- **Android 7 or later** (64-bit only), with OpenGL ES 3.2. There are no
+  touch controls yet: use a controller or the handheld's own buttons.
+
 ## Features
 
 - **Native versions** of the whole game for Windows, Linux and the Steam
-  Deck, the Mac, and the Switch.
+  Deck, the Mac, the Switch and Android.
 - **Widescreen** with more of the world at the sides and nothing stretched.
   The players' panels stay where they were in the original. Turn it off for
   the original 4:3.
@@ -219,12 +275,14 @@ Graphics > Frame Rate** keeps whatever you choose.
   menus, with the on-screen prompts following your choices.
 - **Up to four players** on one screen, with controllers or (for player 1 on
   the PC) the keyboard.
-- **Multiplayer across consoles**: two to four PCs, Macs, Steam Decks or
-  Switches, in any mix, play one game together on the same network
+- **Multiplayer across consoles**: two to four PCs, Macs, Steam Decks,
+  Switches or Android devices, in any mix, play one game together on the same network
   (see [Playing together on a LAN](#playing-together-on-a-lan)) or over the
   internet (see [Playing together online](#playing-together-online)).
 - **Each player's own characters**: in a multiplayer game everyone plays
   and keeps their own saved characters.
+- **Quick chat** in LAN and online games: five ready-made phrases, from
+  "Need food!" to "Good game", shown on every player's screen.
 - **Rumble** on Switch controllers.
 - **Saves** on your computer or SD card, separate from the game so updates never
   touch them.
@@ -257,6 +315,10 @@ player sets their own), or the launcher's **Controls** page on the PC.
 button to skip a movie follows your choices too.
 
 On the PC, **Alt+Enter** or **F11** toggles fullscreen.
+
+In a LAN or online game, hold **Back** (**minus** on the Switch) and press
+the D-pad or the top face button for quick chat (on the PC keyboard,
+**F1** to **F5**); see [Playing together on a LAN](#playing-together-on-a-lan).
 
 ## Settings and saves
 
@@ -307,7 +369,7 @@ in `/switch/gdl/` on the SD card.
 
 Two to four consoles on the same home network (Wi-Fi or wired, the same
 router) play one game, one player each, in any mix of Windows PCs, Linux
-PCs, Steam Decks, Macs and Switches. Every console needs the same version of
+PCs, Steam Decks, Macs, Switches and Android devices. Every console needs the same version of
 Legacy Unbound and its own copy of your game files.
 
 1. Start the game on every console. It opens on its start screen.
@@ -319,8 +381,13 @@ Legacy Unbound and its own copy of your game files.
    **Enter** on the PC keyboard). The game starts everywhere at once. In the
    game each player joins with Start on their own controller.
 
-The lobby shows each player's signal, and the game picks how much delay to
-allow from it, so presses feel the same on every console. Each joiner
+The lobby shows each player's signal, and the game picks how much input
+delay to allow from it, so presses feel the same on every console. On a
+slower link it adds a frame or two of delay rather than lean on
+corrections, where another player's character slides back into place:
+a round trip up to about 90 ms plays with two frames, up to about 125 ms
+with three, and slower links with four. The lobby shows the delay it will
+use. Each joiner
 presses its A button (B on the Switch) when it's ready.
 
 **Room settings.** In its lobby the host presses **X** (**Y** on the
@@ -341,7 +408,11 @@ If a connection hiccups, the game shows "Waiting for player 2" (or "Waiting
 for the host") and carries on when it comes back. If someone leaves, or
 their console stays silent for 20 seconds, they drop out and the others play
 on. To leave, hold **Back and Start** together for two seconds (**minus and
-plus** on the Switch). If the host leaves, the game goes on: another player
+plus** on the Switch). To say something quickly, hold **Back** (**minus**)
+and press the D-pad: up "Need food!", right "Over here", down "Wait for
+me", left "Ready", or the top face button for "Good game" (on a PC
+keyboard, **F1** to **F5**). Everyone sees it for a few seconds with your
+hero's name. If the host leaves, the game goes on: another player
 becomes the host and everyone sees who. With **Best connection hosts** on,
 the host's place also moves during the game, at a level load, to the
 player with the best connection to everyone. More detail is in
@@ -446,7 +517,11 @@ folder stays where it is. On the Switch, the start screen shows a banner when
 there's a new release: press **X**, then **B** (Update) on the next page,
 to download and install it. The game then closes. When it says
 **Updated**, close the homebrew launcher (HOME, then X to close it) and
-start the game again from the Homebrew Menu.
+start the game again from the Homebrew Menu. On Android, the game checks
+for a new release when it starts (once a day): choose **Update**, and it
+downloads the new APK, checks it, and hands it to Android, which asks you
+to confirm the install. The first time, Android asks you to allow Legacy
+Unbound to install its updates (**Allow from this source**).
 
 Updates replace the program files only. They never touch your saves,
 settings, game files or HD texture packs. Every file is checked against the
@@ -468,6 +543,9 @@ release's `SHA256SUMS` before anything changes. More in
   card.
 - **Updates on Linux and the Steam Deck** use the system's own `libcurl`.
   SteamOS and the common desktop Linux systems have it.
+- **On Android**, A and B (and X and Y) follow the printed labels on some
+  handhelds rather than their positions, and the app closes after a LAN
+  or online game. See [Play on Android](#play-on-android).
 
 ## Troubleshooting and FAQ
 

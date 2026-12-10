@@ -153,6 +153,20 @@ touched, and saves and settings live in `~/.local/share/gdl-port/gdl/`.
 HTTP is the system's libcurl (`libcurl.so.4`); a build without its
 headers never updates (docs/linux.md, "A build for playing").
 
+## Android
+
+The app checks the same feed itself, in Java (UpdateCheck.java): release
+builds only, at most once a day when the app starts, never with
+`[update] check = 0`; `[update] url` replaces the feed. A newer release with
+`legacy-unbound-android-arm64.apk` is offered (Update or Later); the APK is
+downloaded to the app's cache, checked against the release's SHA256SUMS,
+and handed to Android's package installer through the app's own content
+provider (FileProvider.java). The player confirms the install; the first
+time, Android asks them to let the app install apps ("Allow from this
+source"). Android installs it only if it is signed with the installed
+app's key, the release key (docs/android.md), so an APK from anywhere else
+can't replace the game. Saves, settings and game files stay.
+
 ## The Switch
 
 The start screen (src/game/net_screen.c) of a release gdl.nro looks for a

@@ -1651,17 +1651,51 @@ static GLintptr stream(GLenum target, GLintptr *off, const void *data, size_t n,
          * BufferSubData for the GPU: A1 took 19 ms of draws a frame that
          * way and 0.6 ms mapped, so the game kept no time for the frame
          * in between (29.2 pictures a second, 54 mapped). */
+        /* GDL_GFX_STREAM=append (Android's default) or orphan. Mali drivers
+         * copy the whole 16 MB ring when a buffer the GPU still reads is
+         * written: on an RG552 (Mali-T860) BufferSubData grew GPU memory by
+         * GBs until Android killed the game, and maps with an invalidate
+         * bit kept a driver thread copying, at 8 of the game's 30 frames a
+         * second. Unsynchronized maps of untouched ranges without one
+         * (append) copy nothing: 59 pictures a second in A1, against 53
+         * with each draw's bytes in a buffer of their own (orphan). */
         const char *e = getenv("GDL_GFX_STREAM");
+        if (e && strcmp(e, "orphan") == 0)
+            stream_mode = 3;
+        else if (e && strcmp(e, "append") == 0)
+            stream_mode = 4;
 #if defined(__SWITCH__) || defined(__APPLE__)
-        stream_mode = e && strcmp(e, "subdata") == 0 ? 1 : 2;
+        else
+            stream_mode = e && strcmp(e, "subdata") == 0 ? 1 : 2;
+#elif defined(GDL_GLES)
+        else
+            stream_mode = e && strcmp(e, "map") == 0 ? 2 : e && strcmp(e, "subdata") == 0 ? 1 : 4;
 #else
-        stream_mode = e && strcmp(e, "map") == 0 ? 2 : 1;
+        else
+            stream_mode = e && strcmp(e, "map") == 0 ? 2 : 1;
 #endif
+    }
+    if (stream_mode == 3) {
+        GLF(BufferData)(target, (GLsizeiptr)n, data, GL_STREAM_DRAW);
+        *off = 0;
+        return 0;
     }
     wrap = (size_t)o + n > RING_BYTES;
     if (wrap)
         o = 0;
-    if (stream_mode == 2) {
+    if (stream_mode == 4) {
+        /* GDL_GFX_STREAM=append: unsynchronized maps of ranges nothing has
+         * used since the ring was last orphaned, no invalidate bits; the
+         * whole ring orphaned when it wraps. */
+        void *p;
+        if (wrap)
+            GLF(BufferData)(target, RING_BYTES, NULL, GL_STREAM_DRAW);
+        p = GLF(MapBufferRange)(target, o, (GLsizeiptr)n, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+        if (!p)
+            return -1;
+        memcpy(p, data, n);
+        GLF(UnmapBuffer)(target);
+    } else if (stream_mode == 2) {
         GLbitfield f = GL_MAP_WRITE_BIT | (wrap ? GL_MAP_INVALIDATE_BUFFER_BIT
                                                 : GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
         void *p = GLF(MapBufferRange)(target, o, (GLsizeiptr)n, f);

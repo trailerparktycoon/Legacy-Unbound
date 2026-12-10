@@ -3,6 +3,7 @@ add_library(gdl_xdk_xapi STATIC
   file.c
   hostfs.c
   net.c
+  net_chat.c
   net_log.c
   net_sim.c
   net_wire.c
@@ -18,6 +19,11 @@ gdl_target_defaults(gdl_xdk_xapi)
 # Plain C library calls; MSVC's _s variants aren't portable.
 target_compile_definitions(gdl_xdk_xapi PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(gdl_xdk_xapi PUBLIC gdl_platform)
+if(GDL_ANDROID)
+  # bionic's funopen for a picked disc image's descriptor (xiso.c), before
+  # any header (port_compat.h is included first).
+  set_source_files_properties(xiso.c PROPERTIES COMPILE_DEFINITIONS _BSD_SOURCE)
+endif()
 # LAN play (net.c): the build both ends must share, from the port's and the
 # decomp's commits when this was configured.
 find_package(Git QUIET)

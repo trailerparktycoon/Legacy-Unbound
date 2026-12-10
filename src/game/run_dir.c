@@ -70,6 +70,10 @@ static int pref_path(char *out, size_t n)
     if (!base || !*base)
         return -1;
     snprintf(out, n, "%s/gdl-port/gdl", base);
+#elif defined(__ANDROID__)
+    /* The app's internal files folder, SDL's pref path there: main.c makes
+     * it the working folder before anything here runs. */
+    snprintf(out, n, ".");
 #elif defined(__APPLE__)
     const char *home = getenv("HOME");
     if (!home || !*home)

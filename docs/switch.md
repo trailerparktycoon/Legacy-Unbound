@@ -406,6 +406,22 @@ a file older than version 4 has its `interpolate = 0` turned into 1 once
 the player's: Options > Graphics > Frame Rate > 30 fps saves 0, and it
 stays.
 
+Anisotropic filtering (`anisotropy`, `GDL_ANISOTROPY`) defaults to 16x on
+the Switch and MSAA (`msaa`, `GDL_MSAA`) to off. On the test Switch, handheld, four
+bots in A1 with `interpolate` and the 2x HD pack, frames 1200 to 3000:
+
+| `anisotropy` | `msaa` | Pictures a second | Render thread a frame | Missed vblanks |
+|---|---|---|---|---|
+| 1 | 0 | 60.0 | 26.0 ms | about 0 |
+| 2, 4 or 8 | 0 | 60.0 | 26.1-26.2 ms | about 0 |
+| 16 | 0 | 60.0 | 26.3 ms | about 0 |
+| 16 | 2 | 59.7-60.0 | 32.0 ms | about 7 |
+| 16 | 4 | 44.1 | 41.8 ms | most |
+
+Docked play (a larger picture) wasn't measured. A `gdl.ini` written by an
+older build keeps its `anisotropy = 1`; Options > Graphics > Anisotropic
+Filter changes it (after a restart).
+
 On the PC the same C, under the same limits (`GDL_RC_WINDOW_MB=256`,
 `GDL_RC_STACK_MB=16`), matches the original x86 frame for frame on the
 3,000-frame pad replay. Nothing has run on a console yet. The first runs

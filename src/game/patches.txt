@@ -1738,3 +1738,24 @@ int pbDrawObject(float (*mtx)[4], struct mbnode *node, unsigned int *buffer)
     mtx = gdl_rollback_draw_matrix(mtx, node, gdl_smat);
     model = node->index >> 16;
 >>>
+
+# Quick chat (src/game/quick_chat.c, docs/netplay.md "Quick chat"): the
+# session's chat lines drawn after the game's own text, in the same pass,
+# only in frames that are drawn. Nothing goes into the game's messages[].
+@@ src/code/mb/mb_font.3b.c
+<<<
+void MBEndBlits(void);
+===
+void MBEndBlits(void);
+void gdl_quick_chat_draw(void); /* src/game/quick_chat.c */
+>>>
+
+@@ src/code/mb/mb_font.3b.c
+<<<
+    } while (--regtxt == 0);
+    MBEndBlits();
+===
+    } while (--regtxt == 0);
+    gdl_quick_chat_draw(); /* src/game/patches.txt */
+    MBEndBlits();
+>>>

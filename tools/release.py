@@ -6,6 +6,7 @@
                             [--switch-dir build/ci-switch] [--out DIR]
                             [--linux-tarball FILE --linux-dir BUILD]
                             [--mac-zip build/dist/legacy-unbound-macos-arm64.zip | --no-mac]
+                            [--android-apk legacy-unbound-android-arm64.apk | --no-android]
                             [--no-pc | --no-switch] [--publish --repo OWNER/NAME]
                             [--symbols-dir DIR | --no-symbols] [--mac-dsym BUNDLE]
                             [--symbols-upload] [--xbe default.xbe [--gen DIR]]
@@ -29,7 +30,9 @@ gdl.nro's own update, the FFmpeg source tarball when a build used FFmpeg
 its gdl and gdl-launcher carrying the version, its build folder's
 CMakeCache.txt checked as the others), the Mac app's zip
 (tools/scripts/package_macos.py, docs/macos.md; every release has one
-unless --no-mac), and a SHA256SUMS of them. Anything else in the staging folder (game data,
+unless --no-mac), the Android APK (tools/scripts/android.py build --release,
+signed with the release key, docs/android.md; every release has one unless
+--no-android), and a SHA256SUMS of them. Anything else in the staging folder (game data,
 texture packs, logs) stops it. gdl.nro's NACP must name Legacy Unbound at
 the version with an empty romfs, and the Mac app and the Linux folder,
 which reach players on their own, must carry the licence texts (and
@@ -111,6 +114,12 @@ SWITCH_NOTICES = {"THIRD_PARTY-switch.txt": "src/platform/switch/THIRD_PARTY-swi
 # LC_MAC_ASSET): the one .zip a release may carry, after its own checks.
 MAC_ZIP = "legacy-unbound-macos-arm64.zip"
 MAC_APP = "Legacy Unbound.app"
+# The Android APK (tools/scripts/android.py build --release, docs/android.md),
+# release-signed, which the Android app's updater installs
+# (UpdateActivity.java's ASSET).
+ANDROID_APK = "legacy-unbound-android-arm64.apk"
+ANDROID_LIB = "lib/arm64-v8a/"
+ANDROID_LICENCES = "assets/licences/"
 # The Linux folder build (tools/scripts/package_linux.py, docs/linux.md):
 # one tarball, which the Linux updater unpacks (src/update/update_linux.c).
 LINUX_ASSET = "legacy-unbound-linux-x86_64.tar.gz"
@@ -132,7 +141,7 @@ SWITCH_TOP = "switch/gdl"
 ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 # What a release carries: one download per platform, gdl.nro for the Switch's
 # updater, FFmpeg's source (LGPL) and the hashes.
-ALLOWED = {WIN_ZIP, SWITCH_ZIP, "gdl.nro", LINUX_ASSET, MAC_ZIP, FFMPEG_SOURCE, "SHA256SUMS"}
+ALLOWED = {WIN_ZIP, SWITCH_ZIP, "gdl.nro", LINUX_ASSET, MAC_ZIP, ANDROID_APK, FFMPEG_SOURCE, "SHA256SUMS"}
 PACKAGES = (WIN_ZIP, SWITCH_ZIP, MAC_ZIP)
 # Never shipped, whatever the name: game files and HD texture packs.
 FORBIDDEN_EXT = (".xbe", ".iso", ".xiso", ".pdb", ".gtp", ".bin", ".img", ".dol", ".elf", ".rvz", ".zip")
@@ -290,6 +299,46 @@ def check_mac_zip(path, version):
                                "tools/scripts/package_macos.py" % (path, ", ".join(missing)))
 
 
+def check_android_apk(path, version):
+    """The release APK: this name, the app's manifest, libmain.so of this
+    version for arm64 only, the licence texts in assets/licences/, and no
+    game file. Its signature is android.py's to check (apksigner, the
+    release key's certificate), on the machine with the SDK."""
+    if os.path.basename(path) != ANDROID_APK:
+        raise ReleaseError("the Android APK must be named %s, not %s" % (ANDROID_APK, os.path.basename(path)))
+    try:
+        z = zipfile.ZipFile(path)
+    except (OSError, zipfile.BadZipFile) as e:
+        raise ReleaseError("%s isn't an APK: %s" % (path, e))
+    with z:
+        names = z.namelist()
+        bad = [n for n in names if os.path.basename(n.rstrip("/")).lower().endswith(FORBIDDEN_EXT)]
+        if bad:
+            raise ReleaseError("%s holds a game file: %s" % (path, ", ".join(bad[:5])))
+        if "AndroidManifest.xml" not in names:
+            raise ReleaseError("%s has no AndroidManifest.xml" % path)
+        other = sorted({n.split("/")[1] for n in names if n.startswith("lib/") and n.count("/") >= 2} -
+                       {"arm64-v8a"})
+        if other:
+            raise ReleaseError("%s has libraries for %s: arm64-v8a only" % (path, ", ".join(other)))
+        try:
+            lib = z.read(ANDROID_LIB + "libmain.so")
+        except KeyError:
+            raise ReleaseError("%s has no %slibmain.so" % (path, ANDROID_LIB))
+        if b"GDL_VERSION=" + version.encode() + b"\0" not in lib:
+            raise ReleaseError("%s's libmain.so isn't a %s build (no GDL_VERSION=%s in it): build it with "
+                               "android.py build --release --version %s" % (path, version, version, version))
+        missing = sorted(n for n in LICENCES if ANDROID_LICENCES + n not in names)
+        if missing:
+            raise ReleaseError("%s has no %s in %s: build it again with android.py" % (
+                path, ", ".join(missing), ANDROID_LICENCES))
+
+
+def android_has_ffmpeg(path):
+    with zipfile.ZipFile(path) as z:
+        return any(n.startswith(ANDROID_LIB + "libavcodec") for n in z.namelist())
+
+
 def check_linux_tarball(path, version):
     """package_linux.py's tarball: only its own names under its one folder,
     lib/ only libraries and links beside them, no game file, and gdl and
@@ -358,6 +407,12 @@ def scan_targets(files, tmp):
                 out.append((exe, p))
     if "gdl.nro" in files:
         out.append(("gdl.nro", files["gdl.nro"]))
+    if ANDROID_APK in files:
+        with zipfile.ZipFile(files[ANDROID_APK]) as z:
+            p = os.path.join(tmp, "android-libmain.so")
+            with open(p, "wb") as f:
+                f.write(z.read(ANDROID_LIB + "libmain.so"))
+            out.append(("android/libmain.so", p))
     if MAC_ZIP in files:
         with zipfile.ZipFile(files[MAC_ZIP]) as z:
             for exe in ("gdl", "gdl-launcher"):
@@ -406,7 +461,7 @@ def data_scan(files, xbe, gen, scanner=DATASCAN):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def collect(version, pc_dir, switch_dir, linux_tarball=None, linux_dir=None, mac_zip=None):
+def collect(version, pc_dir, switch_dir, linux_tarball=None, linux_dir=None, mac_zip=None, android_apk=None):
     """published name -> source path, every check done."""
     files = {}
     if bool(linux_tarball) != bool(linux_dir):
@@ -427,6 +482,17 @@ def collect(version, pc_dir, switch_dir, linux_tarball=None, linux_dir=None, mac
     if mac_zip:
         check_mac_zip(mac_zip, version)
         files[MAC_ZIP] = mac_zip
+    if android_apk:
+        check_android_apk(android_apk, version)
+        files[ANDROID_APK] = android_apk
+        if android_has_ffmpeg(android_apk):
+            # FFmpeg's libraries reach players in the APK: its source beside
+            # them in the release (LGPL), as for the PC's DLLs.
+            src = os.path.join(ROOT, "build", "ffmpeg", "dl", FFMPEG_SOURCE)
+            if not os.path.isfile(src):
+                raise ReleaseError("%s holds FFmpeg's libraries, but its source %s is missing: run "
+                                   "tools/scripts/build_ffmpeg.py" % (android_apk, src))
+            files[FFMPEG_SOURCE] = src
     for kind, build in (("pc", pc_dir), ("switch", switch_dir)):
         if not build:
             continue
@@ -478,7 +544,8 @@ def collect(version, pc_dir, switch_dir, linux_tarball=None, linux_dir=None, mac
                                    "tools/scripts/build_ffmpeg.py" % (build, src))
             files[FFMPEG_SOURCE] = src
     if not files:
-        raise ReleaseError("nothing to release: give --pc-dir, --switch-dir, --linux-tarball and/or --mac-zip")
+        raise ReleaseError("nothing to release: give --pc-dir, --switch-dir, --linux-tarball, --mac-zip "
+                           "and/or --android-apk")
     for name, rel in LICENCES.items():
         p = os.path.join(ROOT, rel)
         if not os.path.isfile(p):
@@ -540,7 +607,7 @@ def package(files, tmp):
         write_zip(pub[SWITCH_ZIP], SWITCH_TOP, nx, deflate=True)
         check_zip(pub[SWITCH_ZIP], SWITCH_TOP, nx)
         pub["gdl.nro"] = files["gdl.nro"]
-    for n in (LINUX_ASSET, MAC_ZIP, FFMPEG_SOURCE):
+    for n in (LINUX_ASSET, MAC_ZIP, ANDROID_APK, FFMPEG_SOURCE):
         if n in files:
             pub[n] = files[n]
     return pub
@@ -751,12 +818,18 @@ def run(args):
     if not mac and not getattr(args, "no_mac", False):
         raise ReleaseError("--mac-zip is required: the Mac app's %s from tools/scripts/package_macos.py on a "
                            "Mac (docs/macos.md), or --no-mac to release without it" % MAC_ZIP)
+    apk = None if getattr(args, "no_android", False) else getattr(args, "android_apk", None)
+    if not apk and not getattr(args, "no_android", False):
+        raise ReleaseError("--android-apk is required: the release-signed %s from tools/scripts/android.py "
+                           "build --release (docs/android.md), or --no-android to release without it"
+                           % ANDROID_APK)
     xbe = getattr(args, "xbe", None)
     if args.publish and not xbe:
         raise ReleaseError("--publish needs --xbe (the player's default.xbe): every shipped executable is "
                            "scanned for the game's data tables first")
     files = collect(version, pc, nx, args.linux_tarball and os.path.abspath(args.linux_tarball),
-                    args.linux_dir and os.path.abspath(args.linux_dir), mac and os.path.abspath(mac))
+                    args.linux_dir and os.path.abspath(args.linux_dir), mac and os.path.abspath(mac),
+                    apk and os.path.abspath(apk))
     ztmp = tempfile.mkdtemp(prefix="gdl-release-zip-")
     try:
         return run_packaged(args, version, pc, nx, out, xbe, files, package(files, ztmp))
@@ -899,7 +972,8 @@ def self_test():
         sym = os.path.join(tmp, "symbols", "1.2.0")
         ns = argparse.Namespace(version="v1.2.0", pc_dir=pc, switch_dir=nx, out=os.path.join(tmp, "out"),
                                 no_pc=False, no_switch=False, publish=False, repo=DEFAULT_REPO,
-                                linux_tarball=lx, linux_dir=lx_dir, no_mac=True, mac_zip=None, symbols_dir=sym,
+                                linux_tarball=lx, linux_dir=lx_dir, no_mac=True, mac_zip=None,
+                                no_android=True, android_apk=None, symbols_dir=sym,
                                 no_symbols=False, symbols_upload=False, mac_dsym=[])
         assert run(ns) == 0
         got = sorted(os.listdir(ns.out))
@@ -1099,6 +1173,43 @@ def self_test():
         refused("a Mac app without a licence text", mac_zip=mac("mac-nolic", "1.2.0", skip=("NOTICE.md",)))
         refused("a Mac app with FFmpeg's libraries but not its source",
                 mac_zip=mac("mac-nosrc", "1.2.0", skip=(FFMPEG_SOURCE,)))
+        # The Android APK: staged as is, with FFmpeg's source beside its
+        # libraries, and its libmain.so scanned.
+        def apk(name, version, extra=None, filename=ANDROID_APK, skip=(), lib_body=b"", ffmpeg=True):
+            d = os.path.join(tmp, name)
+            os.makedirs(d)
+            p = os.path.join(d, filename)
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00")
+                z.writestr(ANDROID_LIB + "libmain.so", b"\x7fELF" + raw_mark(version) + lib_body)
+                if ffmpeg:
+                    z.writestr(ANDROID_LIB + "libavcodec.so", b"\x7fELF")
+                for n in LICENCES:
+                    if n not in skip:
+                        z.writestr(ANDROID_LICENCES + n, b"licence")
+                for rel, data in (extra or {}).items():
+                    z.writestr(rel, data)
+            return p
+
+        refused("no Android APK and no --no-android", no_android=False, android_apk=None)
+        src_dl = os.path.join(ROOT, "build", "ffmpeg", "dl", FFMPEG_SOURCE)
+        have_src = os.path.isfile(src_dl)
+        a_ns = argparse.Namespace(**dict(vars(ns), android_apk=apk("apk", "1.2.0", ffmpeg=have_src),
+                                         no_android=False))
+        assert run(a_ns) == 0
+        got = sorted(os.listdir(a_ns.out))
+        assert ANDROID_APK in got and (FFMPEG_SOURCE in got) == have_src, got
+        refused("an APK of another version", android_apk=apk("apk-old", "1.1.0"), no_android=False)
+        refused("an APK with the disc in it", no_android=False,
+                android_apk=apk("apk-disc", "1.2.0", {"assets/disc/default.xbe": b"x"}))
+        refused("an APK with 32-bit libraries", no_android=False,
+                android_apk=apk("apk-arm32", "1.2.0", {"lib/armeabi-v7a/libmain.so": b"\x7fELF"}))
+        refused("an APK without a licence text", no_android=False,
+                android_apk=apk("apk-nolic", "1.2.0", skip=("NOTICE.md",)))
+        refused("an APK under another name", no_android=False,
+                android_apk=apk("apk-name", "1.2.0", filename="app-release.apk"))
+        refused("an Android libmain.so holding the game's data", no_android=False,
+                android_apk=apk("apk-tables", "1.2.0", lib_body=b"GAMEVALUES", ffmpeg=have_src), **scan)
         # The Mac app's executables are scanned too.
         mtmp = tempfile.mkdtemp(dir=tmp)
         labels = [t[0] for t in scan_targets(package(collect("1.2.0", pc, nx, lx, lx_dir, ns.mac_zip), mtmp),
@@ -1130,6 +1241,10 @@ def self_test():
             assert m, "%s defines no %s" % (rel, name)
             return m.group(1)
         assert define("launcher/lc_update.h", "LC_MAC_ASSET") == MAC_ZIP
+        with open(os.path.join(ROOT, "android", "app", "build.gradle"), encoding="utf-8") as f:
+            gradle = f.read()
+        for n, rel in LICENCES.items():
+            assert '"%s": "%s"' % (n, rel) in gradle, "android/app/build.gradle's licences lack %s" % n
         assert define("launcher/lc_update.h", "LC_MAC_APP") == MAC_APP
         assert define("launcher/lc_update.h", "LC_WIN_ASSET") == WIN_ZIP
         assert define("launcher/lc_update.h", "LC_WIN_TOP") == WIN_TOP
@@ -1170,6 +1285,9 @@ def main():
     ap.add_argument("--no-switch", action="store_true")
     ap.add_argument("--mac-zip", help="the Mac app's zip (tools/scripts/package_macos.py), staged as is")
     ap.add_argument("--no-mac", action="store_true", help="release without the Mac app")
+    ap.add_argument("--android-apk", help="the release-signed %s (tools/scripts/android.py build --release)"
+                    % ANDROID_APK)
+    ap.add_argument("--no-android", action="store_true", help="release without the Android APK")
     ap.add_argument("--repo", default=DEFAULT_REPO)
     ap.add_argument("--publish", action="store_true",
                     help="upload as a draft GitHub release (the default is a dry run)")

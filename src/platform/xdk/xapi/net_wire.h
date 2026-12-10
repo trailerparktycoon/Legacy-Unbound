@@ -76,7 +76,13 @@ enum {
      * joiner, the characters it brings (the seat, a serial, then as
      * T_BLOB's), with their answer (the seat, the serial, the next chunk). */
     T_LATE, T_LOG, T_LOGACK, T_LATEGO,
-    T_SEATRECS, T_SEATACK
+    T_SEATRECS, T_SEATACK,
+    /* Quick chat (net_chat.h): a phrase a player said, in a session. From
+     * the player to the host and to the joiners it has a direct path to;
+     * the host passes it on to the rest. Outside the game: it touches no
+     * pad, frame or state. A build without it drops it as any type it
+     * doesn't know. */
+    T_CHAT
 };
 /* T_LATE: the session's first delay, its first players (mask), the start
  * saves' hash, rollback and its window, difficulty and multiplayer mode,

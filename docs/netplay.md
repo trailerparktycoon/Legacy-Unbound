@@ -87,6 +87,16 @@ B on the Switch, A or Z on the PC; Enter or + works too).
   showing why ("The host ended the game", "Connection lost") until a button
   is pressed. From its lobby the host goes on to the start screen with B
   (Leave).
+- **Quick chat.** Mid-game, a player says one of five phrases: hold BACK
+  (- on the Switch) and press the D-pad, up "Need food!", right "Over
+  here", down "Wait for me", left "Ready", or Y (the top face button: X on
+  the Switch) "Good game". On the PC's keyboard F1 to F5 say the same five,
+  in that order. The phrase shows for three and a half seconds at the top
+  left of every console's screen, the sender's included, after the hero's
+  name in the hero's colour, up to three at a time. A player says one at
+  most every second and a half. While BACK is held the D-pad and Y never
+  reach the game (BACK itself does, as always), so chat can't move the
+  power-up list or attack. See "Quick chat" under How it works.
 - **Rejoining.** A joiner that dropped out or left can join the same game
   again while the host is in its lobby: before the game starts, or once
   the host has ended a game and is back there. Online, Join online has the
@@ -173,6 +183,7 @@ the Switch):
 | | `GDL_NET_CUT=F:MS[:direct]` | | From frame F, for MS ms of real time, nothing goes in or out of this console; with `:direct`, only what goes straight to another console (online: the server's path stays). For tests of the reconnect. |
 | | `GDL_NET_REBIND=F` | | A new socket at frame F, as after the Switch wakes from sleep. For tests. |
 | | `GDL_NET_LOBBY_BUSY_MS=N` | 0 | Each lobby pass takes N ms more (at most 200), as drawing a screen does. For tests of the round trip. |
+| | `GDL_NET_ROLLBACK_COVER` | 2 | The host, with rollback and `delay` on auto: frames of the round trip it leaves to rollback rather than the delay (docs/rollback.md, "Input delay"). `4` gives the older pick (the window covers all it can). For tests. |
 | | `GDL_NET_RAISE` | auto | How far the host may raise the delay mid-session when frames keep waiting for pads (below): `auto` raises only a delay that came from the pings, up to the larger of 4 and the start's delay + 2 (at most 8); `0` never; a number N up to N frames. |
 | | `GDL_NET_WAITLOG=<file>` | | Write a row a frame: `frame wait_us gap_us lead_there lead_here sync_us delay` (how long the frame waited for pads, the real time since the last frame, the leads the time sync uses, its hold correction, the delay). For tests. |
 | | `GDL_NET_LEAVE_AT=F` | | Leave the game at frame F, as BACK and START held do (the host hands the game to the others). For tests. |
@@ -224,7 +235,10 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   them, and picks delay = ceil((round trip + 10 ms) / 34 ms) + 1, held to
   2 to 8 frames: a press has to reach the host and its merged pads come
   back before the frame it plays on. Up to 24 ms gives 2, 50 ms 3,
-  100 ms 5, 200 ms 8. The start waits until every joiner has its 20 (on
+  100 ms 5, 200 ms 8. That is lockstep's; with rollback (every shipping
+  session) the host takes 2 frames off it, to at most 4 and at least what
+  the window can't cover (docs/rollback.md, "Input delay"): up to 92 ms
+  gives 2, 126 ms 3, more 4. The start waits until every joiner has its 20 (on
   the path the game will use, online: a link that changes from relayed to
   direct starts counting again), or 6 seconds after it came in; a joiner
   whose pings never came back counts as 200 ms. The delay goes out in
@@ -426,6 +440,17 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   the final frames, then at the session's pace. Its log carries on from
   frame 0, so it could hand the game to the next one too. An older build
   gets the protocol refusal. `GDL_NET_LATE=0` refuses as before.
+  Once it plays, the host pings it as the lobby does (20 `T_PING`s 100 ms
+  apart, or 6 seconds) and picks the delay again from every player's round
+  trip, as at the start (`repick_check`). A higher one goes in as a raise
+  does (every `T_MERGED` carries it and its frame, so every console starts
+  it at the same frame; the log says `a player joined: the delay goes to N
+  frames at frame F`); a lower one is left, since the delay never goes
+  down mid-session. Only a delay from the pings, and not with
+  `GDL_NET_RAISE=0`. Checked through badnet with the first joiner straight
+  to the host (delay 2) and a late one at a 150 ms round trip: raised to 4
+  at the same frame on all three consoles, which MATCHed (the one-console
+  reference, made at the first delay, can't).
 - **Room settings** (Playing, above). The host keeps them in `room_set`;
   `T_ROSTER` ends with them (`NETW_ROOM_BYTES`: a serial, the flags, the
   most players, the difficulty, the shots and the name), and each change
@@ -511,6 +536,47 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   from each other and a joiner can become the host, so Windows Firewall may
   ask once when a PC hosts or joins a LAN or online game; allow it on
   private networks.
+
+## Quick chat
+
+Five fixed phrases (`src/platform/xdk/xapi/net_chat.c`), never free text,
+so nothing a stranger reads was typed by a player. A message is `T_CHAT`
+(net_wire.h) with three bytes after the header: the game port of the
+player who said it, that player's serial for it and the phrase (0-4). It
+stays outside the game: the combo's buttons come out of this console's
+pad before the pad goes into a frame (`local_pad`), so every console
+plays the same pads with or without chat, and the message touches no
+frame, pad, state hash, saved state or rollback slot. A console that
+misses one plays on the same.
+
+- **Paths.** The sender sends each message three times, 100 ms apart, to
+  the host and, through the mesh, to every joiner it has a direct path to.
+  The host passes each copy it hears on to every other joiner as its own
+  packet. Online the host's links go direct or through the relay as the
+  pads do, so a message reaches every console by the host whatever the
+  paths are. A console shows a message once: a copy, or the same message
+  by the other path, is dropped by its (port, serial) for five seconds.
+- **Checks.** A joiner's message counts only for its own port; a packet
+  with another session key, a port past 3 or a phrase past 4 is dropped.
+  A player says one at most every 1.5 s.
+- **Older builds.** Builds before quick chat drop a type they don't know
+  (the host's session loop takes only `T_INPUT` from a joiner, a joiner's
+  only `T_MERGED`, `T_PING`, `T_BYE` and the mesh's and migration's own),
+  so `T_CHAT` needed no new protocol number. In practice they never meet:
+  every console needs the same build (the hello's build check).
+- **Drawing.** `src/game/quick_chat.c` keeps the last three and draws them
+  in the game's text pass (`MBRenderText`, through `src/game/patches.txt`)
+  after the game's own text, glyph by glyph to `DrawBlit` from a blit of
+  its own, in the menu font. Only frames that are drawn draw them (a
+  rollback's replays draw nothing), and nothing goes into the game's
+  message list, which is game state. It reads the fonts' letter tables
+  and the player's name and colour; it writes nothing of the game's.
+- **Tests.** `xapi_net` checks the combos (and that the buttons stay out
+  of the pad), the F keys, the rate limit, the bytes and the copies.
+  `GDL_NET_CHAT_AT=frame:phrase[,frame:phrase...]` makes a console say
+  those as if from its pad; ci.py's `chat_check` runs three consoles each
+  saying one, wants every phrase shown once on each, and compares the state
+  hashes with each other and with a one-console run with no chat.
 
 ## Host migration
 

@@ -18,6 +18,7 @@ configured with `-DGDL_DATA_AT_RUNTIME=ON` and `-DGDL_VERSION=X`
 | Switch (gdl.nro) | the PC (devkitPro's MSYS shell) | `legacy-unbound-switch.zip` and `gdl.nro` (release.py makes the zip) | (built there) |
 | Linux and the Steam Deck | WSL on the PC, or a Linux box | `legacy-unbound-linux-x86_64.tar.gz` (`package_linux.py`) | the tarball and its build folder (`--linux-dir`: CMakeCache.txt and the unstripped `gdl`, `gdl-launcher` for the symbols) |
 | macOS (Apple Silicon) | the Mac only (Apple clang, codesign) | `legacy-unbound-macos-arm64.zip` (`package_macos.py`) | the zip, and `gdl.dSYM`, `gdl-launcher.dSYM` for the symbols |
+| Android (arm64) | the Mac (Android SDK and NDK, the release key) | `legacy-unbound-android-arm64.apk` (`android.py build --release`) | the APK |
 
 The Mac app can only be built and signed on a Mac. The Linux folder needs
 Linux; WSL on the PC works (docs/linux.md, "A build for playing"), and its
@@ -80,6 +81,34 @@ never attach them to a release or ship them in the zip.
 Both packagers refuse a build without `GDL_DATA_AT_RUNTIME`. Copy the Mac
 zip and the two dSYM zips to the PC, and unzip the dSYMs there for
 `--mac-dsym`.
+
+**Android** (the Mac, docs/android.md, "Release builds"): signed with the
+release key, which lives outside every repository and is never copied
+anywhere else:
+
+```sh
+GDL_ANDROID_KEYSTORE=~/legacy-unbound-keys/android-release.jks \
+GDL_ANDROID_KEYSTORE_PASSWORD_FILE=~/legacy-unbound-keys/android-release.password \
+python3 tools/scripts/android.py build --release --version X --python <venv>/bin/python3
+cp android/app/build/outputs/apk/release/app-release.apk build/dist/legacy-unbound-android-arm64.apk
+```
+
+android.py refuses an APK not signed with the release key. Copy the APK to
+the PC for `--android-apk`; release.py requires it unless `--no-android`.
+
+**Playing with the last release.** Netplay lets in only the same build
+id, `<port rev>/<decomp rev>`, which each build takes from git at
+configure. When nothing that a session's consoles must agree on has
+changed since the last release (the game's C and patches, the save
+format, `net.c`'s protocol and pads), every platform can take the last
+release's id instead, so the two versions play together: add
+`-DGDL_NET_BUILD=<its id>` to each configure line (after `--` for
+`linux_sysroot.py`) and `--net-build <its id>` to `android.py build`.
+The id is in the last release's build folder
+(`src/platform/xdk/xapi/*.vcxproj` or `CMakeCache.txt`'s configure line)
+or in its `gdl.exe` (`grep -a -o '[0-9a-f]\{10\}/[0-9a-f]\{10\}'`). Then
+check a session with one console on each version, both ways round.
+0.9.5 kept 0.9.4's `b4c284d878/7a1af0940e`.
 
 ## 2. Stage and check (the PC)
 

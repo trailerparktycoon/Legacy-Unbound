@@ -1,6 +1,7 @@
 /* net: LAN play's packets (net_wire.c). Protocol 5's header as bytes and
  * read back, other protocols and stray datagrams told apart, the answer an
  * old build gets, and every packet within the 1,200-byte cap. */
+#include "../net_chat.h"
 #include "../net_sim.h"
 #include "../net_wire.h"
 
@@ -388,6 +389,132 @@ static void ping_samples(void)
     CHECK_EQ(netw_ping_sample(150000, NETW_PING_HELD_MAX_US + 1, &clean), UINT32_MAX);
 }
 
+/* Quick chat (net_chat.h): the combos come out of the pad, a held button
+ * stays out until let go, F keys, the rate limit, the bytes (bad ones
+ * dropped) and copies shown once. */
+static void quick_chat(void)
+{
+    NetcInput in;
+    NetcRate r;
+    NetcSeen seen;
+    GdlNetPad p;
+    unsigned char b[NETC_BYTES], bad[NETC_BYTES];
+    int port, phrase;
+    unsigned serial;
+
+    memset(&in, 0, sizeof(in));
+    memset(&p, 0, sizeof(p));
+    CHECK(strcmp(netc_phrase(0), "Need food!") == 0);
+    CHECK(strcmp(netc_phrase(4), "Good game") == 0);
+    CHECK(netc_phrase(5) == NULL && netc_phrase(-1) == NULL);
+
+    /* The D-pad alone reaches the game. */
+    p.buttons = 0x0004; /* left */
+    CHECK_EQ(netc_input(&in, &p, 0), -1);
+    CHECK_EQ(p.buttons, 0x0004);
+    /* Back held: the D-pad already down is taken out, says nothing. */
+    p.buttons = 0x0024;
+    CHECK_EQ(netc_input(&in, &p, 0), -1);
+    CHECK_EQ(p.buttons, 0x0020);
+    p.buttons = 0;
+    netc_input(&in, &p, 0);
+    /* Back + up: phrase 0, the up press never in the pad. */
+    p.buttons = 0x0020;
+    CHECK_EQ(netc_input(&in, &p, 0), -1);
+    p.buttons = 0x0021;
+    CHECK_EQ(netc_input(&in, &p, 0), 0);
+    CHECK_EQ(p.buttons, 0x0020);
+    /* Held: once only. Back let go first: up stays out until let go. */
+    p.buttons = 0x0021;
+    CHECK_EQ(netc_input(&in, &p, 0), -1);
+    p.buttons = 0x0001;
+    CHECK_EQ(netc_input(&in, &p, 0), -1);
+    CHECK_EQ(p.buttons, 0);
+    p.buttons = 0;
+    netc_input(&in, &p, 0);
+    p.buttons = 0x0001;
+    netc_input(&in, &p, 0);
+    CHECK_EQ(p.buttons, 0x0001); /* a new press goes through */
+    /* Right, down, left, Y. */
+    p.buttons = 0x0028;
+    memset(&in, 0, sizeof(in));
+    CHECK_EQ(netc_input(&in, &p, 0), 1);
+    p.buttons = 0x0022;
+    memset(&in, 0, sizeof(in));
+    CHECK_EQ(netc_input(&in, &p, 0), 2);
+    p.buttons = 0x0024;
+    memset(&in, 0, sizeof(in));
+    CHECK_EQ(netc_input(&in, &p, 0), 3);
+    p.buttons = 0x0020;
+    p.analog[3] = 200;
+    p.analog[0] = 200;
+    memset(&in, 0, sizeof(in));
+    CHECK_EQ(netc_input(&in, &p, 0), 4);
+    CHECK_EQ(p.analog[3], 0);
+    CHECK_EQ(p.analog[0], 200); /* A is not part of it */
+    /* F keys: F3 is phrase 2, once per press; the pad untouched. */
+    memset(&in, 0, sizeof(in));
+    memset(&p, 0, sizeof(p));
+    p.buttons = 0x0001;
+    CHECK_EQ(netc_input(&in, &p, 4), 2);
+    CHECK_EQ(p.buttons, 0x0001);
+    CHECK_EQ(netc_input(&in, &p, 4), -1);
+    CHECK_EQ(netc_input(&in, &p, 0x14), 4);
+
+    /* One message a NETC_GAP_US. */
+    memset(&r, 0, sizeof(r));
+    CHECK(netc_rate_ok(&r, 1000));
+    CHECK(!netc_rate_ok(&r, 1000 + NETC_GAP_US - 1));
+    CHECK(netc_rate_ok(&r, 1000 + NETC_GAP_US));
+
+    /* The bytes. */
+    netc_put(b, 2, 0x1A5, 3);
+    CHECK(netc_get(b, sizeof(b), &port, &serial, &phrase));
+    CHECK_EQ(port, 2);
+    CHECK_EQ(serial, 0xA5u);
+    CHECK_EQ(phrase, 3);
+    CHECK(!netc_get(b, 2, &port, &serial, &phrase));
+    memcpy(bad, b, sizeof(b));
+    bad[0] = 4;
+    CHECK(!netc_get(bad, sizeof(bad), &port, &serial, &phrase));
+    memcpy(bad, b, sizeof(b));
+    bad[2] = NETC_PHRASES;
+    CHECK(!netc_get(bad, sizeof(bad), &port, &serial, &phrase));
+    CHECK(!netc_get(NULL, 3, &port, &serial, &phrase));
+
+    /* Copies, and the same message by the other path: shown once. */
+    memset(&seen, 0, sizeof(seen));
+    CHECK(netc_fresh(&seen, 1, 7, 0));
+    CHECK(!netc_fresh(&seen, 1, 7, 100000));
+    CHECK(!netc_fresh(&seen, 1, 7, 300000));
+    CHECK(netc_fresh(&seen, 2, 7, 300000)); /* another player's */
+    CHECK(netc_fresh(&seen, 1, 8, 2000000));
+    CHECK(!netc_fresh(&seen, 1, 7, NETC_SEEN_US - 1));
+    CHECK(netc_fresh(&seen, 1, 7, NETC_SEEN_US + 1)); /* long after: a restarted console's */
+    CHECK(!netc_fresh(&seen, 4, 1, 0));
+    for (unsigned k = 10; k < 10 + 2 * NETC_SEEN; k++)
+        CHECK(netc_fresh(&seen, 3, k, 3000000 + k));
+}
+
+/* A T_CHAT is this protocol's packet, within the cap. */
+static void chat_packet(void)
+{
+    NetBuf o, i;
+    NetHeader h;
+    unsigned char b[NETC_BYTES];
+
+    memset(&o, 0, sizeof(o));
+    netw_header(&o, T_CHAT, 1, 42);
+    netc_put(b, 1, 9, 4);
+    netw_pbytes(&o, b, sizeof(b));
+    CHECK_EQ(o.n, NETW_HEADER + NETC_BYTES);
+    CHECK(!o.full);
+    CHECK_EQ(netw_parse(&i, o.b, o.n, &h), 1);
+    CHECK_EQ(h.type, T_CHAT);
+    CHECK_EQ(i.left, NETC_BYTES);
+    CHECK(T_CHAT > T_SEATACK); /* the older types keep their numbers */
+}
+
 int main(void)
 {
     sim();
@@ -399,5 +526,7 @@ int main(void)
     not_ours();
     proto1_answers();
     size_cap();
+    quick_chat();
+    chat_packet();
     return check_result("xapi_net");
 }

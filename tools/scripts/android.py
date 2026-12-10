@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build, install and run the Android APK (docs/android.md).
 
-    python3 tools/scripts/android.py build [--python <python with capstone>]
+    python3 tools/scripts/android.py build [--python <python with capstone>] [--release --version 1.2.3]
     python3 tools/scripts/android.py install
     python3 tools/scripts/android.py push-disc [--disc <extracted disc folder>]
     python3 tools/scripts/android.py run --out <folder> [--env NAME=value ...] [--push FILE ...]
@@ -50,6 +50,7 @@ PACKAGE = "org.legacyunbound.game"
 ACTIVITY = PACKAGE + "/.GameActivity"
 EXT = "/storage/emulated/0/Android/data/%s/files" % PACKAGE
 APK = os.path.join(PROJECT, "app", "build", "outputs", "apk", "debug", "app-debug.apk")
+RELEASE_APK = os.path.join(PROJECT, "app", "build", "outputs", "apk", "release", "app-release.apk")
 GRADLE_VERSION = "8.10.2"
 GRADLE_URL = "https://services.gradle.org/distributions/gradle-%s-bin.zip" % GRADLE_VERSION
 RUN_FILES = ("gdl.log", "exit-state.txt", "missing.txt", "fatal.txt")
@@ -130,8 +131,13 @@ def cmd_build(a):
     with open(os.path.join(PROJECT, "local.properties"), "w") as f:
         f.write("sdk.dir=%s\ncmake.dir=%s\n" % (sdk, os.path.dirname(os.path.dirname(os.path.realpath(cmake)))))
     python = a.python or sys.executable
-    cmd = [gradle(), "-p", PROJECT, "assembleDebug", "-Pgdl.python=" + python, "-Pgdl.ndkVersion=" + ndk,
-           "-Pgdl.cmakeVersion=" + (ver.group(1) if ver else "3.22.1+")]
+    if a.release and not (os.environ.get("GDL_ANDROID_KEYSTORE") and
+                          os.environ.get("GDL_ANDROID_KEYSTORE_PASSWORD_FILE")):
+        fail("--release needs GDL_ANDROID_KEYSTORE and GDL_ANDROID_KEYSTORE_PASSWORD_FILE (docs/android.md)")
+    cmd = [gradle(), "-p", PROJECT, "assembleRelease" if a.release else "assembleDebug",
+           "-Pgdl.python=" + python, "-Pgdl.ndkVersion=" + ndk,
+           "-Pgdl.cmakeVersion=" + (ver.group(1) if ver else "3.22.1+"), "-Pgdl.version=" + a.version,
+           "-Pgdl.netBuild=" + (a.net_build or "")]
     env = dict(os.environ, ANDROID_HOME=sdk)
     if not env.get("JAVA_HOME"):
         jh = subprocess.run(["/usr/libexec/java_home", "-v", "17+"], capture_output=True, text=True)
@@ -141,7 +147,16 @@ def cmd_build(a):
     rc = subprocess.run(cmd, env=env).returncode
     if rc:
         fail("gradle failed (%d)" % rc)
-    print("android: %s (%d bytes)" % (os.path.relpath(APK, ROOT), os.path.getsize(APK)))
+    apk = RELEASE_APK if a.release else APK
+    if a.release:
+        # Signed with the release key, or not at all: never the debug key.
+        bt = os.path.join(sdk, "build-tools")
+        apksigner = os.path.join(bt, sorted(os.listdir(bt))[-1], "apksigner") if os.path.isdir(bt) else None
+        p = subprocess.run([apksigner, "verify", "--print-certs", apk], capture_output=True, text=True,
+                           env=env) if apksigner else None
+        if not p or p.returncode or "CN=Legacy Unbound" not in p.stdout:
+            fail("the release APK isn't signed with the release key")
+    print("android: %s (%d bytes)" % (os.path.relpath(apk, ROOT), os.path.getsize(apk)))
 
 
 def cmd_install(a):
@@ -240,6 +255,11 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build")
     b.add_argument("--python", help="the Python CMake runs the generators with (needs capstone)")
+    b.add_argument("--release", action="store_true",
+                   help="the players' APK, signed with the release key (GDL_ANDROID_KEYSTORE)")
+    b.add_argument("--version", default="dev", help="the release's version (dotted integers), else dev")
+    b.add_argument("--net-build", help="the netplay build id <port rev>/<decomp rev> (GDL_NET_BUILD), for a release "
+                   "that plays with an earlier one; default: from git")
     sub.add_parser("install")
     d = sub.add_parser("push-disc")
     d.add_argument("--disc")

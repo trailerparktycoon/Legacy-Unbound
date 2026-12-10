@@ -106,6 +106,21 @@ static void find_disc(void)
 }
 #endif
 
+#ifdef __ANDROID__
+/* Registered before anything else, so it runs after every exit handler of
+ * the game's and before the static destructors of the libraries loaded
+ * before it: those include Android's UI renderer, whose thread still runs
+ * and aborted on a mutex they had destroyed ("FORTIFY:
+ * pthread_mutex_lock called on a destroyed mutex", SIGABRT in hwuiTask0)
+ * on every exit, logged as a crash. The game's files are written by then;
+ * the exit status isn't kept (exit-state.txt says why it stopped). */
+static void android_quick_exit(void)
+{
+    fflush(NULL);
+    _exit(0);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     uint64_t ls_t0;
@@ -131,6 +146,9 @@ int main(int argc, char **argv)
             *eq = '=';
         }
     }
+#endif
+#ifdef __ANDROID__
+    atexit(android_quick_exit);
 #endif
     SDL_SetMainReady();
 #if defined(GDL_GAME) && !defined(__SWITCH__)

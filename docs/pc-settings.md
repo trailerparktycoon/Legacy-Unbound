@@ -131,7 +131,7 @@ instead, so tests can check the fullscreen image without showing anything.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `GDL_SCALE` | 0 in a window (fit), 1 headless | the game draws at N x 640x480 (up to 8, or what the GPU allows) |
+| `GDL_SCALE` | 0 in a window (fit), 1 headless, 3 on a Mac, 1 on Android | the game draws at N x 640x480 (up to 8, or what the GPU allows) |
 | `GDL_FILTER` | linear | `nearest` (or `sharp`): present without smoothing |
 
 The game still thinks it draws 640x480: the D3D back buffer is a
@@ -150,8 +150,8 @@ unchanged. `GDL_SHOT` saves the back buffer at the internal resolution.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `GDL_ANISOTROPY` | 16 in a window, 1 headless, 1 on the Switch | anisotropic filtering: 1 (off), 2, 4, 8 or 16 |
-| `GDL_MSAA` | 4 in a window, 0 headless, 0 on the Switch | multisample anti-aliasing: 0 (off), 2, 4, 8 or 16 samples |
+| `GDL_ANISOTROPY` | 16 in a window and on the Switch, 1 headless and on Android | anisotropic filtering: 1 (off), 2, 4, 8 or 16 |
+| `GDL_MSAA` | 4 in a window, 0 headless, on the Switch and on Android | multisample anti-aliasing: 0 (off), 2, 4, 8 or 16 samples |
 
 Both are extras the Xbox never had; the defaults are what most PC GPUs
 run at no visible cost. Both are clamped to what the GPU offers, and the
@@ -171,8 +171,14 @@ log says what was used (`gdl: anisotropic filtering 16x`, `gdl: MSAA
   between smooth and stepped at 60 fps.
 
 Headless runs keep both off unless the environment sets them, so
-reference frames are unchanged. On the Switch both start off (its GPU has
-no time to spare yet); `env.txt` or `gdl.ini` can turn them on.
+reference frames are unchanged. On the Switch anisotropy starts at 16x
+and MSAA off: on the test Switch (handheld, four bots in A1, 60 fps, the 2x HD
+pack) 16x costs about 0.3 ms of render time a frame (26.0 to 26.3 of the
+33.3 ms) and missed no vblank, while MSAA 2x took it to 32 ms, with no
+room left, and 4x dropped it to 44 fps. On a Steam Deck (1280x800, the
+4x pack) the PC's 16x and 4x MSAA hold 60 with the GPU 15% busy (10%
+with both off; 19% at 8x MSAA). A `gdl.ini` that already has a value
+keeps it; `env.txt` or `gdl.ini` can change either.
 
 ### HD textures
 
@@ -450,7 +456,7 @@ would end a frame only at a vblank after its 34 ms: 50 ms at 60 Hz, 41.7 ms (fiv
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `GDL_VSYNC` | 0; 1 on the Switch | 1: frames end at a vblank, with no tearing, when the display's refresh suits the game |
+| `GDL_VSYNC` | 0; 1 on the Switch, the Mac and Android | 1: frames end at a vblank, with no tearing, when the display's refresh suits the game |
 
 With `vsync = 1` a frame lasts the whole number of vblanks closest to
 34 ms, if that is within 3% of it: two at 60 Hz (30 fps), three at 90 Hz,
@@ -529,7 +535,8 @@ mean includes level loads, which take longer frames.
 - `GDL_RENDER_THREAD=1` does all the GL work, interpolation included, on a
   thread of its own, so the game's thread only runs the game and its own
   draw code (docs/render-thread.md). Off by default on the PC, on by
-  default on the Switch (`render_thread` under `[switch]` in gdl.ini).
+  default on the Switch (`render_thread` under `[switch]` in gdl.ini), the
+  Mac and Android (under `[video]`).
   With it and interpolation, a helper thread blends the in-between
   picture's vertices and finishes recording its draws
   (`GDL_INTERP_HELPER=0` turns it off, `=2` records on the render thread), and
