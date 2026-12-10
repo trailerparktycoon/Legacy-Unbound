@@ -16,6 +16,22 @@ typedef struct TpModel {
 extern const TpModel tp_models[];
 extern const int tp_nmodels;
 
+/* The HD texture styles players pick from (docs/hd-textures.md): each is
+ * the shipped picks with a few lines over them, so the styles can't drift
+ * apart. The first is the default; a pack records its style's index in its
+ * header's flags (TP_STYLE_MASK). More can be added at the end. */
+typedef struct TpStyle {
+    const char *name;  /* gdl.ini's [video] hd_style, GDL_HD_STYLE */
+    const char *label; /* for people */
+    const char *lines; /* choices lines over the shipped picks ("" for none) */
+    const char *model; /* a model the launcher carries for it, or NULL */
+} TpStyle;
+extern const TpStyle tp_styles[];
+extern const int tp_nstyles;
+#define TP_STYLE_MASK 0xffu
+/* A style by its name (case ignored), or 0 (the default) for any other. */
+int tp_style_index(const char *name);
+
 typedef struct TpBuildOpts {
     const char *disc_dir;     /* the extracted disc, or its image */
     const char *out_path;     /* the pack to write */
@@ -24,6 +40,7 @@ typedef struct TpBuildOpts {
     const char *model;        /* the default model (tp_models) */
     const char *choices;      /* optional: per-folder or per-texture models */
     const char *choices_base; /* optional: picks the file's lines override (text) */
+    int style;                /* tp_styles: its lines go over choices_base, under the file */
     int scale;                /* 4 (the PC) or 2 (the Switch) */
     const char *from_pack;    /* optional: a bigger pack to take the levels from */
 } TpBuildOpts;
@@ -82,5 +99,11 @@ void tp_find_sd_card(char *out, int n);
 
 /* A pack's header: textures and scale, or -1 if path isn't a pack. */
 int tp_pack_info(const char *path, int *count, int *scale, uint64_t *bytes);
+/* The style a pack was built with (tp_styles), or -1 if path isn't a pack. */
+int tp_pack_style(const char *path);
+
+/* Writes the models the launcher carries (TpStyle.model) into dir/models
+ * where they are missing or differ. 0 on success. */
+int tp_install_models(const char *dir);
 
 #endif

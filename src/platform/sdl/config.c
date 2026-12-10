@@ -96,6 +96,10 @@ static const Setting settings[] = {
      "# frame later); the game itself still runs at its own 29.4 fps. 0 = the game's frames only"},
     {"GDL_HD_TEXTURES", "video", "hd_textures", "auto",
      "auto = the HD texture pack the launcher built (hd-textures.gtp next to this file), off, or a pack's path"},
+    /* Read by the launcher only, when it builds the pack (launcher/texpack_build.c tp_styles). */
+    {"GDL_HD_STYLE", "video", "hd_style", "classic",
+     "the look the launcher builds HD textures in: classic, or detailed (more surface detail on heroes,\n"
+     "# monsters and items). A pack keeps the style it was built with until it is built again"},
     {"GDL_MOVIES", "video", "movies", "1",
      "1 = play the game's movies (intro, attract, level and ending), 0 = skip them (LAN games too: any player's button skips one for all)"},
     {"GDL_VOLUME", "audio", "volume", "100", "master volume, 0-100"},

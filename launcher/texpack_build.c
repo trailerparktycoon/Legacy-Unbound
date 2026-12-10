@@ -1,16 +1,18 @@
 /* Building an HD texture pack (texpack_build.h, docs/hd-textures.md).
  *
- *   1. Read every texture from the disc (src/texpack/texpack_disc.c) and
- *      write each to <work>/prep/<model>/<chunk>/ as a PNG: its colours bled
- *      into the see-through parts, so the upscaler never pulls junk into an
- *      edge, and a 4-pixel border around it (wrapped for solid textures,
+ *   1. Read every texture from the disc (src/texpack/texpack_disc.c), bleed
+ *      its colours into the see-through parts, so the upscaler never pulls
+ *      junk into an edge, and give it a border (wrapped for solid textures,
  *      which tile, clamped for see-through ones). Alpha goes in a second,
- *      grey PNG.
- *   2. For each chunk of 1,024: upscale it 4x with realesrgan-ncnn-vulkan
- *      into <work>/up/, then crop the border off, put the alpha back, scale
- *      to 2x for a 2x pack, make the mips and compress them to BC7 on every
- *      core, and delete the chunk's images. The disk holds one chunk at a
- *      time.
+ *      grey image. Textures up to 64x64 share sheets of up to 1024x1024,
+ *      each with an 8-pixel border so no neighbour is within the model's
+ *      reach; bigger ones are a PNG each with a 4-pixel border. Both go to
+ *      <work>/prep/<model>/<chunk>/, chunks of 1,024 textures.
+ *   2. Upscale each chunk 4x with one run of realesrgan-ncnn-vulkan into
+ *      <work>/up/. While the GPU does chunk N+1, the cores cut chunk N's
+ *      textures out of its sheets (or crop their borders off), put the
+ *      alpha back, scale to 2x for a 2x pack, make the mips, compress them
+ *      to BC7 and delete the chunk's images. The disk holds two chunks.
  *   3. Sort the index and put the pack in place.
  *
  * A smaller pack can also be cut from a bigger one (derive): the Switch's
@@ -48,6 +50,12 @@
 
 #define PAD 4 /* source pixels of border for the upscaler */
 #define UP 4  /* the upscaler's factor */
+/* Small textures share sheets: each image costs the upscaler 10-30 ms of
+ * its own, whatever its size, and most of the disc is 64x64 or smaller. */
+#define SMALL 64      /* largest side that goes on a sheet */
+#define SHEET_PAD 8   /* each tile's border: no neighbour within the model's reach */
+#define SHEET_W 1024  /* a sheet's size at most */
+#define SHEET_H 1024
 
 const TpModel tp_models[] = {
     {"ultrasharp-4x", "4x-UltraSharp: sharp, keeps the grain", "UltraSharp"},
@@ -56,6 +64,44 @@ const TpModel tp_models[] = {
     {"realesr-animevideov3", "AnimeVideo v3: quick, soft", "AnimeVideo v3"},
 };
 const int tp_nmodels = (int)(sizeof tp_models / sizeof tp_models[0]);
+
+/* Classic is the shipped picks as they are. Detailed gives the heroes,
+ * monsters, items, weapons and power-ups that the picks send to Real-ESRGAN
+ * PBRify SPAN V4 instead (Kim2091, CC0; launcher/models/README.md): more
+ * surface detail. Texture lines in the picks (soft effects, pixel fonts)
+ * still win over these folder lines. */
+const TpStyle tp_styles[] = {
+    {"classic", "Classic", "", NULL},
+    {"detailed", "Detailed",
+     "PLAYERS/ pbrify-span-4x\n"
+     "MONSTERS/ pbrify-span-4x\n"
+     "ITEMS/ pbrify-span-4x\n"
+     "WEAPONS/ pbrify-span-4x\n"
+     "POWERUPS/ pbrify-span-4x\n",
+     "pbrify-span-4x"},
+};
+const int tp_nstyles = (int)(sizeof tp_styles / sizeof tp_styles[0]);
+
+int tp_style_index(const char *name)
+{
+    int i;
+    for (i = 0; name && i < tp_nstyles; i++)
+        if (!SDL_strcasecmp(tp_styles[i].name, name))
+            return i;
+    return 0;
+}
+
+/* The models the launcher carries, built in by embed_files.py. */
+extern const unsigned char model_pbrify_span_param[], model_pbrify_span_bin[];
+extern const size_t model_pbrify_span_param_size, model_pbrify_span_bin_size;
+static const struct {
+    const char *name;
+    const unsigned char *param, *bin;
+    const size_t *param_size, *bin_size;
+} carried[] = {
+    {"pbrify-span-4x", model_pbrify_span_param, model_pbrify_span_bin, &model_pbrify_span_param_size,
+     &model_pbrify_span_bin_size},
+};
 
 #ifdef _WIN32
 #define EXE_NAME "realesrgan-ncnn-vulkan.exe"
@@ -247,6 +293,59 @@ int tp_pack_info(const char *path, int *count, int *scale, uint64_t *bytes)
     *count = (int)h.count;
     *scale = (int)h.scale;
     return 0;
+}
+
+int tp_pack_style(const char *path)
+{
+    GdlTexPackHeader h;
+    FILE *f = fopen(path, "rb");
+    int ok;
+
+    if (!f)
+        return -1;
+    ok = fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, GDL_TEXPACK_MAGIC, 8) &&
+         h.version == GDL_TEXPACK_VERSION;
+    fclose(f);
+    return ok ? (int)(h.flags & TP_STYLE_MASK) : -1;
+}
+
+/* Writes data to path unless a file of that size and content is there. */
+static int put_file(const char *path, const unsigned char *data, size_t n)
+{
+    FILE *f = fopen(path, "rb");
+    unsigned char buf[65536];
+    size_t at = 0, got;
+    int same = f != NULL;
+
+    while (f && same && (got = fread(buf, 1, sizeof buf, f)) > 0) {
+        same = at + got <= n && !memcmp(buf, data + at, got);
+        at += got;
+    }
+    if (f)
+        fclose(f);
+    if (same && at == n)
+        return 0;
+    if (!(f = fopen(path, "wb")))
+        return -1;
+    got = fwrite(data, 1, n, f);
+    return fclose(f) == 0 && got == n ? 0 : -1;
+}
+
+int tp_install_models(const char *dir)
+{
+    char path[1100];
+    size_t i;
+    int r = 0;
+
+    snprintf(path, sizeof path, "%s/models", dir);
+    tp_mkdirs(path);
+    for (i = 0; i < sizeof carried / sizeof carried[0]; i++) {
+        snprintf(path, sizeof path, "%s/models/%s.param", dir, carried[i].name);
+        r |= put_file(path, carried[i].param, *carried[i].param_size);
+        snprintf(path, sizeof path, "%s/models/%s.bin", dir, carried[i].name);
+        r |= put_file(path, carried[i].bin, *carried[i].bin_size);
+    }
+    return r ? -1 : 0;
 }
 
 int tp_replace_file(const char *tmp, const char *path)
@@ -465,6 +564,10 @@ int tp_fetch_upscaler(const char *dir, volatile int *cancel, char *err, int errs
             }
         }
     }
+    if (tp_install_models(dir) != 0) {
+        snprintf(err, (size_t)errsz, "Couldn't write the upscaler's models to %s: is the disk full?", models);
+        return -1;
+    }
     return 0;
 #else
     (void)dir;
@@ -527,17 +630,18 @@ static void bleed(unsigned char *px, int w, int h)
     free(known);
 }
 
-/* The padded image: channel c (0-2 RGB as RGB, 3 alpha as grey RGB). */
-static unsigned char *padded(const unsigned char *px, int w, int h, int wrap, int alpha)
+/* The image with a border of pad pixels, as RGB: its colour, or its alpha
+ * as grey. */
+static unsigned char *padded(const unsigned char *px, int w, int h, int wrap, int alpha, int pad)
 {
-    int pw = w + 2 * PAD, ph = h + 2 * PAD, x, y;
+    int pw = w + 2 * pad, ph = h + 2 * pad, x, y;
     unsigned char *o = (unsigned char *)malloc((size_t)pw * ph * 3);
 
     if (!o)
         return NULL;
     for (y = 0; y < ph; y++)
         for (x = 0; x < pw; x++) {
-            int sx = x - PAD, sy = y - PAD;
+            int sx = x - pad, sy = y - pad;
             const unsigned char *s;
             unsigned char *d = o + ((size_t)y * pw + x) * 3;
             if (wrap) {
@@ -616,7 +720,12 @@ typedef struct {
     uint64_t key;
     uint16_t w, h;
     uint8_t opaque, model; /* model: index into the build's list */
+    uint8_t small, bad;    /* small: on sheets; bad: its upscaled tile is missing */
     int chunk;
+    /* small: the bled RGBA until its chunk's sheets are written, then the
+     * 4x RGBA cut from the upscaled sheets until it's packed */
+    unsigned char *px;
+    int16_t sheet[2], sx[2], sy[2]; /* small: its tile per pass (rgb, a) */
 } Tex;
 
 struct Choice {
@@ -626,7 +735,7 @@ struct Choice {
     int model;
 };
 
-typedef struct {
+typedef struct Build {
     const TpBuildOpts *o;
     TpProgress *pr;
     Tex *tex;
@@ -638,13 +747,19 @@ typedef struct {
     int prep_failed;
     struct Choice *ch;
     int nch, def; /* def: the model for textures no line names */
-    /* upscaling */
-    const char *watch_dir;
-    int watch_base;
+    /* upscaling, on its own thread while the chunk before is packed */
+    char watch_dir[1024];
+    volatile int watch_in, up_n; /* images in, textures in the chunk */
+    volatile int up_done;        /* textures upscaled, chunks before this */
+    volatile int up_part;        /* and in this one, from its images out */
+    volatile int stop;           /* ends the upscaler: Stop, or the packing failed */
     /* packing: the chunk's textures, taken by the workers in turn */
     int *todo;
     int ntodo;
+    int nsheets[2]; /* the chunk's sheets per pass */
     SDL_atomic_t next;
+    void (*job)(struct Build *b, int i);
+    int njobs;
     FILE *out;
     uint64_t offset;
     GdlTexPackEntry *entries;
@@ -703,12 +818,9 @@ static void add_choice(Build *b, const char *line)
     }
 }
 
-/* The shipped picks (choices_base), then the file's lines over them. */
-static void load_choices(Build *b)
+static void add_lines(Build *b, const char *p)
 {
-    FILE *f;
     char line[256];
-    const char *p = b->o->choices_base;
 
     while (p && *p) {
         size_t n = strcspn(p, "\n");
@@ -718,6 +830,18 @@ static void load_choices(Build *b)
         if (*p)
             p++;
     }
+}
+
+/* The shipped picks (choices_base), the style's lines over them, then the
+ * file's lines over those. */
+static void load_choices(Build *b)
+{
+    FILE *f;
+    char line[256];
+
+    add_lines(b, b->o->choices_base);
+    if (b->o->style > 0 && b->o->style < tp_nstyles)
+        add_lines(b, tp_styles[b->o->style].lines);
     if (!b->o->choices || !(f = fopen(b->o->choices, "r")))
         return;
     while (fgets(line, sizeof line, f))
@@ -756,28 +880,139 @@ static int choose(Build *b, uint64_t key, const char *dir)
     return best;
 }
 
-/* <work>/<kind>/<model>/<chunk>/<sub>[/<key>.png] */
-static void work_path(Build *b, char *out, size_t n, const char *kind, int model, int chunk, const char *sub,
+/* <work>/<kind>/<model>/<chunk>[/<key>.png]: a chunk's images share one
+ * folder, so one run of the upscaler (3 s to start) takes them all. Alpha
+ * images start "a-". */
+static void work_path(Build *b, char *out, size_t n, const char *kind, int model, int chunk, int alpha,
                       uint64_t key)
 {
     if (key)
-        snprintf(out, n, "%s/%s/%s/%d/%s/%016llx.png", b->o->work_dir, kind, b->models[model], chunk, sub,
-                 (unsigned long long)key);
+        snprintf(out, n, "%s/%s/%s/%d/%s%016llx.png", b->o->work_dir, kind, b->models[model], chunk,
+                 alpha ? "a-" : "", (unsigned long long)key);
     else
-        snprintf(out, n, "%s/%s/%s/%d/%s", b->o->work_dir, kind, b->models[model], chunk, sub);
+        snprintf(out, n, "%s/%s/%s/%d", b->o->work_dir, kind, b->models[model], chunk);
 }
 
 static int write_prep(Build *b, const Tex *t, unsigned char *px, int alpha)
 {
     char path[1024];
-    unsigned char *p = padded(px, t->w, t->h, !alpha && t->opaque, alpha);
+    unsigned char *p = padded(px, t->w, t->h, !alpha && t->opaque, alpha, PAD);
     int ok;
 
-    work_path(b, path, sizeof path, "prep", t->model, t->chunk, alpha ? "a" : "rgb", 0);
+    work_path(b, path, sizeof path, "prep", t->model, t->chunk, alpha, 0);
     tp_mkdirs(path);
-    work_path(b, path, sizeof path, "prep", t->model, t->chunk, alpha ? "a" : "rgb", t->key);
+    work_path(b, path, sizeof path, "prep", t->model, t->chunk, alpha, t->key);
     ok = p && stbi_write_png(path, t->w + 2 * PAD, t->h + 2 * PAD, 3, p, (t->w + 2 * PAD) * 3);
     free(p);
+    return ok;
+}
+
+/* <work>/<kind>/<model>/<chunk>/[a-]sheet<n>.png */
+static void sheet_path(Build *b, char *out, size_t n, const char *kind, int m, int c, int pass, int sheet)
+{
+    snprintf(out, n, "%s/%s/%s/%d/%ssheet%03d.png", b->o->work_dir, kind, b->models[m], c, pass ? "a-" : "",
+             sheet);
+}
+
+typedef struct {
+    int w, h, i;
+} Tile;
+
+static int cmp_tile(const void *x, const void *y)
+{
+    const Tile *a = (const Tile *)x, *c = (const Tile *)y;
+    if (a->h != c->h)
+        return c->h - a->h;
+    if (a->w != c->w)
+        return c->w - a->w;
+    return a->i - c->i;
+}
+
+/* Writes one sheet: tiles[0..n) at their places, the sheet cut down to
+ * what they cover. */
+static int write_sheet(Build *b, const Tile *tiles, int n, int pass, int sheet, int sw, int sh)
+{
+    char path[1024];
+    unsigned char *img = (unsigned char *)calloc((size_t)sw * sh, 3);
+    int k, ok;
+
+    if (!img)
+        return 0;
+    for (k = 0; k < n; k++) {
+        const Tex *t = &b->tex[tiles[k].i];
+        int tw = tiles[k].w, th = tiles[k].h, y;
+        unsigned char *p = padded(t->px, t->w, t->h, !pass && t->opaque, pass, SHEET_PAD);
+        if (!p) {
+            free(img);
+            return 0;
+        }
+        for (y = 0; y < th; y++)
+            memcpy(img + ((size_t)(t->sy[pass] + y) * sw + t->sx[pass]) * 3, p + (size_t)y * tw * 3,
+                   (size_t)tw * 3);
+        free(p);
+    }
+    {
+        const Tex *t = &b->tex[tiles[0].i];
+        work_path(b, path, sizeof path, "prep", t->model, t->chunk, 0, 0);
+        tp_mkdirs(path);
+        sheet_path(b, path, sizeof path, "prep", t->model, t->chunk, pass, sheet);
+    }
+    ok = stbi_write_png(path, sw, sh, 3, img, sw * 3);
+    free(img);
+    return ok;
+}
+
+/* Lays the chunk's small textures out on sheets, in rows tallest first,
+ * once for colour and once for the alpha of the see-through ones, and
+ * writes them. Their own pixels are then let go. */
+static int write_sheets(Build *b, int m, int c)
+{
+    Tile *tiles = (Tile *)malloc(sizeof(Tile) * CHUNK);
+    int i, n, pass, ok = 1;
+
+    if (!tiles)
+        return 0;
+    for (pass = 0; pass < 2 && ok; pass++) {
+        int x = 0, y = 0, row = 0, sheet = 0, first = 0, sw = 0, k;
+        n = 0;
+        for (i = 0; i < b->ntex && n < CHUNK; i++) {
+            Tex *t = &b->tex[i];
+            if (t->model == m && t->chunk == c && t->small && t->px && (!pass || !t->opaque)) {
+                tiles[n].w = t->w + 2 * SHEET_PAD;
+                tiles[n].h = t->h + 2 * SHEET_PAD;
+                tiles[n++].i = i;
+            }
+        }
+        qsort(tiles, (size_t)n, sizeof(Tile), cmp_tile);
+        for (k = 0; k <= n && ok; k++) {
+            Tex *t;
+            if (k < n && x + tiles[k].w > SHEET_W) {
+                y += row;
+                x = row = 0;
+            }
+            if (k == n || y + tiles[k].h > SHEET_H) {
+                if (k > first)
+                    ok = write_sheet(b, tiles + first, k - first, pass, sheet++, sw, y + row);
+                first = k;
+                x = y = row = sw = 0;
+                if (k == n)
+                    break;
+            }
+            t = &b->tex[tiles[k].i];
+            t->sheet[pass] = (int16_t)sheet;
+            t->sx[pass] = (int16_t)x;
+            t->sy[pass] = (int16_t)y;
+            x += tiles[k].w;
+            row = tiles[k].h > row ? tiles[k].h : row;
+            sw = x > sw ? x : sw;
+        }
+    }
+    for (i = 0; i < b->ntex; i++)
+        if (b->tex[i].model == m && b->tex[i].chunk == c && b->tex[i].small) {
+            free(b->tex[i].px);
+            b->tex[i].px = NULL;
+        }
+    free(tiles);
     return ok;
 }
 
@@ -807,11 +1042,13 @@ static int on_texture(void *u, uint64_t key, int w, int h, const unsigned char *
         b->cap = nc;
     }
     t = &b->tex[b->ntex++];
+    memset(t, 0, sizeof *t);
     t->key = key;
     t->w = (uint16_t)w;
     t->h = (uint16_t)h;
     t->opaque = (uint8_t)opaque;
     t->model = (uint8_t)m;
+    t->small = w <= SMALL && h <= SMALL;
     t->chunk = b->count[m]++ / CHUNK;
     b->pr->done = b->ntex;
     copy = (unsigned char *)malloc((size_t)w * h * 4);
@@ -819,76 +1056,100 @@ static int on_texture(void *u, uint64_t key, int w, int h, const unsigned char *
         return 1;
     memcpy(copy, rgba, (size_t)w * h * 4);
     bleed(copy, w, h);
-    if (!write_prep(b, t, copy, 0) || (!opaque && !write_prep(b, t, copy, 1)))
+    if (t->small) {
+        /* Kept until the chunk is full, then written on its sheets. */
+        t->px = copy;
+    } else {
+        if (!write_prep(b, t, copy, 0) || (!opaque && !write_prep(b, t, copy, 1)))
+            b->prep_failed = 1;
+        free(copy);
+    }
+    if (b->count[m] % CHUNK == 0 && !write_sheets(b, m, t->chunk))
         b->prep_failed = 1;
-    free(copy);
     return b->prep_failed;
+}
+
+/* The build's progress: a texture is half done once it's upscaled. */
+static void progress(Build *b)
+{
+    b->pr->done = (b->up_done + b->up_part + b->packed) / 2;
 }
 
 static void up_tick(void *u)
 {
     Build *b = (Build *)u;
-    int n = count_files(b->watch_dir);
-    /* Upscaled images count half a texture until they're packed. */
-    b->pr->done = b->watch_base + n / 2;
+    if (b->pr->cancel)
+        b->stop = 1;
+    if (b->watch_dir[0] && b->watch_in > 0)
+        b->up_part = (int)((int64_t)b->up_n * count_files(b->watch_dir) / b->watch_in);
+    progress(b);
 }
 
 /* Upscales one chunk: prep/<model>/<chunk> to up/<model>/<chunk>. */
 static int upscale_chunk(Build *b, int m, int c)
 {
     const char *exe = tp_upscaler_exe(b->o->upscaler_dir);
-    char exe_copy[1024], log[1024];
-    int s;
+    char exe_copy[1024], log[1024], in[1024], out[1024];
+    /* Two loaders, four GPU workers, four savers: 10% faster than its
+     * default (1:2:2) on level chunks, a quarter on effects (RTX 5080). */
+    const char *argv[] = {exe_copy, "-i", in, "-o", out, "-n", b->models[m], "-s", "4", "-f", "png",
+                          "-j", "2:4:4", NULL};
+    int code;
 
     snprintf(exe_copy, sizeof exe_copy, "%s", exe);
     snprintf(log, sizeof log, "%s/upscaler.log", b->o->work_dir);
-    for (s = 0; s < 2; s++) {
-        const char *sub = s ? "a" : "rgb";
-        char in[1024], out[1024];
-        int code;
-        const char *argv[] = {exe_copy, "-i", in, "-o", out, "-n", b->models[m], "-s", "4", "-f", "png", NULL};
-        work_path(b, in, sizeof in, "prep", m, c, sub, 0);
-        work_path(b, out, sizeof out, "up", m, c, sub, 0);
-        if (!count_files(in))
-            continue;
-        tp_mkdirs(out);
-        b->watch_dir = out;
-        b->watch_base = b->packed;
-        code = run(argv, b->o->upscaler_dir, log, &b->pr->cancel, s ? NULL : up_tick, b);
-        if (b->pr->cancel)
-            return 1;
-        if (code != 0) {
-            snprintf(b->pr->err, sizeof b->pr->err,
-                     "The upscaler stopped with code %d. It needs a graphics card with Vulkan; its log is %s.",
-                     code, log);
-            return -1;
-        }
+    work_path(b, in, sizeof in, "prep", m, c, 0, 0);
+    work_path(b, out, sizeof out, "up", m, c, 0, 0);
+    b->watch_in = count_files(in);
+    if (!b->watch_in)
+        return 0;
+    tp_mkdirs(out);
+    snprintf(b->watch_dir, sizeof b->watch_dir, "%s", out);
+    code = run(argv, b->o->upscaler_dir, log, &b->stop, up_tick, b);
+    if (code != 0 && !b->stop) {
+        /* A card short of memory may manage with its own default. */
+        argv[11] = NULL;
+        code = run(argv, b->o->upscaler_dir, log, &b->stop, up_tick, b);
+    }
+    b->watch_dir[0] = 0;
+    if (b->stop)
+        return 1;
+    if (code != 0) {
+        snprintf(b->pr->err, sizeof b->pr->err,
+                 "The upscaler stopped with code %d. It needs a graphics card with Vulkan; its log is %s.", code,
+                 log);
+        return -1;
     }
     return 0;
 }
 
-static unsigned char *load_up(Build *b, const Tex *t, const char *sub, int *ok)
+static unsigned char *load_up(Build *b, const Tex *t, int alpha, int *ok)
 {
     char path[1024];
     int w, h, n;
     unsigned char *px;
 
-    work_path(b, path, sizeof path, "up", t->model, t->chunk, sub, t->key);
+    work_path(b, path, sizeof path, "up", t->model, t->chunk, alpha, t->key);
     px = stbi_load(path, &w, &h, &n, 3);
     *ok = px && w == (t->w + 2 * PAD) * UP && h == (t->h + 2 * PAD) * UP;
     return px;
 }
 
-/* One texture: the pack's levels, BC7, in a new buffer. */
-static unsigned char *pack_one(Build *b, const Tex *t, GdlTexPackEntry *e)
+/* A texture's 4x RGBA: cut from its sheets already, or from its own
+ * images with their border cropped off. */
+static unsigned char *upscaled(Build *b, Tex *t)
 {
-    int ok, ok_a = 1, W = t->w * UP, H = t->h * UP, x, y, scale = b->o->scale, levels, l, w, h;
-    unsigned char *rgb = load_up(b, t, "rgb", &ok), *a = NULL, *px, *nx, *out, *o;
-    uint32_t size = 0;
-    int sw = (t->w + 2 * PAD) * UP;
+    int ok, ok_a = 1, W = t->w * UP, H = t->h * UP, x, y, sw = (t->w + 2 * PAD) * UP;
+    unsigned char *rgb, *a = NULL, *px;
 
+    if (t->small) {
+        px = t->px;
+        t->px = NULL;
+        return t->bad ? (free(px), NULL) : px;
+    }
+    rgb = load_up(b, t, 0, &ok);
     if (!t->opaque)
-        a = load_up(b, t, "a", &ok_a);
+        a = load_up(b, t, 1, &ok_a);
     px = (unsigned char *)malloc((size_t)W * H * 4);
     if (!ok || !ok_a || !px) {
         stbi_image_free(rgb);
@@ -907,9 +1168,19 @@ static unsigned char *pack_one(Build *b, const Tex *t, GdlTexPackEntry *e)
         }
     stbi_image_free(rgb);
     stbi_image_free(a);
-    w = W;
-    h = H;
-    nx = (unsigned char *)malloc((size_t)(W / 2 + 1) * (H / 2 + 1) * 4);
+    return px;
+}
+
+/* One texture: the pack's levels, BC7, in a new buffer. */
+static unsigned char *pack_one(Build *b, Tex *t, GdlTexPackEntry *e)
+{
+    int scale = b->o->scale, levels, l, w = t->w * UP, h = t->h * UP;
+    unsigned char *px = upscaled(b, t), *nx, *out, *o;
+    uint32_t size = 0;
+
+    if (!px)
+        return NULL;
+    nx = (unsigned char *)malloc((size_t)(w / 2 + 1) * (h / 2 + 1) * 4);
     while (w > t->w * scale && nx) {
         half(px, w, h, nx, t->opaque);
         w = w > 1 ? w / 2 : 1;
@@ -965,48 +1236,123 @@ static int write_entry(Build *b, GdlTexPackEntry *e, const unsigned char *data)
     return 0;
 }
 
-static int SDLCALL pack_worker(void *u)
+/* Runs b->job(b, 0..njobs) on threads threads, each taking the next. */
+static int SDLCALL pool_worker(void *u)
 {
     Build *b = (Build *)u;
     int i;
 
-    while (!b->pr->cancel && !b->failed && (i = SDL_AtomicAdd(&b->next, 1)) < b->ntodo) {
-        GdlTexPackEntry e;
-        unsigned char *data;
-        memset(&e, 0, sizeof e);
-        data = pack_one(b, &b->tex[b->todo[i]], &e);
-        SDL_LockMutex(b->lock);
-        if (data && write_entry(b, &e, data) != 0)
-            b->failed = 1;
-        b->packed++;
-        b->pr->done = b->packed;
-        SDL_UnlockMutex(b->lock);
-        free(data);
-    }
+    while (!b->pr->cancel && !b->failed && (i = SDL_AtomicAdd(&b->next, 1)) < b->njobs)
+        b->job(b, i);
     return 0;
 }
 
-static void pack_chunk(Build *b, int m, int c)
+static void pool_run(Build *b, void (*job)(Build *b, int i), int njobs, int threads)
 {
     SDL_Thread *th[64];
-    int n = SDL_GetCPUCount(), i;
+    int i;
 
-    b->ntodo = 0;
-    for (i = 0; i < b->ntex; i++)
-        if (b->tex[i].model == m && b->tex[i].chunk == c)
-            b->todo[b->ntodo++] = i;
+    b->job = job;
+    b->njobs = njobs;
     SDL_AtomicSet(&b->next, 0);
-    if (n < 1)
-        n = 1;
-    if (n > 64)
-        n = 64;
-    for (i = 0; i < n; i++)
-        th[i] = SDL_CreateThread(pack_worker, "texpack", b);
-    for (i = 0; i < n; i++)
+    threads = threads < 1 ? 1 : threads > 64 ? 64 : threads;
+    for (i = 0; i < threads; i++)
+        th[i] = SDL_CreateThread(pool_worker, "texpack", b);
+    for (i = 0; i < threads; i++)
         if (th[i])
             SDL_WaitThread(th[i], NULL);
         else
-            pack_worker(b);
+            pool_worker(b);
+}
+
+/* Cuts the tiles of one upscaled sheet (job i: rgb sheets, then alpha)
+ * into their textures' 4x RGBA. */
+static void cut_job(Build *b, int i)
+{
+    int pass = i >= b->nsheets[0], sheet = pass ? i - b->nsheets[0] : i, iw = 0, ih = 0, n, k, x, y;
+    char path[1024];
+    unsigned char *img;
+    const Tex *t0 = &b->tex[b->todo[0]];
+
+    sheet_path(b, path, sizeof path, "up", t0->model, t0->chunk, pass, sheet);
+    img = stbi_load(path, &iw, &ih, &n, 3);
+    for (k = 0; k < b->ntodo; k++) {
+        Tex *t = &b->tex[b->todo[k]];
+        int W = t->w * UP, H = t->h * UP, x0, y0;
+        if (!t->small || !t->px || t->sheet[pass] != sheet || (pass && t->opaque))
+            continue;
+        x0 = (t->sx[pass] + SHEET_PAD) * UP;
+        y0 = (t->sy[pass] + SHEET_PAD) * UP;
+        if (!img || x0 + W > iw || y0 + H > ih) {
+            t->bad = 1;
+            continue;
+        }
+        for (y = 0; y < H; y++)
+            for (x = 0; x < W; x++) {
+                const unsigned char *s = img + ((size_t)(y0 + y) * iw + x0 + x) * 3;
+                unsigned char *d = t->px + ((size_t)y * W + x) * 4;
+                if (pass) {
+                    d[3] = s[0];
+                } else {
+                    d[0] = s[0];
+                    d[1] = s[1];
+                    d[2] = s[2];
+                }
+            }
+    }
+    stbi_image_free(img);
+}
+
+static void pack_job(Build *b, int i)
+{
+    GdlTexPackEntry e;
+    unsigned char *data;
+
+    memset(&e, 0, sizeof e);
+    data = pack_one(b, &b->tex[b->todo[i]], &e);
+    SDL_LockMutex(b->lock);
+    if (data && write_entry(b, &e, data) != 0)
+        b->failed = 1;
+    b->packed++;
+    progress(b);
+    SDL_UnlockMutex(b->lock);
+    free(data);
+}
+
+/* Packs one upscaled chunk: its sheets cut up, then every texture. */
+static void pack_chunk(Build *b, int m, int c, int threads)
+{
+    int i;
+
+    b->ntodo = 0;
+    b->nsheets[0] = b->nsheets[1] = 0;
+    for (i = 0; i < b->ntex; i++) {
+        Tex *t = &b->tex[i];
+        if (t->model != m || t->chunk != c)
+            continue;
+        b->todo[b->ntodo++] = i;
+        if (t->small) {
+            /* Its 4x RGBA, for the sheets' tiles to be cut into. */
+            t->px = (unsigned char *)malloc((size_t)t->w * UP * t->h * UP * 4);
+            t->bad = !t->px;
+            if (t->px)
+                memset(t->px, 255, (size_t)t->w * UP * t->h * UP * 4);
+            if (t->sheet[0] >= b->nsheets[0])
+                b->nsheets[0] = t->sheet[0] + 1;
+            if (!t->opaque && t->sheet[1] >= b->nsheets[1])
+                b->nsheets[1] = t->sheet[1] + 1;
+        }
+    }
+    if (!b->ntodo)
+        return;
+    /* Each sheet decodes to 48 MB: a few at a time. */
+    pool_run(b, cut_job, b->nsheets[0] + b->nsheets[1], threads < 8 ? threads : 8);
+    pool_run(b, pack_job, b->ntodo, threads);
+    for (i = 0; i < b->ntodo; i++) {
+        Tex *t = &b->tex[b->todo[i]];
+        free(t->px);
+        t->px = NULL;
+    }
 }
 
 static int cmp_entry(const void *x, const void *y)
@@ -1033,7 +1379,7 @@ static int open_pack(Build *b, char *tmp, size_t n)
 }
 
 /* Writes the index and the header, and puts the pack in place. */
-static int close_pack(Build *b, const char *tmp, int ok, int scale)
+static int close_pack(Build *b, const char *tmp, int ok, int scale, uint32_t flags)
 {
     GdlTexPackHeader h;
 
@@ -1056,6 +1402,7 @@ static int close_pack(Build *b, const char *tmp, int ok, int scale)
     h.version = GDL_TEXPACK_VERSION;
     h.count = (uint32_t)b->nentries;
     h.scale = (uint32_t)scale;
+    h.flags = flags; /* the style (TP_STYLE_MASK); 0, Classic, in older packs */
     h.index_offset = b->offset;
     if (fwrite(b->entries, sizeof(GdlTexPackEntry), (size_t)b->nentries, b->out) != (size_t)b->nentries ||
         fseek(b->out, 0, SEEK_SET) != 0 || fwrite(&h, sizeof h, 1, b->out) != 1 || fclose(b->out) != 0) {
@@ -1139,8 +1486,12 @@ static int derive(Build *b, const char *from)
         b->pr->done = (int)i + 1;
     }
     free(buf);
-    gdl_texpack_close(src);
-    return close_pack(b, tmp, r == 0, b->o->scale);
+    {
+        /* The smaller pack keeps the bigger one's style. */
+        uint32_t flags = sh->flags;
+        gdl_texpack_close(src);
+        return close_pack(b, tmp, r == 0, b->o->scale, flags);
+    }
 }
 
 /* ---- for the review screen (texpack_review.c) ---- */
@@ -1161,7 +1512,7 @@ int tp_write_prep(const char *dir, uint64_t key, const unsigned char *rgba, int 
         snprintf(path, sizeof path, "%s/%s", dir, s ? "a" : "rgb");
         tp_mkdirs(path);
         snprintf(path, sizeof path, "%s/%s/%016llx.png", dir, s ? "a" : "rgb", (unsigned long long)key);
-        p = padded(copy, w, h, !s && opaque, s);
+        p = padded(copy, w, h, !s && opaque, s, PAD);
         ok = p && stbi_write_png(path, w + 2 * PAD, h + 2 * PAD, 3, p, (w + 2 * PAD) * 3);
         free(p);
     }
@@ -1230,6 +1581,18 @@ unsigned char *tp_load_upscaled(const char *dir, uint64_t key, int w, int h, int
     return px;
 }
 
+typedef struct {
+    Build *b;
+    int m, c, r;
+} UpJob;
+
+static int SDLCALL up_thread(void *u)
+{
+    UpJob *j = (UpJob *)u;
+    j->r = upscale_chunk(j->b, j->m, j->c);
+    return 0;
+}
+
 int tp_build(const TpBuildOpts *o, TpProgress *pr)
 {
     Build b;
@@ -1262,6 +1625,10 @@ int tp_build(const TpBuildOpts *o, TpProgress *pr)
     if (!tp_upscaler_exe(o->upscaler_dir)[0]) {
         snprintf(pr->err, sizeof pr->err, "The upscaler isn't in %s. Get it first.", o->upscaler_dir);
         r = -1;
+    } else if (tp_install_models(o->upscaler_dir) != 0) {
+        /* An upscaler fetched by an older launcher lacks the ones it carries. */
+        snprintf(pr->err, sizeof pr->err, "Couldn't write the upscaler's models to %s.", o->upscaler_dir);
+        r = -1;
     }
     for (m = 0; r == 0 && m < b.nmodels; m++)
         if (!tp_has_model(o->upscaler_dir, b.models[m])) {
@@ -1270,6 +1637,10 @@ int tp_build(const TpBuildOpts *o, TpProgress *pr)
         }
     if (r == 0) {
         found = tp_disc_walk(o->disc_dir, on_texture, &b);
+        /* The last chunk of each model, not full, has its sheets still to write. */
+        for (m = 0; found >= 0 && !pr->cancel && !b.prep_failed && m < b.nmodels; m++)
+            if (b.count[m] % CHUNK && !write_sheets(&b, m, (b.count[m] - 1) / CHUNK))
+                b.prep_failed = 1;
         if (pr->cancel) {
             r = 1;
         } else if (found < 0) {
@@ -1292,30 +1663,65 @@ int tp_build(const TpBuildOpts *o, TpProgress *pr)
                 snprintf(pr->err, sizeof pr->err, "Out of memory.");
             r = -1;
         } else {
-            for (m = 0; r == 0 && m < b.nmodels; m++)
-                for (c = 0; r == 0 && c * CHUNK < b.count[m]; c++) {
+            /* Chunk k+1 upscales on the GPU while chunk k is cut up and
+             * packed on the cores: the disk holds two chunks at most. */
+            int jm[64 * 8], jc[64 * 8], nj = 0, k, cores = SDL_GetCPUCount();
+            UpJob up;
+            for (m = 0; m < b.nmodels; m++)
+                for (c = 0; c * CHUNK < b.count[m] && nj < 64 * 8; c++) {
+                    jm[nj] = m;
+                    jc[nj++] = c;
+                }
+            for (k = 0; r == 0 && k <= nj; k++) {
+                SDL_Thread *th = NULL;
+                if (k < nj) {
+                    up.b = &b;
+                    up.m = jm[k];
+                    up.c = jc[k];
+                    up.r = 0;
+                    b.up_n = b.count[jm[k]] - jc[k] * CHUNK < CHUNK ? b.count[jm[k]] - jc[k] * CHUNK : CHUNK;
+                    b.up_part = 0;
                     pr->stage = TP_UPSCALING;
-                    r = upscale_chunk(&b, m, c);
-                    if (r == 0) {
-                        pr->stage = TP_PACKING;
-                        pack_chunk(&b, m, c);
-                        if (b.failed)
-                            r = -1;
-                        else if (pr->cancel)
-                            r = 1;
-                    }
-                    snprintf(dir, sizeof dir, "%s/up/%s/%d", o->work_dir, b.models[m], c);
+                    th = SDL_CreateThread(up_thread, "upscale", &up);
+                    if (!th)
+                        up_thread(&up);
+                }
+                if (k > 0) {
+                    /* A core stays free for the upscaler's own PNG work. */
+                    pack_chunk(&b, jm[k - 1], jc[k - 1], k < nj && cores > 2 ? cores - 1 : cores);
+                    if (b.failed || pr->cancel)
+                        b.stop = 1;
+                    snprintf(dir, sizeof dir, "%s/up/%s/%d", o->work_dir, b.models[jm[k - 1]], jc[k - 1]);
                     tp_dir_delete(dir);
-                    snprintf(dir, sizeof dir, "%s/prep/%s/%d", o->work_dir, b.models[m], c);
+                    snprintf(dir, sizeof dir, "%s/prep/%s/%d", o->work_dir, b.models[jm[k - 1]], jc[k - 1]);
                     tp_dir_delete(dir);
                 }
-            r = close_pack(&b, tmp, r == 0, o->scale) != 0 && r == 0 ? -1 : r;
+                if (th)
+                    SDL_WaitThread(th, NULL);
+                if (b.failed)
+                    r = -1;
+                else if (pr->cancel)
+                    r = 1;
+                else if (k < nj)
+                    r = up.r;
+                if (k < nj) {
+                    b.up_done += b.up_n;
+                    b.up_part = 0;
+                    pr->stage = TP_PACKING;
+                }
+            }
+            r = close_pack(&b, tmp, r == 0, o->scale,
+                           (uint32_t)(o->style > 0 && o->style < tp_nstyles ? o->style : 0)) != 0 && r == 0
+                    ? -1
+                    : r;
         }
     }
     snprintf(dir, sizeof dir, "%s/prep", o->work_dir);
     tp_dir_delete(dir);
     snprintf(dir, sizeof dir, "%s/up", o->work_dir);
     tp_dir_delete(dir);
+    for (m = 0; m < b.ntex; m++)
+        free(b.tex[m].px);
     free(b.tex);
     free(b.ch);
     free(b.entries);

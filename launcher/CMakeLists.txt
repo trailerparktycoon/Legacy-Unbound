@@ -1,18 +1,20 @@
 # gdl-launcher (docs/launcher.md): settings, game files and Play, in one
-# executable with its fonts built in. Next to the build's boot/ folder, so
-# it finds boot/gdlboot.exe.
+# executable with its fonts, HD texture picks and carried upscaler models
+# built in. Next to the build's boot/ folder, so it finds boot/gdlboot.exe.
 set(GDL_LAUNCHER_FONTS
   "font_regular=${CMAKE_CURRENT_SOURCE_DIR}/fonts/Lato-Regular.ttf"
   "font_bold=${CMAKE_CURRENT_SOURCE_DIR}/fonts/Lato-Bold.ttf"
   "font_display=${CMAKE_CURRENT_SOURCE_DIR}/fonts/NewRocker-Regular.ttf"
-  "hd_choices_shipped=${CMAKE_CURRENT_SOURCE_DIR}/hd-textures-choices.txt")
+  "hd_choices_shipped=${CMAKE_CURRENT_SOURCE_DIR}/hd-textures-choices.txt"
+  "model_pbrify_span_param=${CMAKE_CURRENT_SOURCE_DIR}/models/pbrify-span-4x.param"
+  "model_pbrify_span_bin=${CMAKE_CURRENT_SOURCE_DIR}/models/pbrify-span-4x.weights")
 set(GDL_LAUNCHER_FONTS_C "${CMAKE_CURRENT_BINARY_DIR}/launcher_fonts.c")
 add_custom_command(OUTPUT "${GDL_LAUNCHER_FONTS_C}"
   COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/embed_files.py"
           "${GDL_LAUNCHER_FONTS_C}" ${GDL_LAUNCHER_FONTS}
   DEPENDS "${PROJECT_SOURCE_DIR}/tools/scripts/embed_files.py" fonts/Lato-Regular.ttf fonts/Lato-Bold.ttf
-          fonts/NewRocker-Regular.ttf hd-textures-choices.txt
-  COMMENT "Embedding the launcher's fonts"
+          fonts/NewRocker-Regular.ttf hd-textures-choices.txt models/pbrify-span-4x.param models/pbrify-span-4x.weights
+  COMMENT "Embedding the launcher's fonts, picks and models"
   VERBATIM)
 
 add_executable(gdl_launcher WIN32

@@ -97,6 +97,7 @@ enum {
     ID_REPORT,
     ID_HD_MODEL,
     ID_HD_USE,
+    ID_HD_STYLE,
     ID_HD_FETCH,
     ID_HD_BUILD_PC,
     ID_HD_BUILD_NX,
@@ -254,6 +255,8 @@ static struct {
     int hd_building, hd_nx, hd_fetching;
     double hd_checked;
     int hd_count[2], hd_scale[2];
+    int hd_built[2]; /* the style each pack was built with (tp_styles) */
+    int hd_style;    /* the style the next build makes: [video] hd_style */
     uint64_t hd_bytes[2];
     char hd_model[64];
     char sd_drive[8];
@@ -1085,6 +1088,7 @@ static void page_controls(UiCanvas *c)
 static void card_help(int i);
 
 static Choice hd_models[8];
+static Choice hd_styles[8];
 static TpBuildOpts hd_opts;
 static TpProgress hd_pr;
 static char hd_err[512];
@@ -1144,6 +1148,7 @@ static void hd_load_model(void)
     const char *m;
 
     snprintf(st.hd_model, sizeof st.hd_model, "%s", tp_models[0].name);
+    st.hd_style = tp_style_index(saved("GDL_HD_STYLE"));
     if (st.typical)
         return;
     hd_choices_load(&sh);
@@ -1170,8 +1175,9 @@ static void hd_refresh(void)
     for (i = 0; i < 2; i++) {
         st.hd_count[i] = st.hd_scale[i] = 0;
         st.hd_bytes[i] = 0;
-        if (!st.typical)
-            tp_pack_info(lc_hd_pack(i), &st.hd_count[i], &st.hd_scale[i], &st.hd_bytes[i]);
+        st.hd_built[i] = 0;
+        if (!st.typical && tp_pack_info(lc_hd_pack(i), &st.hd_count[i], &st.hd_scale[i], &st.hd_bytes[i]) == 0)
+            st.hd_built[i] = tp_pack_style(lc_hd_pack(i));
     }
     st.sd_drive[0] = 0;
     if (!st.typical)
@@ -1257,6 +1263,7 @@ static void hd_start(int nx)
     hd_opts.model = st.hd_model;
     hd_opts.choices = choices;
     hd_opts.choices_base = is_shipped ? NULL : tr_shipped();
+    hd_opts.style = st.hd_style;
     hd_opts.scale = nx ? 2 : 4;
     /* The Switch's pack is cut from the PC's when there is one: seconds. */
     if (nx && st.hd_count[0] > 0 && st.hd_scale[0] == 4)
@@ -1281,6 +1288,12 @@ static void hd_pick_model(int i)
     hd_save_model(hd_models[i].value);
 }
 
+static void hd_pick_style(int i)
+{
+    save("GDL_HD_STYLE", hd_styles[i].value);
+    st.hd_style = tp_style_index(hd_styles[i].value);
+}
+
 static void hd_pick_use(int i)
 {
     save("GDL_HD_TEXTURES", c_hd_use[i].value);
@@ -1299,7 +1312,7 @@ static void hd_open_dropdown(const Choice *ch, int n, int cur, void (*cb)(int), 
 }
 
 /* Laid out once per frame; clicks look these up. */
-static float hd_model_x, hd_model_y, hd_use_x, hd_use_y;
+static float hd_model_x, hd_model_y, hd_use_x, hd_use_y, hd_style_x, hd_style_y;
 
 static void hd_click(int id)
 {
@@ -1317,6 +1330,16 @@ static void hd_click(int id)
         }
         hd_open_dropdown(hd_models, tp_nmodels, choice_index(hd_models, tp_nmodels, st.hd_model), hd_pick_model,
                          hd_model_x, hd_model_y, 300, 36);
+        break;
+    case ID_HD_STYLE:
+        if (st.hd_building)
+            break;
+        for (i = 0; i < tp_nstyles && i < 8; i++) {
+            hd_styles[i].label = tp_styles[i].label;
+            hd_styles[i].value = tp_styles[i].name;
+        }
+        hd_open_dropdown(hd_styles, tp_nstyles < 8 ? tp_nstyles : 8, st.hd_style, hd_pick_style, hd_style_x,
+                         hd_style_y, 140, 32);
         break;
     case ID_HD_USE:
         hd_open_dropdown(c_hd_use, N(c_hd_use), SDL_strcasecmp(saved("GDL_HD_TEXTURES"), "off") == 0 ? 1 : 0,
@@ -1445,7 +1468,8 @@ static void hd_card(UiCanvas *c, int nx, float x, float y, float w, float h)
     ui_text_tracked(c, UI_BOLD, 12, 2, x + 18, y + 28, EYEBROW, nx ? "NINTENDO SWITCH" : "THIS " LC_HERE_CAPS);
     if (st.hd_count[nx] > 0) {
         hd_size(st.hd_bytes[nx], size, sizeof size);
-        snprintf(line, sizeof line, "%d textures at %dx, %s", st.hd_count[nx], st.hd_scale[nx], size);
+        snprintf(line, sizeof line, "%d textures at %dx, %s, %s", st.hd_count[nx], st.hd_scale[nx], size,
+                 tp_styles[st.hd_built[nx] >= 0 && st.hd_built[nx] < tp_nstyles ? st.hd_built[nx] : 0].label);
         ui_circle(c, x + 22.5f, y + 47, 4.5f, GOOD);
         ui_text(c, UI_BOLD, 13, x + 34, y + 52, TEXT, line);
     } else {
@@ -1467,6 +1491,19 @@ static void hd_card(UiCanvas *c, int nx, float x, float y, float w, float h)
         hd_use_y = y + 148;
         ui_text(c, UI_REGULAR, 13, x + 18, y + 169, TEXT2, "In the game");
         field(c, ID_HD_USE, hd_use_x, hd_use_y, 120, 32, off ? "Off" : "On", 0, st.drop_ch == c_hd_use);
+    }
+    if (!busy && !fetching) {
+        /* A style picked since the pack was made: it applies once built again. The
+         * Switch's pack is cut from this one, so that one comes first. */
+        const char *want = tp_styles[st.hd_style].label;
+        int pc_old = st.hd_count[0] > 0 && st.hd_built[0] != st.hd_style;
+        line[0] = 0;
+        if (nx && pc_old)
+            snprintf(line, sizeof line, "%s: build this " LC_HERE "'s pack again first.", want);
+        else if (st.hd_count[nx] > 0 && st.hd_built[nx] != st.hd_style)
+            snprintf(line, sizeof line, "%s applies after you build again.", want);
+        if (line[0])
+            ui_text(c, UI_REGULAR, 12, x + 18, by - 12, ACCENT, line);
     }
     if (fetching) {
         /* The first step of a build: no size to show, so a bar that moves. */
@@ -1522,9 +1559,14 @@ static void page_hd(UiCanvas *c)
         hd_model_y = top;
         field(c, ID_HD_MODEL, hd_model_x, hd_model_y, 300, 36, label, st.hd_building, st.drop_cb == hd_pick_model);
     } else {
-        /* Players get the port's picks: a model for each texture, chosen once. */
-        ui_text(c, UI_REGULAR, 13, x0, top + 16, TEXT2, "Each texture goes through the upscaler model");
-        ui_text(c, UI_REGULAR, 13, x0, top + 33, TEXT2, "the port picked for it.");
+        /* Players get the port's picks, in the style they choose (tp_styles). */
+        ui_text(c, UI_REGULAR, 13, x0, top + 21, TEXT2, "Style");
+        hd_style_x = x0 + 44;
+        hd_style_y = top;
+        field(c, ID_HD_STYLE, hd_style_x, hd_style_y, 140, 32, tp_styles[st.hd_style].label, st.hd_building,
+              st.drop_cb == hd_pick_style);
+        ui_text(c, UI_REGULAR, 12, x0 + 198, top + 14, MUTED, "Detailed: more surface detail");
+        ui_text(c, UI_REGULAR, 12, x0 + 198, top + 30, MUTED, "on heroes, monsters and items.");
     }
     if (st.hd_fetching && hd_then) {
         /* The card that asked for it shows the download. */
@@ -2459,6 +2501,7 @@ static void click(int id)
         case ID_SIDE_TITLE: go(PAGE_HOME); break;
         case ID_HD_MODEL:
         case ID_HD_USE:
+        case ID_HD_STYLE:
         case ID_HD_FETCH:
         case ID_HD_BUILD_PC:
         case ID_HD_BUILD_NX:
@@ -2785,7 +2828,8 @@ const char *const launcher_gui_states[] = {"home",         "home-modal",       "
                                            "home-update-notes-notify", "home-caption",
                                            "graphics",
                                            "graphics-open", "controls",         "controls-capture",
-                                           "controls-pad", "controls-pad-open", "hd", "hd-fetching", "hd-building", "review",
+                                           "controls-pad", "controls-pad-open", "hd", "hd-fetching", "hd-building", "hd-style-open",
+                                           "hd-restyle", "review",
                                            "report-type", "report-confirm", "report-sent", "report-saved", NULL};
 
 /* The update dialog's notes for screenshots: GDL_SHOT_NOTES (a Markdown
@@ -2912,6 +2956,18 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
         /* Make HD textures clicked with no upscaler yet: its download first. */
         st.hd_fetching = 1;
         hd_then = 1;
+    }
+    if (!strcmp(state, "hd-style-open"))
+        click(ID_HD_STYLE);
+    if (!strcmp(state, "hd-restyle")) {
+        /* Both packs built as Classic, then Detailed picked. */
+        for (i = 0; i < 2; i++) {
+            st.hd_count[i] = 22068;
+            st.hd_scale[i] = i ? 2 : 4;
+            st.hd_bytes[i] = i ? 700ull << 20 : 2700ull << 20;
+            st.hd_built[i] = 0;
+        }
+        st.hd_style = 1;
     }
     if (!strcmp(state, "hd-building")) {
         /* A build part way through, as the page shows it. */

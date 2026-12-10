@@ -570,7 +570,8 @@ def step_mac():
     """The game build for arm64 macOS (GDL_GAME_C, docs/macos.md) in
     build/ci-mac: build, ctest, with the disc a headless run of up to
     PC64_FRAMES frames that must end as pc64's does (offscreen video: no
-    window), then package_macos.py's app, signed ad hoc and verified."""
+    window), then package_macos.py's app, signed ad hoc and verified. The
+    launcher's carried upscaler models run on the macOS upscaler too."""
     if not MAC:
         return "skipped (macOS only)"
     cmake = find_cmake([])
@@ -588,6 +589,15 @@ def step_mac():
     env = dict(os.environ, SDL_VIDEODRIVER="offscreen")
     if run([ctest, "--test-dir", out, "--output-on-failure", "--timeout", "300"], env=env).returncode:
         return "ctest failed"
+    # The macOS upscaler (realesrgan-ncnn-vulkan 20220424) loads the models
+    # the launcher carries (launcher/models): the launcher fetches it into
+    # a cache once, then upscales a test picture with each.
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "upscaler_check.py"), "--launcher",
+             os.path.join(out, "gdl-launcher")])
+    if p.returncode == 3:
+        log("mac: upscaler check skipped (no upscaler download)")
+    elif p.returncode:
+        return "upscaler_check.py failed: see ci.log"
     disc = find_disc()
     if disc:
         work = os.path.join(out, "run")

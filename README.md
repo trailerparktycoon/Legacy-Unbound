@@ -242,14 +242,12 @@ Graphics start at 1x resolution with anti-aliasing and anisotropic
 filtering off, which keeps handhelds at full speed. A faster phone or
 tablet can raise them in **Options > Graphics**.
 
+Face buttons work by position, as on the Switch: the bottom button does
+what the Xbox's A does, whatever its label. On an Anbernic RG552 that's
+the button printed B.
+
 What to know on Android in this release:
 
-- **A and B follow the printed labels on some handhelds**, not the
-  buttons' positions as on the Switch. On an Anbernic RG552 the button
-  printed A (on the right) does what the Xbox's A does, and B (at the
-  bottom) the Xbox's B; X and Y likewise. The prompts match the labels,
-  but the buttons sit the other way round from an Xbox pad.
-  **Options > Controls > Buttons** can swap them.
 - **After a LAN or online game the app closes** instead of going back to
   the start screen. Open it again to play on.
 - **Android 7 or later** (64-bit only), with OpenGL ES 3.2. There are no
@@ -492,13 +490,19 @@ it to your SD card. It reads the same game files the game plays from: your
    Legacy Unbound.app) and go to **HD textures**.
 2. **Make HD textures**: one click. The first time, it downloads the
    upscaler (about 80 MB; it needs a graphics card with Vulkan, or a Mac),
-   then builds the pack: about 15 minutes on a fast graphics card, hours on
+   then builds the pack: about 8 minutes on a fast graphics card, hours on
    a Steam Deck. You can switch pages while it works. When it's done the
    launcher says **HD textures are on**, and the game uses them from its
    next start.
 3. **Build for the Switch**: a smaller pack that fits the Switch's memory.
    **Open the folder** shows it; copy `hd-textures.gtp` to `/switch/gdl/` on
    the SD card (or use **Copy to** with the card in your PC).
+
+**Style**, at the top of the page, picks the look before you build:
+**Classic** (the default), or **Detailed**, with more surface detail on
+the heroes, monsters, items and weapons: mail, leather, scales and wood
+grain. A pack keeps the style it was built with; after changing it, build
+again.
 
 **Options > Graphics > HD Textures** in the game turns the pack off and on.
 More in [docs/hd-textures.md](docs/hd-textures.md).
@@ -543,9 +547,8 @@ release's `SHA256SUMS` before anything changes. More in
   card.
 - **Updates on Linux and the Steam Deck** use the system's own `libcurl`.
   SteamOS and the common desktop Linux systems have it.
-- **On Android**, A and B (and X and Y) follow the printed labels on some
-  handhelds rather than their positions, and the app closes after a LAN
-  or online game. See [Play on Android](#play-on-android).
+- **On Android** the app closes after a LAN or online game. See
+  [Play on Android](#play-on-android).
 
 ## Troubleshooting and FAQ
 

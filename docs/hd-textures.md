@@ -19,7 +19,7 @@ from it in `disc` (the folder when both are there).
    graphics card with Vulkan. On Linux and the Steam Deck it is the same
    release's Linux build, fetched with `curl` and unpacked with `unzip`
    (both come with SteamOS); the Deck's own GPU (RADV) runs it. The build
-   takes about 15 minutes on a fast graphics card. The pack,
+   takes about 8 minutes on a fast graphics card. The pack,
    `hd-textures.gtp`, goes next to `gdl.ini`, where the game finds it; the
    game uses it from its next start, and the launcher ends with "HD
    textures are on" (it turns **In the game** back on if it was off). Both
@@ -38,7 +38,22 @@ from it in `disc` (the folder when both are there).
    `sdmc:/switch/gdlrc/` too, or set `hd_textures` to its path.
 
 Each texture goes through the upscaler model the port picked for it
-(below); players choose nothing. On an RTX 5080 the whole disc takes about 12 minutes and makes a 2.7 GB
+(below). Players choose only the **Style** at the top of the page:
+
+- **Classic** (the default): the port's picks as they are.
+- **Detailed**: more surface detail on heroes, monsters and items. The
+  same picks, except that the textures in `PLAYERS/`, `MONSTERS/`,
+  `ITEMS/`, `WEAPONS/` and `POWERUPS/` that the picks send to Real-ESRGAN
+  go through PBRify SPAN V4 instead (below).
+
+A pack keeps the style it was built with: the card's line names it
+("22068 textures at 4x, 2.7 GB, Classic"). After the style is changed the
+card says "Detailed applies after you build again" until **Build again**
+makes the pack in the new style. The Switch's pack is cut from the PC's,
+so it takes the PC pack's style; its card asks for the PC's pack to be
+built again first when that one is in the other style.
+
+On an RTX 5080 the whole disc takes about 8 minutes and makes a 2.7 GB
 pack for the PC and a 0.7 GB one for the Switch (the table at the end).
 The game's own menus have the same switch: Options > Graphics > HD
 Textures, from the next start.
@@ -48,6 +63,7 @@ Textures, from the next start.
 | `gdl.ini` | Variable | Default | Meaning |
 | --- | --- | --- | --- |
 | `[video] hd_textures` | `GDL_HD_TEXTURES` | `auto` | `auto`: `hd-textures.gtp` next to `gdl.ini`, then (on the Switch) in the app's folder; `off`; or a pack's path |
+| `[video] hd_style` | `GDL_HD_STYLE` | `classic` | the style the launcher's next build makes: `classic` or `detailed`. Only the launcher reads it; the game draws whatever pack it finds |
 
 Headless runs have no `gdl.ini`, so they never load a pack unless
 `GDL_HD_TEXTURES` names one: reference frames don't change. The log says
@@ -71,7 +87,11 @@ A texture belongs to the first folder of the disc it is found in (the
 walk's order), and its own line wins over its folder's, which wins over
 `*`. The models are 4x-UltraSharp (`ultrasharp-4x`), Real-ESRGAN
 (`realesrgan-x4plus`), Real-ESRGAN anime (`realesrgan-x4plus-anime`) and
-AnimeVideo v3 (`realesr-animevideov3`), all in the upscaler download.
+AnimeVideo v3 (`realesr-animevideov3`), all in the upscaler download, and
+PBRify SPAN V4 (`pbrify-span-4x`), which the launcher carries itself
+(`launcher/models/`, built into the launcher) and writes into the
+upscaler's `models/` before each build: no extra download, and an
+upscaler fetched by an older launcher gets it too.
 
 The picks (2026-11-21), from comparing every model on samples of every
 disc group:
@@ -82,6 +102,25 @@ disc group:
 | `LEVELS/`, `MAPS/` | 4x-UltraSharp | keeps the grain of stone, wood and ground |
 | Soft see-through effects, in any folder (6,058 textures) | AnimeVideo v3 | the only one that keeps glows, fire and smoke soft; the others draw hard or dark outlines |
 | The three small pixel fonts (the 8x8 prompt font, the small serif font, the HUD digits) | original (left out) | every model rounds 8-pixel letters into smudges ("Accept" read "Aooept"); the originals stay crisp. Added 2026-11-25: a pack built before then still has them |
+
+#### Styles
+
+A style is the picks with a few lines over them, in `tp_styles`
+(`launcher/texpack_build.c`), so the styles can't drift apart: the build
+reads the shipped picks, then the style's lines, then a player's own file.
+A texture's own line still wins over its folder's, so the soft effects and
+pixel fonts keep their picks in every style. The pack's header records the
+style's index in its `flags` (0, Classic, in every pack made before
+styles); `texpack info` prints it.
+
+| Style | Lines over the picks | Why |
+| --- | --- | --- |
+| Classic | none | the picks above |
+| Detailed | `PLAYERS/`, `MONSTERS/`, `ITEMS/`, `WEAPONS/`, `POWERUPS/`: `pbrify-span-4x` | PBRify SPAN V4 was trained on PBR material textures: it draws mail, leather, scales and grain where Real-ESRGAN smooths them. Too busy for levels, where UltraSharp's grain stays |
+
+A third, heavier style (PBRify V4, a DAT model) can go at the end of
+`tp_styles` with its own model; the setting, the page's list and the
+pack's flags take any number.
 
 `tools/scripts/hd_picks.py` writes the file from these rules and a scan of
 the disc (`GDL_SCAN_KEYS=1 gdl-launcher --cli texpack scan`). A texture
@@ -96,7 +135,8 @@ writes it for players).
 ### Reviewing the picks (developers)
 
 `gdl-launcher --dev` shows the HD textures page's **Upscaler** model (the
-`*` line) and **Review textures**. In a checkout it edits the shipped file,
+`*` line) and **Review textures** in place of **Style** (a dev build still
+builds in the saved `hd_style`). In a checkout it edits the shipped file,
 `launcher/hd-textures-choices.txt`, directly, so a review is a normal
 commit; elsewhere it edits the player's file. The review shows one disc
 folder at a time: every texture's result from each model side by side,
@@ -157,17 +197,36 @@ and four levels (876 of them) had a match.
 ### Building
 
 `launcher/texpack_build.c`, in chunks of 1,024 textures so the disk only
-ever holds a chunk's images:
+ever holds two chunks' images:
 
 1. Each texture's colours are bled into its see-through pixels, so the
-   upscaler never pulls junk into an edge, and it gets a 4-pixel border:
-   wrapped for solid textures (most tile), clamped for see-through ones.
-   Alpha goes in a second, grey image. Both are PNGs in
-   `hd-textures-work/prep/`.
-2. `realesrgan-ncnn-vulkan -s 4` upscales the chunk on the GPU.
-3. The border is cropped off and the alpha put back. A 2x pack halves the
-   result with alpha-weighted 2x2 boxes. The mips, down to 1x1, are made the
-   same way, and every level is compressed to BC7 (bc7enc) on every core.
+   upscaler never pulls junk into an edge, and it gets a border: wrapped
+   for solid textures (most tile), clamped for see-through ones. Alpha goes
+   in a second, grey image (its name starts `a-`). All are PNGs in
+   `hd-textures-work/prep/<model>/<chunk>/`.
+   - Textures up to 64x64 (82% of the disc) share sheets of up to
+     1024x1024, laid out in rows tallest first, one set for colour and one
+     for alpha. Each gets an 8-pixel border of its own, so no neighbour is
+     within the model's reach of its edge. The upscaler spends 10-30 ms on
+     every image whatever its size, so 18,000 small images cost minutes;
+     about 110 sheets cost seconds.
+   - Bigger textures are an image each, with a 4-pixel border.
+2. One run of `realesrgan-ncnn-vulkan -s 4 -j 2:4:4` upscales a chunk's
+   folder on the GPU (each run takes about 3 s to start, so colour and
+   alpha share it). `-j 2:4:4` was 10% faster than the default on level
+   chunks and a quarter faster on effects; if a run fails with it, the
+   chunk is tried again with the default.
+3. Meanwhile, on the cores, the chunk before it is cut out of its sheets
+   (or its border cropped off) and its alpha put back. A 2x pack halves
+   the result with alpha-weighted 2x2 boxes. The mips, down to 1x1, are
+   made the same way, and every level is compressed to BC7 (bc7enc). The
+   GPU and the cores no longer wait for each other.
+
+Small textures come out a little different from a build made before
+sheets (2026-12-10): the model's guesses at fine grain depend on what
+surrounds a texture. They look the same, and the tiniest (16x16 and
+smaller) look better: alone, the upscaler drew patterns into them that
+aren't there.
 
 The Switch's 2x pack from the PC's 4x pack copies each texture's levels
 from the second one down, with no new compression.
@@ -175,7 +234,7 @@ from the second one down, with no new compression.
 ### The pack
 
 `hd-textures.gtp`, little-endian: a 32-byte header (`GDLHDTX1`, version,
-count, scale, index offset), each texture's levels largest first, then
+count, scale, flags (the low byte: the launcher's style), index offset), each texture's levels largest first, then
 the index, sorted by key (32 bytes an entry: key, top size, levels,
 format, offset, size). The game reads the index at start and each
 texture's levels when the game uploads it.
@@ -215,8 +274,9 @@ to RGBA8 as they load (docs/macos.md has the numbers).
 
 ## For developers
 
-- `gdl-launcher --cli texpack fetch | scan | build <pc|switch> [model] [pack] | info [pack]`
-  does what the page does, printing progress. `texpack review <folder>
+- `gdl-launcher --cli texpack fetch | scan | build <pc|switch> [--style classic|detailed] [model] [pack] | info [pack]`
+  does what the page does, printing progress. The style is `--style`,
+  else `GDL_HD_STYLE` or `gdl.ini`'s `hd_style`. `texpack review <folder>
   <png> [scale] [texture]` renders the review of a folder with the real
   files (texture -1: the folder picker), upscaling it first if needed. `GDL_UPSCALER_DIR` points it
   at another upscaler folder, `GDL_HD_CHOICES` at a choices file, and
@@ -239,6 +299,9 @@ to RGBA8 as they load (docs/macos.md has the numbers).
   CC BY-NC-SA 4.0) as ncnn files from Upscayl's repository at a fixed
   commit. UltraSharp's licence is non-commercial: fine for this port, and
   credited here.
+- `launcher/models/pbrify-span-4x.param`, `.weights`: 4x-PBRify_UpscalerSPANV4
+  by Kim2091 (part of PBRify_Remix), CC0 1.0, converted to ncnn with
+  `tools/scripts/convert_span_ncnn.py` (`launcher/models/README.md`).
 
 ## Measured
 
@@ -253,6 +316,43 @@ US disc, 4x-UltraSharp, on the PC (RTX 5080, 2026-11-21):
 | The Switch's pack (2x), cut from the PC's | 0.7 GB, 1 second |
 | Work folder at most | one chunk's images (1,024 textures), a few hundred MB |
 | Textures the game drew in the Tower, A1, B1, C1 and E1 | 874, every one found in the pack |
+
+Sheets, one upscaler run a chunk and the GPU and cores working at once
+(the shipped picks, the US disc from `assets/disc`, RTX 5080 and 24
+threads, `gdl-launcher --cli texpack build pc`, 2026-12-10):
+
+| | Before (e513a7e) | After |
+| --- | --- | --- |
+| The whole 4x build | 806 s (13 min 26 s) | 483 s (8 min 3 s), twice, the same pack both times |
+| Reading the disc and writing the work images | | 41 s |
+| Upscaler runs (about 3 s each just to start) | up to 46 | 23 |
+| Textures in the pack | 22,065 | 22,065, the same keys |
+| Textures up to 64x64 (17,904) | | different from before: PSNR median 38.1 dB, 5th percentile 25 dB (454 sampled); the same look, different fine grain |
+| Bigger textures (4,161) | | byte for byte the same |
+| The Switch's pack, cut from the PC's | | 0.7 GB, 3 seconds |
+| Work folder at most | one chunk | two chunks, a few hundred MB |
+
+The two styles, the same way (`--style`, 2026-12-10, the GPU shared with
+other work):
+
+| | Classic | Detailed |
+| --- | --- | --- |
+| The whole 4x build | 417 s | 380 s |
+| Textures in the pack | 22,065 | 22,065, the same keys |
+| Against the build before styles (38b10d3) | every texture the same | every texture the same as the PBRify trial's pack |
+| Textures through PBRify SPAN V4 | 0 | 9,651 |
+| The PC's pack | 2.7 GB | 2.7 GB |
+| The Switch's pack, cut from the PC's | | 0.7 GB, 2 seconds, Detailed |
+
+Packs are compared texture by texture: the order the packing threads write
+textures in varies from run to run, so two builds of the same picks differ
+in their offsets, never in a texture.
+
+Where the 483 s go: 41 s reading, then the upscaler (UltraSharp's level
+chunks, mostly textures bigger than 64x64, are about two thirds of it);
+BC7 packing runs beside it and only the last chunk's waits. Tried and
+dropped: PNG compression level 1 for the work images (no faster), more
+upscaler threads than `-j 2:4:4` (no faster).
 
 On the Switch (gdl.nro at c2cd3cf, 2x pack, the A1 route for 3,010
 frames, 2026-11-25), with the pack against without it:

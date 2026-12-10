@@ -185,6 +185,7 @@ keeps it; `env.txt` or `gdl.ini` can change either.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `GDL_HD_TEXTURES` | `auto` | `auto`: the pack the launcher built (`hd-textures.gtp` next to `gdl.ini`; on the Switch also in the app's folder); `off`; or a pack's path |
+| `GDL_HD_STYLE` | `classic` | the launcher's next HD texture build: `classic` or `detailed` (more surface detail on heroes, monsters and items). The game doesn't read it |
 
 The launcher's HD textures page builds the pack from the player's own disc
 ([hd-textures.md](hd-textures.md)). Headless runs load none unless the

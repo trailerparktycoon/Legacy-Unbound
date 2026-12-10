@@ -1,0 +1,196 @@
+7767517
+194 239
+Input                    data                      0 1 data
+Convolution              conv_0                   1 1 data 1 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=1296
+Split                    splitncnn_0              1 3 1 2 3 4
+Convolution              conv_1                   1 1 4 5 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    sg4_split                1 3 5 sg4_a1 sg4_a2 sg4_a3 
+BinaryOp                 sg4_zero                 1 1 sg4_a1 sg4_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg4_e                    1 1 sg4_z sg4_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg4_neg                  1 1 sg4_a2 sg4_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg4_pow                  2 1 sg4_E sg4_n sg4_x 0=6
+BinaryOp                 sg4_one                  1 1 sg4_x sg4_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg4_inv                  1 1 sg4_q sg4_s 0=8 1=1 2=1.000000e+00
+BinaryOp                 sg4_mul                  2 1 sg4_a3 sg4_s 6 0=2
+Convolution              conv_2                   1 1 6 7 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    sg6_split                1 3 7 sg6_a1 sg6_a2 sg6_a3 
+BinaryOp                 sg6_zero                 1 1 sg6_a1 sg6_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg6_e                    1 1 sg6_z sg6_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg6_neg                  1 1 sg6_a2 sg6_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg6_pow                  2 1 sg6_E sg6_n sg6_x 0=6
+BinaryOp                 sg6_one                  1 1 sg6_x sg6_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg6_inv                  1 1 sg6_q sg6_s 0=8 1=1 2=1.000000e+00
+BinaryOp                 sg6_mul                  2 1 sg6_a3 sg6_s 8 0=2
+Convolution              conv_3                   1 1 8 9 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    splitncnn_1              1 2 9 10 11
+Split                    sg9_split                1 2 11 sg9_a1 sg9_a2 
+BinaryOp                 sg9_zero                 1 1 sg9_a1 sg9_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg9_e                    1 1 sg9_z sg9_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg9_neg                  1 1 sg9_a2 sg9_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg9_pow                  2 1 sg9_E sg9_n sg9_x 0=6
+BinaryOp                 sg9_one                  1 1 sg9_x sg9_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg9_inv                  1 1 sg9_q 12 0=8 1=1 2=1.000000e+00
+BinaryOp                 sub_0                    1 1 12 13 0=1 1=1 2=0.5
+BinaryOp                 add_1                    2 1 10 3 14 0=0
+BinaryOp                 mul_2                    2 1 14 13 15 0=2
+Split                    splitncnn_2              1 3 15 16 17 18
+Convolution              conv_4                   1 1 18 19 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    sg15_split               1 3 19 sg15_a1 sg15_a2 sg15_a3 
+BinaryOp                 sg15_zero                1 1 sg15_a1 sg15_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg15_e                   1 1 sg15_z sg15_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg15_neg                 1 1 sg15_a2 sg15_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg15_pow                 2 1 sg15_E sg15_n sg15_x 0=6
+BinaryOp                 sg15_one                 1 1 sg15_x sg15_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg15_inv                 1 1 sg15_q sg15_s 0=8 1=1 2=1.000000e+00
+BinaryOp                 sg15_mul                 2 1 sg15_a3 sg15_s 20 0=2
+Convolution              conv_5                   1 1 20 21 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    sg17_split               1 3 21 sg17_a1 sg17_a2 sg17_a3 
+BinaryOp                 sg17_zero                1 1 sg17_a1 sg17_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg17_e                   1 1 sg17_z sg17_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg17_neg                 1 1 sg17_a2 sg17_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg17_pow                 2 1 sg17_E sg17_n sg17_x 0=6
+BinaryOp                 sg17_one                 1 1 sg17_x sg17_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg17_inv                 1 1 sg17_q sg17_s 0=8 1=1 2=1.000000e+00
+BinaryOp                 sg17_mul                 2 1 sg17_a3 sg17_s 22 0=2
+Convolution              conv_6                   1 1 22 23 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    splitncnn_3              1 2 23 24 25
+Split                    sg20_split               1 2 25 sg20_a1 sg20_a2 
+BinaryOp                 sg20_zero                1 1 sg20_a1 sg20_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg20_e                   1 1 sg20_z sg20_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg20_neg                 1 1 sg20_a2 sg20_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg20_pow                 2 1 sg20_E sg20_n sg20_x 0=6
+BinaryOp                 sg20_one                 1 1 sg20_x sg20_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg20_inv                 1 1 sg20_q 26 0=8 1=1 2=1.000000e+00
+BinaryOp                 sub_3                    1 1 26 27 0=1 1=1 2=0.5
+BinaryOp                 add_4                    2 1 24 17 28 0=0
+BinaryOp                 mul_5                    2 1 28 27 29 0=2
+Split                    splitncnn_4              1 2 29 30 31
+Convolution              conv_7                   1 1 31 32 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    sg26_split               1 3 32 sg26_a1 sg26_a2 sg26_a3 
+BinaryOp                 sg26_zero                1 1 sg26_a1 sg26_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg26_e                   1 1 sg26_z sg26_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg26_neg                 1 1 sg26_a2 sg26_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg26_pow                 2 1 sg26_E sg26_n sg26_x 0=6
+BinaryOp                 sg26_one                 1 1 sg26_x sg26_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg26_inv                 1 1 sg26_q sg26_s 0=8 1=1 2=1.000000e+00
+BinaryOp                 sg26_mul                 2 1 sg26_a3 sg26_s 33 0=2
+Convolution              conv_8                   1 1 33 34 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    sg28_split               1 3 34 sg28_a1 sg28_a2 sg28_a3 
+BinaryOp                 sg28_zero                1 1 sg28_a1 sg28_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg28_e                   1 1 sg28_z sg28_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg28_neg                 1 1 sg28_a2 sg28_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg28_pow                 2 1 sg28_E sg28_n sg28_x 0=6
+BinaryOp                 sg28_one                 1 1 sg28_x sg28_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg28_inv                 1 1 sg28_q sg28_s 0=8 1=1 2=1.000000e+00
+BinaryOp                 sg28_mul                 2 1 sg28_a3 sg28_s 35 0=2
+Convolution              conv_9                   1 1 35 36 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    splitncnn_5              1 2 36 37 38
+Split                    sg31_split               1 2 38 sg31_a1 sg31_a2 
+BinaryOp                 sg31_zero                1 1 sg31_a1 sg31_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg31_e                   1 1 sg31_z sg31_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg31_neg                 1 1 sg31_a2 sg31_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg31_pow                 2 1 sg31_E sg31_n sg31_x 0=6
+BinaryOp                 sg31_one                 1 1 sg31_x sg31_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg31_inv                 1 1 sg31_q 39 0=8 1=1 2=1.000000e+00
+BinaryOp                 sub_6                    1 1 39 40 0=1 1=1 2=0.5
+BinaryOp                 add_7                    2 1 37 30 41 0=0
+BinaryOp                 mul_8                    2 1 41 40 42 0=2
+Split                    splitncnn_6              1 2 42 43 44
+Convolution              conv_10                  1 1 44 45 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    sg37_split               1 3 45 sg37_a1 sg37_a2 sg37_a3 
+BinaryOp                 sg37_zero                1 1 sg37_a1 sg37_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg37_e                   1 1 sg37_z sg37_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg37_neg                 1 1 sg37_a2 sg37_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg37_pow                 2 1 sg37_E sg37_n sg37_x 0=6
+BinaryOp                 sg37_one                 1 1 sg37_x sg37_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg37_inv                 1 1 sg37_q sg37_s 0=8 1=1 2=1.000000e+00
+BinaryOp                 sg37_mul                 2 1 sg37_a3 sg37_s 46 0=2
+Convolution              conv_11                  1 1 46 47 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    sg39_split               1 3 47 sg39_a1 sg39_a2 sg39_a3 
+BinaryOp                 sg39_zero                1 1 sg39_a1 sg39_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg39_e                   1 1 sg39_z sg39_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg39_neg                 1 1 sg39_a2 sg39_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg39_pow                 2 1 sg39_E sg39_n sg39_x 0=6
+BinaryOp                 sg39_one                 1 1 sg39_x sg39_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg39_inv                 1 1 sg39_q sg39_s 0=8 1=1 2=1.000000e+00
+BinaryOp                 sg39_mul                 2 1 sg39_a3 sg39_s 48 0=2
+Convolution              conv_12                  1 1 48 49 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    splitncnn_7              1 2 49 50 51
+Split                    sg42_split               1 2 51 sg42_a1 sg42_a2 
+BinaryOp                 sg42_zero                1 1 sg42_a1 sg42_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg42_e                   1 1 sg42_z sg42_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg42_neg                 1 1 sg42_a2 sg42_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg42_pow                 2 1 sg42_E sg42_n sg42_x 0=6
+BinaryOp                 sg42_one                 1 1 sg42_x sg42_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg42_inv                 1 1 sg42_q 52 0=8 1=1 2=1.000000e+00
+BinaryOp                 sub_9                    1 1 52 53 0=1 1=1 2=0.5
+BinaryOp                 add_10                   2 1 50 43 54 0=0
+BinaryOp                 mul_11                   2 1 54 53 55 0=2
+Split                    splitncnn_8              1 2 55 56 57
+Convolution              conv_13                  1 1 57 58 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    sg48_split               1 3 58 sg48_a1 sg48_a2 sg48_a3 
+BinaryOp                 sg48_zero                1 1 sg48_a1 sg48_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg48_e                   1 1 sg48_z sg48_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg48_neg                 1 1 sg48_a2 sg48_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg48_pow                 2 1 sg48_E sg48_n sg48_x 0=6
+BinaryOp                 sg48_one                 1 1 sg48_x sg48_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg48_inv                 1 1 sg48_q sg48_s 0=8 1=1 2=1.000000e+00
+BinaryOp                 sg48_mul                 2 1 sg48_a3 sg48_s 59 0=2
+Convolution              conv_14                  1 1 59 60 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    sg50_split               1 3 60 sg50_a1 sg50_a2 sg50_a3 
+BinaryOp                 sg50_zero                1 1 sg50_a1 sg50_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg50_e                   1 1 sg50_z sg50_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg50_neg                 1 1 sg50_a2 sg50_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg50_pow                 2 1 sg50_E sg50_n sg50_x 0=6
+BinaryOp                 sg50_one                 1 1 sg50_x sg50_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg50_inv                 1 1 sg50_q sg50_s 0=8 1=1 2=1.000000e+00
+BinaryOp                 sg50_mul                 2 1 sg50_a3 sg50_s 61 0=2
+Convolution              conv_15                  1 1 61 62 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    splitncnn_9              1 2 62 63 64
+Split                    sg53_split               1 2 64 sg53_a1 sg53_a2 
+BinaryOp                 sg53_zero                1 1 sg53_a1 sg53_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg53_e                   1 1 sg53_z sg53_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg53_neg                 1 1 sg53_a2 sg53_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg53_pow                 2 1 sg53_E sg53_n sg53_x 0=6
+BinaryOp                 sg53_one                 1 1 sg53_x sg53_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg53_inv                 1 1 sg53_q 65 0=8 1=1 2=1.000000e+00
+BinaryOp                 sub_12                   1 1 65 66 0=1 1=1 2=0.5
+BinaryOp                 add_13                   2 1 63 56 67 0=0
+BinaryOp                 mul_14                   2 1 67 66 68 0=2
+Split                    splitncnn_10             1 2 68 69 70
+Convolution              conv_16                  1 1 70 71 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    sg59_split               1 3 71 sg59_a1 sg59_a2 sg59_a3 
+BinaryOp                 sg59_zero                1 1 sg59_a1 sg59_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg59_e                   1 1 sg59_z sg59_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg59_neg                 1 1 sg59_a2 sg59_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg59_pow                 2 1 sg59_E sg59_n sg59_x 0=6
+BinaryOp                 sg59_one                 1 1 sg59_x sg59_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg59_inv                 1 1 sg59_q sg59_s 0=8 1=1 2=1.000000e+00
+BinaryOp                 sg59_mul                 2 1 sg59_a3 sg59_s 72 0=2
+Split                    splitncnn_11             1 2 72 73 74
+Convolution              conv_17                  1 1 74 75 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    sg62_split               1 3 75 sg62_a1 sg62_a2 sg62_a3 
+BinaryOp                 sg62_zero                1 1 sg62_a1 sg62_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg62_e                   1 1 sg62_z sg62_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg62_neg                 1 1 sg62_a2 sg62_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg62_pow                 2 1 sg62_E sg62_n sg62_x 0=6
+BinaryOp                 sg62_one                 1 1 sg62_x sg62_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg62_inv                 1 1 sg62_q sg62_s 0=8 1=1 2=1.000000e+00
+BinaryOp                 sg62_mul                 2 1 sg62_a3 sg62_s 76 0=2
+Convolution              conv_18                  1 1 76 77 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Split                    splitncnn_12             1 2 77 78 79
+Split                    sg65_split               1 2 79 sg65_a1 sg65_a2 
+BinaryOp                 sg65_zero                1 1 sg65_a1 sg65_z 0=2 1=1 2=0.000000e+00
+BinaryOp                 sg65_e                   1 1 sg65_z sg65_E 0=0 1=1 2=2.718282e+00
+BinaryOp                 sg65_neg                 1 1 sg65_a2 sg65_n 0=2 1=1 2=-1.000000e+00
+BinaryOp                 sg65_pow                 2 1 sg65_E sg65_n sg65_x 0=6
+BinaryOp                 sg65_one                 1 1 sg65_x sg65_q 0=0 1=1 2=1.000000e+00
+BinaryOp                 sg65_inv                 1 1 sg65_q 80 0=8 1=1 2=1.000000e+00
+BinaryOp                 sub_15                   1 1 80 81 0=1 1=1 2=0.5
+BinaryOp                 add_16                   2 1 78 69 82 0=0
+BinaryOp                 mul_17                   2 1 82 81 83 0=2
+Convolution              conv_19                  1 1 83 84 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+Concat                   cat_0                    4 1 2 84 16 73 85 0=0
+Convolution              conv_20                  1 1 85 86 0=48 1=1 11=1 12=1 13=1 14=0 2=1 3=1 4=0 5=1 6=9216
+Convolution              conv_21                  1 1 86 87 0=48 1=3 11=3 12=1 13=1 14=1 2=1 3=1 4=1 5=1 6=20736
+PixelShuffle             pixelshuffle_22          1 1 87 output 0=4 1=0

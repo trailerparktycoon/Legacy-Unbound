@@ -222,11 +222,18 @@ targets, not just phones.
   controller is ...`). Anbernic's `joy2touch` (its pad-to-touchscreen
   mapper) shows up as a second pad that repeats the built-in one and was
   listed first, taking player 1: it is skipped (pad.c).
-- Which face button is which: on the RG552 the printed A (right) comes
-  through as the Xbox's A and B (bottom) as B, with X and Y the other way
-  round, so not by position as on the Switch. Its kernel driver names the
-  buttons by position (BTN_SOUTH and so on); not settled yet, and players
-  can remap in gdl.ini.
+- Face buttons go by position, as on every platform: the bottom one is
+  the Xbox's A, the right B, the left X, the top Y, whatever the labels.
+  Most Android pads report that way already. Built-in pads whose key layout
+  follows the printed letters are listed in pad.c (`label_ab_pads`, by
+  vendor, product and name), and their A and B are swapped in SDL's own
+  mapping for the device (`SDL_GameControllerAddMapping`), so the game,
+  the menus and the button pictures all agree. The RG552 (vendor 0x484b,
+  product 0x1101, `retrogame_joypad`, Nintendo-style labels with A on the
+  right) is the first: its key layout gives the right button BUTTON_A and
+  the bottom BUTTON_B, so pressed by label A, B, X, Y came in as A, B, Y, X;
+  only A and B needed swapping. The log says so (`gdl: pad: ...: A and B
+  swapped to go by position`).
 - Screen shapes: `[video] aspect = auto` draws at the screen's own shape
   (up to 32:9) and letterboxes the rest, as in a window on the PC. On the
   emulator with `adb shell wm size`:

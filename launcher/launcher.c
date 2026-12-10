@@ -111,6 +111,21 @@ static int cli_texpack(int argc, char **argv)
         printf("%s\n", tp_upscaler_exe(lc_upscaler_dir()));
         return 0;
     }
+    if (!strcmp(sub, "upscale") && argc > 6) {
+        /* One model over a folder's rgb/ and a/ PNGs, with the models the
+         * launcher carries put in first: tools/scripts/upscaler_check.py. */
+        const char *dir = lc_upscaler_dir();
+        int r;
+        if (tp_install_models(dir) != 0) {
+            fprintf(stderr, "launcher: couldn't write the models to %s\n", dir);
+            return 1;
+        }
+        r = tp_upscale_dir(dir, argv[4], argv[5], argv[6], NULL, NULL);
+        if (r != 0)
+            fprintf(stderr, "launcher: the upscaler failed (%s, model %s)\n",
+                    tp_upscaler_exe(dir)[0] ? tp_upscaler_exe(dir) : "no upscaler", argv[4]);
+        return r != 0;
+    }
     if (!strcmp(sub, "review") && argc > 5)
         return launcher_gui_review_shot(argv[4], argv[5], argc > 6 ? (float)atof(argv[6]) : 1.0f,
                                         argc > 7 ? atoi(argv[7]) : 0) != 0;
@@ -127,7 +142,11 @@ static int cli_texpack(int argc, char **argv)
             fprintf(stderr, "launcher: %s is not a texture pack\n", path);
             return 1;
         }
-        printf("%s: %d textures, %dx, %.1f MB\n", path, count, scale, bytes / 1048576.0);
+        {
+            int s = tp_pack_style(path);
+            printf("%s: %d textures, %dx, %.1f MB, %s\n", path, count, scale, bytes / 1048576.0,
+                   s >= 0 && s < tp_nstyles ? tp_styles[s].name : "style unknown");
+        }
         return 0;
     }
     if (!strcmp(sub, "build") && argc > 4) {
@@ -138,9 +157,28 @@ static int cli_texpack(int argc, char **argv)
         tp_opts.disc_dir = lc_hd_disc();
         tp_opts.work_dir = lc_hd_work_dir();
         tp_opts.upscaler_dir = lc_upscaler_dir();
+        tp_opts.scale = nx ? 2 : 4;
+        /* --style <name>, else GDL_HD_STYLE or gdl.ini's hd_style. */
+        tp_opts.style = tp_style_index(gdl_setting_or_default("GDL_HD_STYLE"));
+        {
+            int a;
+            for (a = 5; a + 1 < argc; a++)
+                if (!strcmp(argv[a], "--style")) {
+                    int s;
+                    for (s = 0; s < tp_nstyles && SDL_strcasecmp(tp_styles[s].name, argv[a + 1]); s++)
+                        ;
+                    if (s == tp_nstyles) {
+                        fprintf(stderr, "launcher: no HD texture style %s\n", argv[a + 1]);
+                        return 2;
+                    }
+                    tp_opts.style = s;
+                    memmove(&argv[a], &argv[a + 2], sizeof(char *) * (size_t)(argc - a - 2));
+                    argc -= 2;
+                    break;
+                }
+        }
         tp_opts.model = argc > 5 ? argv[5] : tp_models[0].name;
         tp_opts.out_path = argc > 6 ? argv[6] : lc_hd_pack(nx);
-        tp_opts.scale = nx ? 2 : 4;
         {
             /* The shipped picks, then GDL_HD_CHOICES or the player's own file. */
             int sh;
@@ -177,10 +215,15 @@ static int cli_texpack(int argc, char **argv)
             fprintf(stderr, "launcher: %s\n", tp_pr.err[0] ? tp_pr.err : "cancelled");
             return 1;
         }
-        printf("%s: %d textures, %.1f MB\n", tp_opts.out_path, tp_pr.textures, tp_pr.bytes / 1048576.0);
+        {
+            int s = tp_pack_style(tp_opts.out_path);
+            printf("%s: %d textures, %.1f MB, %s\n", tp_opts.out_path, tp_pr.textures, tp_pr.bytes / 1048576.0,
+                   s >= 0 && s < tp_nstyles ? tp_styles[s].name : "style unknown");
+        }
         return 0;
     }
-    fprintf(stderr, "usage: gdl-launcher --cli texpack fetch | scan | build <pc|switch> [model] [pack] | info [pack]\n");
+    fprintf(stderr, "usage: gdl-launcher --cli texpack fetch | scan | build <pc|switch> [--style classic|detailed] [model] [pack] |\n"
+                    "       info [pack] | upscale <model> <in> <out>\n");
     return 2;
 }
 

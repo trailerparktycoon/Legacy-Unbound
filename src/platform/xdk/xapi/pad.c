@@ -374,6 +374,82 @@ static int port_of_joystick(SDL_JoystickID id)
     return -1;
 }
 
+#ifdef __ANDROID__
+/* Built-in pads whose Android key layout follows the printed letters, not
+ * the positions: the face buttons go by position on every platform (the
+ * bottom one is the Xbox's A), so their A and B are swapped in SDL's own
+ * mapping for the device, for the game, the menus and the button pictures
+ * alike. Standard pads (Xbox, PlayStation, 8BitDo in X-input mode) report
+ * by position already and aren't listed.
+ *
+ * - Anbernic RG552 (Android 9): Nintendo-style labels, A on the right and
+ *   B at the bottom. Its retrogame_joypad.kl gives the right button
+ *   BUTTON_A and the bottom one BUTTON_B (pressed by label, they came in as
+ *   A and B), while the top (X) and left (Y) already land as the Xbox's Y
+ *   and X. */
+static const struct {
+    Uint16 vendor, product;
+    const char *name;
+} label_ab_pads[] = {
+    {0x484b, 0x1101, "retrogame_joypad"},
+};
+
+/* SDL's mapping for gc with its a: and b: entries swapped. */
+static void swap_ab_mapping(SDL_GameController *gc)
+{
+    char *m = SDL_GameControllerMapping(gc), out[1024], *a = NULL, *b = NULL;
+    char *tok, *save = NULL;
+    size_t n = 0;
+
+    if (!m)
+        return;
+    /* "guid,name,a:b0,b:b1,...": every field copied, a's and b's values
+     * exchanged. */
+    {
+        char *copy = SDL_strdup(m);
+        for (tok = SDL_strtokr(copy, ",", &save); tok; tok = SDL_strtokr(NULL, ",", &save)) {
+            if (!strncmp(tok, "a:", 2))
+                a = tok + 2;
+            else if (!strncmp(tok, "b:", 2))
+                b = tok + 2;
+        }
+        if (a && b) {
+            char *copy2 = SDL_strdup(m);
+            save = NULL;
+            out[0] = 0;
+            for (tok = SDL_strtokr(copy2, ",", &save); tok && n < sizeof out; tok = SDL_strtokr(NULL, ",", &save)) {
+                const char *v = tok;
+                char field[128];
+                if (!strncmp(tok, "a:", 2))
+                    snprintf(field, sizeof field, "a:%s", b), v = field;
+                else if (!strncmp(tok, "b:", 2))
+                    snprintf(field, sizeof field, "b:%s", a), v = field;
+                n += (size_t)snprintf(out + n, sizeof out - n, "%s%s", n ? "," : "", v);
+            }
+            SDL_free(copy2);
+            if (n < sizeof out && SDL_GameControllerAddMapping(out) >= 0)
+                printf("gdl: pad: %s: A and B swapped to go by position\n", SDL_GameControllerName(gc));
+        }
+        SDL_free(copy);
+    }
+    SDL_free(m);
+}
+
+static void by_position(SDL_GameController *gc)
+{
+    const char *name = SDL_GameControllerName(gc);
+    size_t i;
+
+    for (i = 0; i < sizeof(label_ab_pads) / sizeof(label_ab_pads[0]); i++)
+        if (SDL_GameControllerGetVendor(gc) == label_ab_pads[i].vendor &&
+            SDL_GameControllerGetProduct(gc) == label_ab_pads[i].product && name &&
+            !strcmp(name, label_ab_pads[i].name)) {
+            swap_ab_mapping(gc);
+            return;
+        }
+}
+#endif
+
 static void add_controller(int device_index)
 {
     SDL_GameController *gc;
@@ -409,6 +485,9 @@ static void add_controller(int device_index)
     ports[i].joy = id;
     ports[i].slot = device_index;
     printf("gdl: pad: player %d's controller is %s\n", i + 1, SDL_GameControllerName(gc));
+#ifdef __ANDROID__
+    by_position(gc);
+#endif
     fflush(stdout);
     /* Port 0 is always there for the keyboard; a pad joining it is not a
      * new device. */
@@ -474,6 +553,9 @@ static void open_live_pad(int device_index)
         fprintf(stderr, "gdl: GDL_PAD_LIVE: can't open controller %d: %s\n", device_index, SDL_GetError());
         return;
     }
+#ifdef __ANDROID__
+    by_position(gc);
+#endif
     p = &ports[pad_live_port];
     p->gc = gc;
     p->joy = SDL_JoystickGetDeviceInstanceID(device_index);
