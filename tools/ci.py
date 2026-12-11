@@ -1545,7 +1545,7 @@ PATH_STEPS = [
     ("src/game/mac_crash.c", frozenset({"mac"})),
     ("src/game/*", GAME),
     # Everything else (CMake, include/, src/platform, launcher/, which the
-    # game's start screen also builds, src/recomp, src/update, the decomp
+    # game's start screen also builds, src/update, the decomp
     # pin, ...) is shared: no rule, so ALL.
 ]
 

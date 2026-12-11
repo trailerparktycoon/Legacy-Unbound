@@ -475,21 +475,9 @@ typedef enum _D3DTEXTURESTAGESTATETYPE {
 #define D3DERR_NOTFOUND ((HRESULT)0x88760866)
 
 /* ---- Globals the game's inline D3D code writes (observed) ---- */
-#if GDL_XDK_STATE_PTRS
-/* The 64-bit recompiled build keeps these in the game's own memory, at
- * their original addresses, and points the lane at them there
- * (docs/recomp.md). They start at the lane's own copies. */
-extern DWORD *gdl_d3d_render_state;
-extern DWORD (*gdl_d3d_texture_state)[D3DTSS_MAX];
-extern DWORD *gdl_d3d_dirty_flags;
-#define D3D__RenderState gdl_d3d_render_state
-#define D3D__TextureState gdl_d3d_texture_state
-#define D3D__DirtyFlags (*gdl_d3d_dirty_flags)
-#else
 extern DWORD D3D__RenderState[D3DRS_MAX];
 extern DWORD D3D__TextureState[4][D3DTSS_MAX];
 extern DWORD D3D__DirtyFlags;
-#endif
 
 /* ---- Functions the game calls (docs/platform-api.md, gfx table) ---- */
 HRESULT WINAPI Direct3D_CreateDevice(UINT Adapter, DWORD DeviceType, void *hFocusWindow,

@@ -671,7 +671,7 @@ extern int StartBagFX(float *pos, float speed, intptr_t owner); /* src/game/patc
 >>>
 
 # Widescreen for the game's own view tests in the C builds, as the boot path
-# (wide.c) and gdlrc do: pbProjCalc widens the side planes the game culls
+# (wide.c) does: pbProjCalc widens the side planes the game culls
 # and idles against, and the camera's ten _MBWindowProject calls (screen
 # limits, framing, DiffRate, get_screen_pos) pull x towards the centre
 # (src/game/game_wide.c, docs/pc-settings.md). Without them objects in the

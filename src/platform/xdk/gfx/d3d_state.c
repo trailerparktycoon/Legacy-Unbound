@@ -9,18 +9,9 @@
 /* The globals the game's inline D3D code writes (observed: they sit at
  * 0xD0190 DirtyFlags, 0xD0198 TextureState and 0xD0398 RenderState in the
  * retail image; the game stores to them directly, docs/gfx.md). */
-#if GDL_XDK_STATE_PTRS
-static DWORD lane_render_state[D3DRS_MAX];
-static DWORD lane_texture_state[4][D3DTSS_MAX];
-static DWORD lane_dirty_flags;
-DWORD *gdl_d3d_render_state = lane_render_state;
-DWORD (*gdl_d3d_texture_state)[D3DTSS_MAX] = lane_texture_state;
-DWORD *gdl_d3d_dirty_flags = &lane_dirty_flags;
-#else
 DWORD D3D__RenderState[D3DRS_MAX];
 DWORD D3D__TextureState[4][D3DTSS_MAX];
 DWORD D3D__DirtyFlags;
-#endif
 
 #define F1 0x3F800000u /* 1.0f */
 

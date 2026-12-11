@@ -363,9 +363,7 @@ matters to play, so the boot host widens those tests too (`wide.c`):
 The calls into those two functions (4 and 10 sites) are redirected to
 wrappers; at 4:3 the wrappers change nothing, and `GDL_WIDE_VIEW=0` leaves
 the calls alone, for comparisons. The sites and the arithmetic are in
-`include/gdl_wide.h`, shared with the 64-bit `gdlrc.exe`, which repoints
-the same calls in its C (`src/recomp/rc_wide_x64.c`), and with the
-64-bit C builds (pc64 and the Switch), whose generated copies of
+`include/gdl_wide.h`, shared with the 64-bit C builds (pc64 and the Switch), whose generated copies of
 `pbProjCalc` and the ten callers call into `src/game/game_wide.c`
 (`src/game/patches.txt`; only with `GDL_WIDE_VIEW=1` and never in LAN
 sessions, see below); the planes are

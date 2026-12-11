@@ -1,7 +1,6 @@
 /* Widescreen for the game's own view tests in the C builds (pc64 and the
- * Switch), as src/platform/boot/wide.c does for the boot path and
- * src/recomp/rc_wide_x64.c for gdlrc (docs/pc-settings.md, "What the game
- * counts as on screen"). The generated copies call these (src/game/
+ * Switch), as src/platform/boot/wide.c does for the boot path
+ * (docs/pc-settings.md, "What the game counts as on screen"). The generated copies call these (src/game/
  * patches.txt): pbProjCalc widens the view's side planes, and the camera's
  * ten _MBWindowProject calls go through gdl_wide_window_project in the
  * mb_window.c copy, which pulls x towards the centre. Both are off unless

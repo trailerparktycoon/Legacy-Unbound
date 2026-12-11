@@ -1,6 +1,5 @@
-/* The CPU clock for gdl.nro, as gdlrc.nro sets it (src/recomp/rc_os_nx.c):
- * 1785 MHz, the rate the system's own boost mode uses, while the game runs,
- * and the clock it found at exit. At the stock 1020 MHz busy scenes miss
+/* The CPU clock for gdl.nro: 1785 MHz, the rate the system's own boost
+ * mode uses, while the game runs, and the clock it found at exit. At the stock 1020 MHz busy scenes miss
  * the 33.3 ms frame. cpu_boost = 0 under [switch] in gdl.ini (or
  * GDL_NX_CPU_BOOST=0) leaves the clock alone; GDL_NX_CPU_MHZ picks another
  * rate (up to 1785; 0 is off too). */

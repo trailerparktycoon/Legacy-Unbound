@@ -2,7 +2,7 @@
 
 A homebrew target (devkitPro, libnx) inside this repo: the same CMake
 project, the same platform layer and XDK modules, built for arm64 Horizon
-and packed as NROs. There is no game code in it yet. Testing on a real console follows
+and packed as NROs. Testing on a real console follows
 [switch.md](switch.md).
 
 ## What builds
@@ -12,7 +12,6 @@ and packed as NROs. There is no game code in it yet. Testing on a real console f
 | `build/switch/src/platform/smoke/gdl_smoke.nro` | `src/platform/smoke/smoke.c` | The platform smoke test, below. Boot this one. |
 | `build/switch/gdl.nro` | `src/platform/sdl/main.c`, `src/game/` | The game: the platform layer, then the decomp's `GauntletMain`. Functions without C are stubs that log and stop it (below). |
 | `build/pc64/RelWithDebInfo/gdl.exe` | The same as `gdl.nro`, with `-DGDL_GAME_C=ON` on 64-bit Windows | Not an NRO: `gdl.nro`'s game build on the PC, to reproduce a console run headless (docs/pc64.md). |
-| `build/switch/src/recomp/gdlrc.nro` | `src/recomp/`, with `-DGDL_RECOMP=ON` | The whole game as recompiled C, made from the player's XBE (below). Not built by CI. |
 
 Both are about 6 MB and use libnx's default icon (no game art). The test
 executables of the XDK modules build too, as ELFs only, so CI proves all of
@@ -98,7 +97,7 @@ grey with a light letter, naming the Switch button in that place: the green
 A shows as B, the red B as A (and the blue X as Y, the yellow Y as X, though
 no screen seen so far draws those two). `src/platform/xdk/gfx/button_glyphs.c`
 finds the pictures by a hash of their texels and tells them apart by the
-colour the game's palette gives them, so gdl.nro and gdlrc.nro both get it.
+colour the game's palette gives them.
 `glyphs = xbox` under `[controller]` (or `GDL_GLYPHS=xbox`) keeps the
 originals; on the PC that is the default and `switch` turns it on.
 
@@ -312,39 +311,6 @@ Start it from hbmenu with R held over a game (full memory), or send it with
 `build/ci-switch/switch-stubs/switch_stubs.json` has every stub's original
 address, owner and status, to look the names up.
 
-## The recompiled game (gdlrc.nro)
-
-With `-DGDL_RECOMP=ON` on the configure line (and the player's
-`default.xbe` where `cmake/xbe.cmake` finds it, plus pip capstone for the
-native Python), the build also makes `build/switch/src/recomp/gdlrc.nro`:
-the game's own code recompiled to C (docs/recomp.md), over the same
-platform layer and XDK lanes. Unlike `gdl.nro` it runs the whole game,
-not only what the decomp has matched. It is made from the player's own
-XBE, so it holds game code: keep it on the player's PC and SD card, never
-in git or a release.
-
-```sh
-cmake ... -DGDL_RECOMP=ON          # the Build section's line, plus this
-cmake --build build/switch --target gdlrc_nro --parallel 4
-```
-
-The C for 2,291 functions takes a few minutes with devkitA64. On the
-console it keeps the game's memory in one 256 MB block (`rc_os_nx.c`;
-the Xbox had 64 MB) and reads the game's data from `D:\default.xbe`, the
-disc's own copy, which must be the XBE the build was made from (it
-checks). Its files are laid out as for `gdl.nro` but in a folder of its
-own, `sdmc:/switch/gdlrc/` (`gdl_nx_dir`): `env.txt`, `gdl.log`,
-`exit-state.txt`, `user/` and the crash reports, with `disc/` or
-`gdl.iso`. To share `gdl.nro`'s disc, put
-`GDL_DISC_DIR=sdmc:/switch/gdl/disc` and, since that copy may leave the XBE
-out, `GDL_XBE=sdmc:/switch/gdlrc/default.xbe` in `env.txt`.
-
-gdlrc.nro runs the CPU at 1785 MHz, the system's own boost clock, and puts
-the stock clock back when it exits; at the stock 1020 MHz it can't keep the
-game's 29.4 fps. To turn the boost off, set `cpu_boost = 0` under
-`[switch]` in `sdmc:/switch/gdlrc/user/gdl.ini` (written on the first run),
-or put `GDL_NX_CPU_BOOST=0` in `env.txt`.
-
 ## Frame pacing and the CPU clock (gdl.nro)
 
 The game paces itself to 34 ms a frame (29.4 fps; [pc-settings.md](pc-settings.md),
@@ -356,8 +322,8 @@ worst frame 33.6 ms, none over 34 ms. With `vsync = 0` the same scenes ran
 at 29.2 to 29.4 fps. A `gdl.ini` written by an older build keeps its
 `vsync = 0`; set it to 1 there.
 
-gdl.nro also runs the CPU at 1785 MHz while it runs, as gdlrc.nro does
-(`nx_cpu.c`; `cpu_boost` under `[switch]`, `GDL_NX_CPU_BOOST`,
+gdl.nro runs the CPU at 1785 MHz while it runs, the system's own boost
+clock (`nx_cpu.c`; `cpu_boost` under `[switch]`, `GDL_NX_CPU_BOOST`,
 `GDL_NX_CPU_MHZ`), and puts the clock back at exit. The log says which:
 `gdl: CPU clock 1785 MHz (was 1020)`.
 
@@ -421,28 +387,6 @@ bots in A1 with `interpolate` and the 2x HD pack, frames 1200 to 3000:
 Docked play (a larger picture) wasn't measured. A `gdl.ini` written by an
 older build keeps its `anisotropy = 1`; Options > Graphics > Anisotropic
 Filter changes it (after a restart).
-
-On the PC the same C, under the same limits (`GDL_RC_WINDOW_MB=256`,
-`GDL_RC_STACK_MB=16`), matches the original x86 frame for frame on the
-3,000-frame pad replay. Nothing has run on a console yet. The first runs
-to try, in this order, from hbmenu with R held over a game:
-
-1. `GDL_FIXED_CLOCK=1` and `GDL_FRAMES=600` in `env.txt`: the log should
-   show `recomp: 2278 functions as C`, `fopen` lines for the level files, then `frame 600` and
-   `stop: frame limit`. Keep the fixed clock for now: on the live clock
-   the game's timer callback would run from SDL's timer thread alongside
-   the game's own, which the recompiled C can't do yet (one machine
-   state).
-2. The same with `GDL_PAD_SCRIPT=sdmc:/switch/gdl/replay_pad.txt` (copy
-   `tools/scripts/replay_pad.txt`) and `GDL_FRAMES=3000`: title, menus,
-   character select and the Tower, hands off.
-3. Without `GDL_FRAMES`, with a controller: the face buttons go by
-   position, as for `gdl.nro`.
-
-Bring back `gdl.log`, `exit-state.txt` and any `crash-*.txt`; a crash
-report's offsets map back with
-`aarch64-none-elf-addr2line -f -e build/switch/src/recomp/gdlrc.elf`.
-The `frame N (... s wall)` lines every 600 frames give the speed.
 
 ## Movies (gdl.nro)
 

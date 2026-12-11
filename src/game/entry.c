@@ -46,7 +46,7 @@ void gdl_statehash_write_dump(const char *path, uint64_t frame); /* statehash.c 
 
 /* After every frame (gdl_platform_end_frame): a progress line every 600
  * frames, and GDL_FRAMES stops the run there with exit code 0, so headless
- * runs end on their own as the boot path's and gdlrc's do. GDL_CRASH_TEST=N
+ * runs end on their own as the boot path's do. GDL_CRASH_TEST=N
  * writes to address 8 after frame N, to check the crash report (the
  * smoke test's GDL_SMOKE_CRASH, in the game). */
 static Uint64 start_ms;
@@ -300,7 +300,7 @@ int gdl_game_main(int argc, char **argv)
         void gdl_quick_chat_install(void); /* quick_chat.c */
         gdl_quick_chat_install();
     }
-    /* GDL_VSYNC, as the boot path and gdlrc have it: the swap interval
+    /* GDL_VSYNC, as the boot path has it: the swap interval
      * nearest the game's 34 ms frame and the tick count shaped to it. Off,
      * the swap interval stays as gdl_platform_init set it. */
     if (gdl_config.vsync)

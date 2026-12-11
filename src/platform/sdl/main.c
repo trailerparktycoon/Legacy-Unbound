@@ -136,8 +136,7 @@ int main(int argc, char **argv)
 #endif
 #ifdef __SWITCH__
     /* GDL_NAME=value arguments (nxlink passes them after the NRO) win over
-     * env.txt, as gdlrc.nro's do (src/recomp/rc_host.c), so a test run
-     * needn't touch the player's env.txt. */
+     * env.txt, so a test run needn't touch the player's env.txt. */
     for (int i = 1; i < argc; i++) {
         char *eq = argv[i] ? strchr(argv[i], '=') : NULL;
         if (eq && strncmp(argv[i], "GDL_", 4) == 0) {

@@ -30,14 +30,6 @@ typedef struct { void *lane; uint32_t va, size; } Redirect;
 extern const struct { uint32_t count; Redirect r[1]; } gdl_redirects;
 char gdl_redirect_none[1];  /* /ALTERNATENAME target: no lane variable */
 
-/* The recompiled game code (GDL_RECOMP build option, docs/recomp.md)
- * patches itself in here; without it the name falls back to a no-op. */
-void gdl_recomp_install(void);
-void gdl_recomp_none(void) {}
-#pragma comment(linker, "/ALTERNATENAME:_gdl_recomp_install=_gdl_recomp_none")
-void gdl_recomp_dump(void);
-#pragma comment(linker, "/ALTERNATENAME:_gdl_recomp_dump=_gdl_recomp_none")
-
 enum { SRC_STUB, SRC_LANE, SRC_GLUE, SRC_HOST };
 static const char *const src_names[] = {"stub", "lane", "glue", "host"};
 
@@ -413,7 +405,6 @@ void gdl_boot_exit(int code, const char *why)
     gdl_boot_log("stop: %s after %u frames (exit %d)", why, frames, code);
     profile_dump();
     frame_stats_dump();
-    gdl_recomp_dump();
     if (wav)
         wav_header();
     dump_stubs();
@@ -855,8 +846,6 @@ __declspec(dllexport) int __stdcall gdl_host_main(const GdlBootInfo *bi)
     AddVectoredExceptionHandler(1, on_exception);
     if ((gdl_config.aspect > 0.0f || gdl_config.aspect_auto) && env_uint("GDL_WIDE_VIEW", 1))
         gdl_wide_install();
-    /* After the call-site patches above, which the C picks up. */
-    gdl_recomp_install();
     install_hooks(getenv("GDL_HOOK"));
 
     /* The Xbox ran main on a thread XAPI made; a big stack, like its. */

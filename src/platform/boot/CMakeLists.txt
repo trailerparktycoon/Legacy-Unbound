@@ -58,40 +58,6 @@ set_target_properties(gdl_boot PROPERTIES OUTPUT_NAME gdlhost)
 target_link_libraries(gdl_boot PRIVATE ${GDL_BOOT_XDK_LIBS} gdl_platform
   ${GDL_FUNCTIONAL_LIBS} legacy_stdio_definitions user32 winmm)
 
-# The game's functions recompiled to C (docs/recomp.md), generated from the
-# player's default.xbe under build/<dir>/recomp and never committed. With
-# the option on, GDL_RECOMP=1 at run time swaps the C in.
-if(GDL_RECOMP)
-  set(GDL_RECOMP_DIR "${CMAKE_BINARY_DIR}/recomp")
-  set(GDL_RECOMP_GEN "${PROJECT_SOURCE_DIR}/tools/scripts/gen_recomp.py")
-  set(GDL_RECOMP_JOBS 32)
-  set(GDL_RECOMP_OUT "${GDL_RECOMP_DIR}/rc_table.c" "${GDL_RECOMP_DIR}/rc_decls.h")
-  math(EXPR _last "${GDL_RECOMP_JOBS} - 1")
-  foreach(n RANGE ${_last})
-    if(n LESS 10)
-      set(n "0${n}")
-    endif()
-    list(APPEND GDL_RECOMP_OUT "${GDL_RECOMP_DIR}/rc_gen_${n}.c")
-  endforeach()
-  add_custom_command(
-    OUTPUT ${GDL_RECOMP_OUT}
-    COMMAND ${GDL_PY} "${GDL_RECOMP_GEN}" --out "${GDL_RECOMP_DIR}" --xbe "${GDL_XBE}"
-            --jobs ${GDL_RECOMP_JOBS}
-    DEPENDS "${GDL_XBE}" "${GDL_RECOMP_GEN}" "${GDL_BOOT_GEN}"
-            "${GDL_DECOMP}/config/xbox/symbols.txt"
-            "${CMAKE_CURRENT_SOURCE_DIR}/symbols_fix.txt"
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-    COMMENT "gen_recomp: the game's functions as C"
-    VERBATIM)
-  set(_rc "${PROJECT_SOURCE_DIR}/src/recomp")
-  add_library(gdl_recomp STATIC "${_rc}/rc.c" "${_rc}/rc_win32.c" ${GDL_RECOMP_OUT})
-  target_include_directories(gdl_recomp PRIVATE "${_rc}" "${GDL_RECOMP_DIR}")
-  # Generated code: unused locals and labels are the norm.
-  target_compile_options(gdl_recomp PRIVATE /O2 /W0 /bigobj /MP)
-  target_link_libraries(gdl_boot PRIVATE gdl_recomp)
-  # The installer is reached only by its /ALTERNATENAME'd name.
-  target_link_options(gdl_boot PRIVATE /INCLUDE:_gdl_recomp_install)
-endif()
 # Generated stubs and the table are data and code without SAFESEH records.
 target_link_options(gdl_boot PRIVATE /SAFESEH:NO)
 target_compile_definitions(gdl_boot PRIVATE _CRT_SECURE_NO_WARNINGS SDL_MAIN_HANDLED)

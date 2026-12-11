@@ -1,7 +1,7 @@
 /* Widescreen for the game's own view tests: what the Win32 boot path
- * (src/platform/boot/wide.c) and the 64-bit recompiled host
- * (src/recomp/rc_wide_x64.c) share. Addresses are the game's; see wide.c
- * for why these calls are wrapped.
+ * (src/platform/boot/wide.c) and the C builds (src/game/game_wide.c)
+ * share. Addresses are the game's; see wide.c for why these calls are
+ * wrapped.
  *
  * The arithmetic is done in double with + - * / and sqrt only, which give
  * the same bits on the x87 at the game's 53-bit precision and on SSE2, so

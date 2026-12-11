@@ -19,4 +19,3 @@
 - [pc64.md](pc64.md): the Switch's game build (gdl.nro's C) on 64-bit Windows, to reproduce Switch runs headless on the PC
 - [data-at-runtime.md](data-at-runtime.md): building without the decomp's data units, and GDL_DATA_AT_RUNTIME: release builds with no game values, filled from default.xbe at start-up
 - [functional-c-experiment.md](functional-c-experiment.md): functional C for 19 C runtime routines and the x87 math (sin, cos, acos, fmod) on the boot path, checked against the originals; rate and pitfalls
-- [recomp.md](recomp.md): static recompilation of the game's x86 to C, checked against the original; Switch plan and estimate

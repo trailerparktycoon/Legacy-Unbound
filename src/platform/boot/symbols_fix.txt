@@ -49,6 +49,6 @@ _XDEVICE_TYPE_GAMEPAD_TABLE = .XPP&Dat:0x00BF2740; // type:object size:0xC scope
 //
 // 0x9F190 is inside an instruction (the fmul at 0x9F18E) of the unnamed
 // 3x3 matrix times vector function at 0x9F150, which runs to its ret at
-// 0x9F1A2. As a function start it cut that one short for the lifter
-// (docs/recomp.md), so it is no function here.
+// 0x9F1A2. As a function start it would cut that one short, so it is no
+// function here.
 _WorldZ = .text:0x0009F190; // type:object size:0x0 scope:global conf:manual area:game

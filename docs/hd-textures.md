@@ -34,8 +34,7 @@ from it in `disc` (the folder when both are there).
    settings folder: copy the `switch` folder inside `switch-sd` to the root
    of the SD card (**Open the folder** shows it), or, with the card in the
    PC, click **Copy to E:**. The game finds
-   `sdmc:/switch/gdl/hd-textures.gtp` by itself. For `gdlrc.nro`, put it in
-   `sdmc:/switch/gdlrc/` too, or set `hd_textures` to its path.
+   `sdmc:/switch/gdl/hd-textures.gtp` by itself.
 
 Each texture goes through the upscaler model the port picked for it
 (below). Players choose only the **Style** at the top of the page:

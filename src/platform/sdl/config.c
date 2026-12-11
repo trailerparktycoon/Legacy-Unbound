@@ -104,8 +104,8 @@ static const Setting settings[] = {
      "1 = play the game's movies (intro, attract, level and ending), 0 = skip them (LAN games too: any player's button skips one for all)"},
     {"GDL_VOLUME", "audio", "volume", "100", "master volume, 0-100"},
 #ifdef __SWITCH__
-    /* Read by gdl.nro (src/platform/switch/nx_cpu.c) and gdlrc.nro
-     * (src/recomp/rc_os_nx.c); GDL_NX_CPU_MHZ overrides. */
+    /* Read by gdl.nro (src/platform/switch/nx_cpu.c); GDL_NX_CPU_MHZ
+     * overrides. */
     {"GDL_NX_CPU_BOOST", "switch", "cpu_boost", "1",
      "1 = run the CPU at 1785 MHz while the game runs (the stock clock is back at exit);\n"
      "# 0 = the stock clock, which is too slow for full speed today"},

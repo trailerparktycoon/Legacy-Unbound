@@ -16,8 +16,8 @@ extern "C" {
 #define GDL_NX_RESUME 2u /* woke from sleep */
 #define GDL_NX_MODE 4u   /* docked or undocked: read gdl_nx_docked */
 
-/* The NRO's folder on the SD card, "sdmc:/switch/gdl" unless the
- * program defines gdl_nx_dir itself, and a path in it ("/gdl.log"). */
+/* The NRO's folder on the SD card, "sdmc:/switch/gdl", and a path in it
+ * ("/gdl.log"). */
 extern const char gdl_nx_dir[];
 const char *gdl_nx_path(const char *leaf);
 

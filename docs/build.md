@@ -213,15 +213,9 @@ each has its own build folder and doc.
 | Build | Configure | Doc |
 | --- | --- | --- |
 | Linux and the Steam Deck (`gdl`, `gdl-launcher`, a `.tar.gz`) | `-DGDL_GAME_C=ON -DGDL_DATA_AT_RUNTIME=ON` on Linux or WSL; `tools/scripts/linux_sysroot.py --configure` for a playable one without sudo | [linux.md](linux.md) |
-| `gdlrc.nro`: the game's x86 recompiled to C, on the Switch | `-DGDL_RECOMP=ON` on the Switch line | [recomp.md](recomp.md) |
-| `gdlrc.exe`: the recompiled game on 64-bit Windows | `-A x64 -DGDL_RECOMP=ON`, target `gdlrc` | [recomp.md](recomp.md#64-bit-windows-gdlrcexe) |
-| Win32 boot path with the recompiled C | `-A Win32 -DGDL_RECOMP=ON` | [recomp.md](recomp.md#on-the-win32-boot-path) |
 | Functional C on the boot path | `-DGDL_FUNCTIONAL_C=ON` | [functional-c-experiment.md](functional-c-experiment.md) |
 | Against another gdl-decomp checkout | `-DGDL_DECOMP_DIR=<path>` | `CMakeLists.txt` |
 | A release (version, update mode, `tools/release.py`) | `-DGDL_VERSION=<version>` on the pc64, Switch and Linux lines | [updater.md](updater.md#releasing) |
-
-`gdlrc.nro` and `gdlrc.exe` are made from your own `default.xbe`, so they
-contain game code: keep them on your PC and SD card, and never share them.
 
 Headless runs, level warps and pad recordings for testing are in
 [autorun.md](autorun.md). LAN play's settings and how it works are in
@@ -236,7 +230,6 @@ rest.
 | `decomp/` | gdl-decomp submodule | pinned commit |
 | `src/game/` | Port game layer (the decomp's C on the Switch and pc64) | yes |
 | `src/platform/` | SDL2 platform layer, GL renderer, XDK replacements, boot path, Switch | yes |
-| `src/recomp/` | The recompiled build (`gdlrc`) | yes |
 | `launcher/` | The PC launcher | yes |
 | `include/` | Shared headers | yes |
 | `tools/scripts/` | Build generators and helper scripts | yes |

@@ -96,14 +96,10 @@ GDL_XDK_SIZE(LARGE_INTEGER, 8);
 GDL_XDK_SIZE(RECT, 16);
 
 /* Memory for objects the game reads itself (D3D resources and their data,
- * DirectSound buffers): the lanes allocate those here. Plain calloc and
- * free, unless a host that keeps the game's memory in a window of its own
- * (the 64-bit recompiled build, docs/recomp.md) sets the hooks so the game
- * can reach them by 32-bit address. */
+ * DirectSound buffers): the lanes allocate those here, with plain calloc
+ * and free. */
 void *gdl_xdk_calloc(size_t count, size_t size);
 void gdl_xdk_free(void *p);
-extern void *(*gdl_xdk_calloc_hook)(size_t count, size_t size);
-extern void (*gdl_xdk_free_hook)(void *p);
 
 #ifdef __cplusplus
 }

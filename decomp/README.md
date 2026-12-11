@@ -1,8 +1,9 @@
 # gdl-decomp
 
-Non-matching decompilation (or static-recompilation hybrid) of
-**Gauntlet Dark Legacy** (Midway, 2001). The Xbox release, with its
-`shell3D.pdb`, is the primary reference; GameCube is secondary.
+Decompilation of **Gauntlet Dark Legacy** (Midway, 2001) to C source:
+functions match the original byte for byte where they can, and the rest
+behave the same. The Xbox release, with its `shell3D.pdb`, is the
+primary reference; GameCube is secondary.
 The native port lives in **gdl-port**, which pins this repo as a submodule.
 
 No game code, executables, debug symbols or assets are in this repository.

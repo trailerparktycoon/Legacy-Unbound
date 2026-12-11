@@ -19,7 +19,7 @@ first, and a dump of that frame names the field.
 On the PC they are environment variables. On the Switch they go in
 `env.txt` or, better for a test, after the NRO on nxlink's command line
 (`nxlink -s gdl.nro GDL_STATEHASH=sdmc:/switch/gdl/statehash.txt`):
-`GDL_NAME=value` arguments win over `env.txt`, as gdlrc's do.
+`GDL_NAME=value` arguments win over `env.txt`.
 
 A line looks like
 

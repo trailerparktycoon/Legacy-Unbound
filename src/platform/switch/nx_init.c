@@ -28,9 +28,8 @@
 #include <unistd.h>
 
 
-/* The NRO's folder on the SD card. gdlrc.nro (src/recomp) has its own,
- * sdmc:/switch/gdlrc, by defining this itself. */
-__attribute__((weak)) const char gdl_nx_dir[] = "sdmc:/switch/gdl";
+/* The NRO's folder on the SD card. */
+const char gdl_nx_dir[] = "sdmc:/switch/gdl";
 
 /* gdl_nx_dir plus leaf, in one of a few buffers so a call can use two. */
 /* The process's memory in use and its limit (the heap included). */

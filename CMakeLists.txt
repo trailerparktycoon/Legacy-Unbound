@@ -54,13 +54,6 @@ option(GDL_FETCH_SDL2 "Always build SDL2 from source instead of using an install
 # x86 for every function the decomp hasn't matched; ON makes the boot path
 # use src/functional's C for the functions it lists instead.
 option(GDL_FUNCTIONAL_C "Boot path: replace the original asm of src/functional's functions with their C" OFF)
-# The game's x86 recompiled to C (docs/recomp.md): linked into the Win32
-# boot path's gdlhost.dll, and on 64-bit Windows built as gdlrc.exe over
-# the lanes, which then keep the D3D state shadows in the game's memory.
-option(GDL_RECOMP "Build the recompiled game code (needs the player's default.xbe)" OFF)
-if(GDL_RECOMP AND NOT GDL_PTR32)
-  add_compile_definitions(GDL_XDK_STATE_PTRS=1)
-endif()
 # The Switch's game build on 64-bit Windows (docs/pc64.md): gdl.exe links the
 # decomp's C, the generated stubs and src/game exactly as gdl.nro does, over
 # the PC platform layer, so a gdl.nro crash can be reproduced headless on the
@@ -312,7 +305,6 @@ foreach(mod IN LISTS GDL_XDK_MODULES)
   list(APPEND GDL_BOOT_XDK_LIBS gdl_xdk_${mod})
 endforeach()
 add_subdirectory(src/platform/boot)
-add_subdirectory(src/recomp)
 
 if(GDL_ANDROID)
   # SDLActivity loads libmain.so and calls its SDL_main (SDL_main.h

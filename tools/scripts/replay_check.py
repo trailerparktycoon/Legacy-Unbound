@@ -7,9 +7,9 @@
 
 Two --exe paths compare two builds instead (run 0 the first, run 1 the
 second, and so on), such as GDL_FUNCTIONAL_C OFF against ON. --alt-env
-sets variables for the odd runs only, such as GDL_RECOMP=1 to compare the
-recompiled C against the original x86 in one build. --log-ignore drops log
-lines that are expected to differ between them, such as the import counts.
+sets variables for the odd runs only, to compare two settings in one
+build. --log-ignore drops log lines that are expected to differ between
+them.
 
 Each run is headless with the fixed clock, in its own folder under --out
 with an empty user folder (so saves and options from one run can't reach
@@ -101,7 +101,7 @@ def main():
     ap.add_argument("--env", nargs="+", metavar="NAME=VALUE",
                     help="environment for every run, e.g. GDL_ASPECT=16:9")
     ap.add_argument("--alt-env", nargs="+", metavar="NAME=VALUE",
-                    help="environment for the odd runs only, e.g. GDL_RECOMP=1")
+                    help="environment for the odd runs only, e.g. GDL_WIDE_VIEW=0")
     args = ap.parse_args()
     if os.path.realpath(args.out).startswith(os.path.realpath(decomp_dir())):
         sys.exit("replay_check: --out must not be inside decomp/")

@@ -1,6 +1,6 @@
 /* The player's default.xbe at run time: its headers and sections, by game
- * address, for code that needs the game's own bytes (the recompiled C's
- * memory window, src/recomp/rc_x64.c; the decomp C's data on the Switch).
+ * address, for code that needs the game's own bytes (the decomp C's data
+ * filled at start-up, src/game/datafill.c).
  * src/platform/xbe.c. Nothing of the game is in the port; this reads the
  * player's copy. */
 #ifndef GDL_XBE_H
