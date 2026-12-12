@@ -1,7 +1,8 @@
 package main
 
-// The two endpoints. Everything else is 404; there is no way to list or
-// read reports over HTTP.
+// The two report endpoints, the invite page and cross-save's (sync.go).
+// Everything else is 404; there is no way to list or read reports over
+// HTTP.
 //
 //	GET  /v1/challenge  {"challenge","bits","expires"}
 //	POST /v1/report     X-LU-Challenge, X-LU-Nonce; body: a bundle -> {"code"}
@@ -32,6 +33,7 @@ type Server struct {
 	ChalRates  *Rates
 	RepRates   *Rates
 	Global     Daily
+	Sync       *Sync // cross-save; nil: off
 	enabled    atomic.Bool
 	slots      chan struct{}
 	accepted   atomic.Int64
@@ -74,7 +76,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/join/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		s.join(w, r) // invite links: not reports, so on while reports are off
 	case r.URL.Path == "/v1/challenge" && r.Method == http.MethodGet:
-		if !s.Enabled() {
+		// The same proof of work for reports and cross-save uploads.
+		if !s.Enabled() && (s.Sync == nil || !s.Sync.Enabled()) {
 			fail(w, 503, "reports are off")
 			return
 		}
@@ -86,6 +89,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.report(w, r)
 	default:
+		if s.Sync != nil && s.Sync.Serve(w, r, s) {
+			return
+		}
 		fail(w, 404, "not found")
 	}
 }

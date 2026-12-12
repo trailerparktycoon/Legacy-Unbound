@@ -1241,10 +1241,13 @@ def self_test():
             assert m, "%s defines no %s" % (rel, name)
             return m.group(1)
         assert define("launcher/lc_update.h", "LC_MAC_ASSET") == MAC_ZIP
-        with open(os.path.join(ROOT, "android", "app", "build.gradle"), encoding="utf-8") as f:
-            gradle = f.read()
-        for n, rel in LICENCES.items():
-            assert '"%s": "%s"' % (n, rel) in gradle, "android/app/build.gradle's licences lack %s" % n
+        # The public tree has no android/.
+        gradle = os.path.join(ROOT, "android", "app", "build.gradle")
+        if os.path.exists(gradle):
+            with open(gradle, encoding="utf-8") as f:
+                gradle = f.read()
+            for n, rel in LICENCES.items():
+                assert '"%s": "%s"' % (n, rel) in gradle, "android/app/build.gradle's licences lack %s" % n
         assert define("launcher/lc_update.h", "LC_MAC_APP") == MAC_APP
         assert define("launcher/lc_update.h", "LC_WIN_ASSET") == WIN_ZIP
         assert define("launcher/lc_update.h", "LC_WIN_TOP") == WIN_TOP

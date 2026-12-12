@@ -228,6 +228,13 @@ static const Setting settings[] = {
     {"GDL_REPORT_URL", "report", "url", "",
      "where Report a problem sends: empty = the project's report service; off = never\n"
      "# send (the report is saved in this folder instead); or the service's https URL"},
+    /* Cross-save (docs/cross-save.md): Saves > Sync. */
+    {"GDL_SYNC_KEY", "sync", "key", "",
+     "your sync key, made by Saves > Sync > Turn on sync; empty = sync off. Anyone with\n"
+     "# it can read and replace your saves: never share it"},
+    {"GDL_SYNC_URL", "sync", "url", "",
+     "where Upload, Download and Sync go: empty = the project's service (or the report\n"
+     "# service's url above); off = never"},
 };
 #define NSETTINGS (sizeof(settings) / sizeof(settings[0]))
 

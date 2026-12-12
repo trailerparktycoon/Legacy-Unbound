@@ -7,12 +7,14 @@
 //
 //	gdl-report                          serve on 127.0.0.1:8475
 //	gdl-report -prune                   delete reports older than -keep-days, then exit
+//	gdl-report -prune-sync              delete cross-save items past their life, then exit
 //
 // The config file (-config) is re-read on SIGHUP and every minute:
 //
-//	{"enabled": true, "digest_minutes": 60, "abuse_per_day": 100, "github": true}
+//	{"enabled": true, "digest_minutes": 60, "abuse_per_day": 100, "github": true, "sync_enabled": true}
 //
-// enabled false turns both endpoints off (503); so does stopping the unit.
+// enabled false turns both report endpoints off (503); sync_enabled false
+// turns cross-save off (sync.go); stopping the unit stops all of it.
 package main
 
 import (
@@ -36,11 +38,12 @@ type Config struct {
 	DigestMinutes int  `json:"digest_minutes"`
 	AbusePerDay   int  `json:"abuse_per_day"`
 	GitHub        bool `json:"github"`
+	SyncEnabled   bool `json:"sync_enabled"`
 }
 
 // DefaultConfig: on, hourly digests, warn past 100 a day, poll GitHub.
 func DefaultConfig() Config {
-	return Config{Enabled: true, DigestMinutes: 60, AbusePerDay: 100, GitHub: true}
+	return Config{Enabled: true, DigestMinutes: 60, AbusePerDay: 100, GitHub: true, SyncEnabled: true}
 }
 
 // LoadConfig reads path; a missing file is the defaults.
@@ -88,7 +91,31 @@ func main() {
 	flag.IntVar(&lim.ReportsDay, "reports-per-day", lim.ReportsDay, "reports an address may send a day")
 	flag.IntVar(&lim.GlobalDay, "global-per-day", lim.GlobalDay, "reports accepted from everyone a UTC day")
 	flag.IntVar(&lim.Uploads, "uploads", lim.Uploads, "uploads at once")
+	sl := DefaultSyncLimits()
+	syncDir := flag.String("sync-dir", "", "folder for cross-save's saves (empty: <-state>/sync)")
+	pruneSync := flag.Bool("prune-sync", false, "delete cross-save items past their life, then exit")
+	flag.IntVar(&sl.UploadsHour, "sync-uploads-per-hour", sl.UploadsHour, "one-off uploads and new sync keys an address may make an hour")
+	flag.IntVar(&sl.UploadsDay, "sync-uploads-per-day", sl.UploadsDay, "and a day")
+	flag.IntVar(&sl.OnceDay, "sync-global-per-day", sl.OnceDay, "one-off uploads from everyone a UTC day")
+	flag.IntVar(&sl.PushesDay, "sync-pushes-per-day", sl.PushesDay, "pushes to one sync key a UTC day")
+	flag.IntVar(&sl.PullsDay, "sync-pulls-per-day", sl.PullsDay, "pulls of one sync key a UTC day")
+	flag.IntVar(&sl.WrongHour, "sync-wrong-per-hour", sl.WrongHour, "wrong codes an address may try an hour before its lockout")
+	flag.DurationVar(&sl.Lockout, "sync-lockout", sl.Lockout, "how long an address with too many wrong codes is shut out")
+	onceMB := flag.Int64("sync-once-cap-mb", sl.OnceCap>>20, "MB of one-off saves stored at most")
+	keysMB := flag.Int64("sync-keys-cap-mb", sl.KeysCap>>20, "MB of sync keys' saves stored at most")
 	flag.Parse()
+	sl.OnceCap, sl.KeysCap = *onceMB<<20, *keysMB<<20
+	if *syncDir == "" {
+		*syncDir = filepath.Join(*state, "sync")
+	}
+	if *pruneSync {
+		n, err := PruneSync(*syncDir, sl, time.Now())
+		if err != nil {
+			log.Fatalf("gdl-report: prune-sync: %v", err)
+		}
+		fmt.Printf("gdl-report: deleted %d cross-save items past their life\n", n)
+		return
+	}
 	if *dir == "" {
 		*dir = filepath.Join(*state, "reports")
 	}
@@ -121,6 +148,12 @@ func main() {
 	al.AbuseDay = func() int { return current().AbusePerDay }
 	s := NewServer(lim, st, al, time.Now)
 	s.SetEnabled(cfg.Enabled)
+	sy, err := OpenSync(*syncDir, sl, al, time.Now)
+	if err != nil {
+		log.Fatalf("gdl-report: the cross-save folder: %v", err)
+	}
+	sy.SetEnabled(cfg.SyncEnabled)
+	s.Sync = sy
 	poll := &Poller{API: *ghAPI, Repo: *ghRepo, Client: &http.Client{Timeout: 20 * time.Second}, Alert: al, Now: time.Now}
 
 	reload := func() {
@@ -134,9 +167,10 @@ func main() {
 		cfg = c
 		cmu.Unlock()
 		s.SetEnabled(c.Enabled)
+		sy.SetEnabled(c.SyncEnabled)
 		if changed {
 			log.Printf("gdl-report: config: enabled %v, digest every %d minutes, abuse warning past %d a day, "+
-				"GitHub %v", c.Enabled, c.DigestMinutes, c.AbusePerDay, c.GitHub)
+				"GitHub %v, cross-save %v", c.Enabled, c.DigestMinutes, c.AbusePerDay, c.GitHub, c.SyncEnabled)
 		}
 	}
 	hup := make(chan os.Signal, 1)
@@ -153,8 +187,12 @@ func main() {
 				if now.Sub(lastMinute) >= time.Minute {
 					reload()
 					s.Sweep()
+					sy.Sweep()
 					if err := st.Recount(); err != nil {
 						log.Printf("gdl-report: counting the store: %v", err)
+					}
+					if err := sy.Recount(); err != nil {
+						log.Printf("gdl-report: counting the cross-save store: %v", err)
 					}
 					lastMinute = now
 				}

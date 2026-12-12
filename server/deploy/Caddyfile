@@ -16,6 +16,26 @@
 }
 
 legacy-unbound.duckdns.org {
+	# Cross-save (server/report/sync.go): a .lus saves file is at most
+	# about 86 KB, so 128 KB. Caddy tries these longer paths before /v1/*.
+	handle /v1/sync* {
+		request_body {
+			max_size 128KB
+		}
+		reverse_proxy 127.0.0.1:8475
+	}
+	handle /v1/key/* {
+		request_body {
+			max_size 128KB
+		}
+		reverse_proxy 127.0.0.1:8475
+	}
+	handle /v1/pair* {
+		request_body {
+			max_size 128KB
+		}
+		reverse_proxy 127.0.0.1:8475
+	}
 	handle /v1/* {
 		request_body {
 			max_size 2MB

@@ -23,6 +23,7 @@ docs; call it "the Oracle VM".
 | `relay_summary.py` | A week of the hourly counts in a few lines |
 | `deploy_report.py`, `gdl-report.service`, `Caddyfile` | The report service (`server/report`) behind Caddy for HTTPS, on the same VM |
 | `gdl-report-prune.service`, `.timer` | Deletes reports older than 9 days, daily (30 with the backups) |
+| `gdl-report-sync-prune.service`, `.timer` | Deletes cross-save codes and sync keys past their life, hourly |
 | `report_notify.py`, `gdl-report-notify.service`, `.timer` | Sends the report service's alerts to `gdl-relay-alerts`, every minute |
 | `report_get.py` | Fetches and unpacks one private report, or lists the recent ones |
 
@@ -157,7 +158,7 @@ balancer, so still Always Free.
 - **Kill switch**: `/etc/gdl-report/config.json`:
 
   ```json
-  {"enabled": true, "digest_minutes": 60, "abuse_per_day": 100, "github": true}
+  {"enabled": true, "digest_minutes": 60, "abuse_per_day": 100, "github": true, "sync_enabled": true}
   ```
 
   `"enabled": false` and `sudo systemctl reload gdl-report` (or wait a
@@ -183,6 +184,29 @@ balancer, so still Always Free.
   deploy_report.py.
   At most a mail an hour plus a warning a day stays well inside the 1,000
   free mails a month.
+
+- **Cross-save** (`server/report/sync.go`, docs/cross-save.md): saves
+  between a player's devices as the game's `.lus` file, at most 128 KB
+  (Caddy's limit for `/v1/sync*`, `/v1/key/*` and `/v1/pair*`). A one-off
+  upload (`POST /v1/sync`, with the reports' proof of work) answers an
+  8-symbol code, good for 72 hours or 10 downloads (`GET` or `DELETE
+  /v1/sync/<code>`). A sync key is 20 symbols the game makes: `PUT
+  /v1/key/<key>` with `If-Match: <revision>` (409 and the server's copy
+  when stale), `GET`, `DELETE`; it lasts 90 days from its last push or
+  pull. `POST /v1/pair` (proof of work) gives a 10-minute, one-use code
+  that `GET /v1/pair/<code>` turns back into the key, held in memory only.
+  Each bundle is stored AES-256-GCM-encrypted under a key derived from its
+  code or sync key (HKDF-SHA256), in a file named by a SHA-256 of it, in
+  `/var/lib/gdl-report/sync/{once,keys}`; the codes and keys themselves are
+  never stored or logged, so neither the server nor its backups can read
+  them. Limits (flags `-sync-*`, in memory only): 5 uploads (one-off or a
+  new key) an hour and 20 a day per address, 2,000 one-off uploads a UTC
+  day from everyone, 30 pushes and 60 pulls a key a day, 10 wrong codes an
+  hour per address then an hour's lockout, 500 MB of one-off saves and
+  1 GB of keys' saves (then 507). A cap reached mails a warning once a
+  day. `"sync_enabled": false` in config.json turns cross-save off (503)
+  and leaves reports alone. `gdl-report-sync-prune.timer` deletes expired
+  items hourly.
 
 Deploying (after deploy_relay.py, with the OCI CLI's Python so it can look
 up the topic):

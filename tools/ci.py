@@ -213,18 +213,22 @@ def step_lint():
     return None
 
 
-# The issue forms' labeller (.github/workflows/issue-labels.yml): in the
-# public tree's own .github/, and here in the export's overlay.
-LABELS = os.path.join(ROOT, "tools", "publish", "public", ".github", "scripts", "issue_labels.py")
-if not os.path.exists(LABELS):
-    LABELS = os.path.join(ROOT, ".github", "scripts", "issue_labels.py")
+# The issue forms' labeller (.github/workflows/issue-labels.yml) and the
+# pull requests' contribution check (contrib.yml): in the public tree's own
+# .github/, and here in the export's overlay.
+GH_SCRIPTS = os.path.join(ROOT, "tools", "publish", "public", ".github", "scripts")
+if not os.path.isdir(GH_SCRIPTS):
+    GH_SCRIPTS = os.path.join(ROOT, ".github", "scripts")
 
 
 def step_unit():
-    """Unit tests: the issue labeller (stdlib; it never connects)."""
-    p = run([sys.executable, LABELS, "--self-test"])
+    """Unit tests: the issue labeller and the contribution check (stdlib; they never connect)."""
+    p = run([sys.executable, os.path.join(GH_SCRIPTS, "issue_labels.py"), "--self-test"])
     if p.returncode or "issue_labels: PASS" not in p.stdout:
         return "the issue labeller's self-test failed"
+    p = run([sys.executable, os.path.join(GH_SCRIPTS, "contrib_check.py"), "--self-test"])
+    if p.returncode or "contrib_check: PASS" not in p.stdout:
+        return "the contribution check's self-test failed"
     return None
 
 

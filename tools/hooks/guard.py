@@ -96,6 +96,10 @@ BYLINE_RE = re.compile(_w(r"projects-(attri", r"bution)|github_(lo", r"gin)|Requ
 # An assistant named as co-author is fine in a commit message trailer; a
 # session link is not.
 TRAILER_OK = re.compile(_w(r"^co-authored-by: c[l]", r"aude[^<]*<noreply@anthr", r"[o]pic\.com>\s*$"), re.I)
+# A contributor's sign-off (CONTRIBUTING.md) and a co-author line may carry
+# any email, in a commit message trailer only; every other check still runs
+# on the line.
+TRAILER_EMAIL = re.compile(r"^(signed-off-by|co-authored-by):[^<>]*<[^<>@\s]+@[^<>\s]+>$", re.I)
 
 problems = []
 
@@ -148,6 +152,8 @@ EXTRA = []
 def scan_line(where, line, trailer_ok=False, emails=True):
     if trailer_ok and TRAILER_OK.match(line.strip()):
         return
+    if trailer_ok and TRAILER_EMAIL.match(line.strip()):
+        emails = False
     # "README.md:12", or "<sha>:README.md:12" from scan_commit
     ok = WORD_OK.get(COMMIT_PREFIX.sub("", where).rsplit(":", 1)[0] if ":" in where else None, ())
     for i, r in enumerate(WORD_RES):

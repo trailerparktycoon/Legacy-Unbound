@@ -240,9 +240,10 @@ rest.
 
 ## Contributing
 
-For now the project takes issues, not pull requests:
-[CONTRIBUTING.md](../CONTRIBUTING.md) says how to report a problem and the
-rules for anything you build or share. To build it yourself, follow this page
+Issues and pull requests are both welcome:
+[CONTRIBUTING.md](../CONTRIBUTING.md) says how to report a problem, what
+changes we take, how an accepted pull request lands, and the rules for
+anything you build or share. To build it yourself, follow this page
 (Windows and the Switch) or [linux.md](linux.md).
 
 Once per clone, enable the hooks that keep personal details and game files

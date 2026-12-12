@@ -17,6 +17,7 @@
 #include "ui_icon.h"
 #include "ui_notes.h"
 #include "ui_report.h"
+#include "ui_saves.h"
 #include "ui_scene.h"
 
 #include <SDL.h>
@@ -120,6 +121,10 @@ enum {
     ID_RV_PICK_CLOSE,
     ID_UPDATE,
     ID_PORTABLE,
+    ID_SAVES_EXPORT,
+    ID_SAVES_IMPORT,
+    ID_SAVES_RESTORE,
+    ID_SAVES_FOLDER,
     ID_NAV = 100,    /* + page */
     ID_DROP = 200,   /* + graphics row */
     ID_OPTION = 300, /* + choice */
@@ -266,9 +271,12 @@ static struct {
     int rv_picking, rv_group, rv_pick_page, rv_pick_first;
     /* "Report a problem" (docs/report.md): its pages over the window. */
     int report_on, report_opened;
+    /* "Saves" (docs/cross-save.md): its pages over the window. */
+    int saves_on;
 } st;
 
 static UiReport report;
+static UiSaves saves;
 
 static Hit hits[MAX_HITS], last_hits[MAX_HITS];
 static int nhits, nlast_hits;
@@ -883,8 +891,95 @@ static void page_home(UiCanvas *c)
     /* For when the game won't start, or went wrong: the same steps as the
      * game's own (launcher/ui_report.c). */
     y += 62 + 16;
-    w = button_w(c, "Report a problem", 13, 32);
+    w = button_w(c, "Report a problem", 13, 24);
     button(c, ID_REPORT, x, y, w, 34, "Report a problem", 0, 13);
+    /* Moving saves between devices (docs/cross-save.md): the same pages as
+     * the game's start screen, on the same row. */
+    {
+        static const struct {
+            int id;
+            const char *label;
+        } sb[] = {{ID_SAVES_EXPORT, "Export saves"},
+                  {ID_SAVES_IMPORT, "Import saves"},
+                  {ID_SAVES_RESTORE, "Restore a backup"},
+                  {ID_SAVES_FOLDER, "Open saves folder"}};
+        float bx = x + w + 10;
+        for (int i = 0; i < 4; i++) {
+            w = button_w(c, sb[i].label, 13, 24);
+            button(c, sb[i].id, bx, y, w, 34, sb[i].label, 0, 13);
+            bx += w + 10;
+        }
+    }
+}
+
+/* ---- saves (docs/cross-save.md) ---- */
+
+static void saves_open(int item)
+{
+    saves.switch_buttons = 0;
+    saves.launcher = 1;
+    saves.phone = 0;
+    /* Written with the C library: the game isn't running while the
+     * launcher shows. */
+    ui_saves_open(&saves, lc_user_dir(), NULL, item);
+    st.saves_on = 1;
+    drop_close();
+}
+
+static void saves_end(void)
+{
+    ui_saves_close(&saves);
+    st.saves_on = 0;
+}
+
+static void saves_after(int r)
+{
+    if (r == UI_SAVES_CLOSE)
+        saves_end();
+}
+
+static void saves_key(SDL_Keycode sym)
+{
+    unsigned b = 0;
+
+    if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER)
+        b = UI_SAVES_B_OK;
+    else if (sym == SDLK_ESCAPE)
+        b = UI_SAVES_B_BACK;
+    else if (sym == SDLK_UP)
+        b = UI_SAVES_B_UP;
+    else if (sym == SDLK_DOWN)
+        b = UI_SAVES_B_DOWN;
+    else if (sym == SDLK_LEFT)
+        b = UI_SAVES_B_LEFT;
+    else if (sym == SDLK_RIGHT)
+        b = UI_SAVES_B_RIGHT;
+    else if (sym == SDLK_BACKSPACE)
+        ui_saves_type(&saves, '\b');
+    else if ((sym >= SDLK_a && sym <= SDLK_z) || (sym >= SDLK_0 && sym <= SDLK_9))
+        ui_saves_type(&saves, (int)sym);
+    else if (sym >= SDLK_KP_1 && sym <= SDLK_KP_9)
+        ui_saves_type(&saves, '1' + (int)(sym - SDLK_KP_1));
+    else if (sym == SDLK_KP_0)
+        ui_saves_type(&saves, '0');
+    if (b)
+        saves_after(ui_saves_input(&saves, b));
+}
+
+static void saves_poll(void)
+{
+    if (st.saves_on)
+        ui_saves_poll(&saves);
+}
+
+static void saves_folder(void)
+{
+    char url[1200];
+    const char *dir = lc_user_dir();
+
+    snprintf(url, sizeof url, dir[0] == '/' ? "file://%s" : "file:///%s", dir);
+    if (!dir[0] || SDL_OpenURL(url) != 0)
+        modal_open("Something went wrong", "The saves folder couldn't be opened.", NULL, NULL);
 }
 
 /* ---- reporting a problem (docs/report.md) ---- */
@@ -2378,6 +2473,10 @@ static void draw(UiCanvas *c)
     modal(c);
     if (st.report_on)
         ui_report_draw(c, &report, LW, LH);
+    else if (st.saves_on) {
+        saves.t = st.t;
+        ui_saves_draw(c, &saves, LW, LH);
+    }
     caption_buttons(c);
     memcpy(last_hits, hits, sizeof(Hit) * (size_t)nhits);
     nlast_hits = nhits;
@@ -2424,6 +2523,14 @@ static void click(int id)
 {
     if (id == ID_REPORT && !st.modal) {
         report_open();
+        return;
+    }
+    if (id >= ID_SAVES_EXPORT && id <= ID_SAVES_RESTORE && !st.modal) {
+        saves_open(id - ID_SAVES_EXPORT);
+        return;
+    }
+    if (id == ID_SAVES_FOLDER && !st.modal) {
+        saves_folder();
         return;
     }
     if (st.drop_row >= 0 || st.drop_bind >= 0 || st.drop_ch) {
@@ -2734,6 +2841,11 @@ int launcher_gui_run(void)
                         st.pressed = ID_NONE;
                         break;
                     }
+                    if (st.saves_on && id != ID_MIN && id != ID_MAX && id != ID_CLOSE) {
+                        saves_after(ui_saves_click(&saves, x, y));
+                        st.pressed = ID_NONE;
+                        break;
+                    }
                     if (id == ID_MIN)
                         SDL_MinimizeWindow(win);
                     else if (id == ID_MAX && st.pressed == ID_MAX)
@@ -2759,7 +2871,10 @@ int launcher_gui_run(void)
 #endif
                 if (st.report_on)
                     report_key(&ev.key);
-                else if (!ev.key.repeat)
+                else if (st.saves_on) {
+                    if (!ev.key.repeat)
+                        saves_key(ev.key.keysym.sym);
+                } else if (!ev.key.repeat)
                     key(ev.key.keysym.sym);
                 break;
             default: break;
@@ -2772,6 +2887,7 @@ int launcher_gui_run(void)
         last = now;
         upd_poll();
         report_poll();
+        saves_poll();
         target = hero_target();
         st.hero += (target - st.hero) * fminf(1.0f, (float)st.dt * 12.0f);
         if (fabsf(st.hero - target) < 0.5f)
@@ -2812,6 +2928,8 @@ int launcher_gui_run(void)
     }
     if (st.report_on)
         report_end();
+    if (st.saves_on)
+        saves_end();
     if (tex)
         SDL_DestroyTexture(tex);
     free(px);
@@ -2830,7 +2948,10 @@ const char *const launcher_gui_states[] = {"home",         "home-modal",       "
                                            "graphics-open", "controls",         "controls-capture",
                                            "controls-pad", "controls-pad-open", "hd", "hd-fetching", "hd-building", "hd-style-open",
                                            "hd-restyle", "review",
-                                           "report-type", "report-confirm", "report-sent", "report-saved", NULL};
+                                           "report-type", "report-confirm", "report-sent", "report-saved",
+                                           "saves-menu", "saves-pick", "saves-confirm", "saves-done",
+                                           "saves-code", "saves-entry", "saves-sync", "saves-pair", "saves-ask",
+                                           NULL};
 
 /* The update dialog's notes for screenshots: GDL_SHOT_NOTES (a Markdown
  * file, as a release's body) and GDL_SHOT_VERSION, else a short sample. */
@@ -2874,7 +2995,7 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
         go(PAGE_HD);
     else if (!strcmp(state, "review"))
         go(PAGE_REVIEW);
-    else if (!strncmp(state, "report-", 7))
+    else if (!strncmp(state, "report-", 7) || !strncmp(state, "saves-", 6))
         go(PAGE_HOME);
     else if (strcmp(state, "home") != 0 && strcmp(state, "home-modal") != 0 && strncmp(state, "home-updat", 10) != 0 &&
              strcmp(state, "home-caption") != 0)
@@ -2948,6 +3069,28 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
             snprintf(report.saved, sizeof report.saved, "<settings>/legacy-unbound-report-20261128-210000.lur");
         }
     }
+    if (!strncmp(state, "saves-", 6)) {
+        /* The saves pages with made-up saves: nothing read or written. */
+        saves.launcher = 1;
+        ui_saves_open(&saves, "%APPDATA%/gdl-port/gdl", NULL, -1);
+        st.saves_on = 1;
+        if (!strcmp(state, "saves-pick"))
+            ui_saves_sample(&saves, UI_SAVES_PICK);
+        else if (!strcmp(state, "saves-confirm"))
+            ui_saves_sample(&saves, UI_SAVES_CONFIRM);
+        else if (!strcmp(state, "saves-done"))
+            ui_saves_sample(&saves, UI_SAVES_DONE);
+        else if (!strcmp(state, "saves-code"))
+            ui_saves_sample(&saves, UI_SAVES_CODE);
+        else if (!strcmp(state, "saves-entry"))
+            ui_saves_sample(&saves, UI_SAVES_ENTRY);
+        else if (!strcmp(state, "saves-sync"))
+            ui_saves_sample(&saves, UI_SAVES_SYNCPAGE);
+        else if (!strcmp(state, "saves-pair"))
+            ui_saves_sample(&saves, UI_SAVES_PAIR);
+        else if (!strcmp(state, "saves-ask"))
+            ui_saves_sample(&saves, UI_SAVES_ASK);
+    }
     /* The window controls with the pointer on close (the Mac's lights show
      * their glyphs, the PC's close button turns red). */
     if (!strcmp(state, "home-caption"))
@@ -2988,6 +3131,8 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
     free(rgb);
     if (st.report_on)
         report_end();
+    if (st.saves_on)
+        saves_end();
     return ok ? 0 : -1;
 }
 

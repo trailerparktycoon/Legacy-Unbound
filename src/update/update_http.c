@@ -107,6 +107,11 @@ typedef struct Req {
     const void *data;
     size_t ndata;
     const char *agent;
+    /* One answer header to read back (NULL: none): its value into
+     * header_out ("" when the answer has none). */
+    const char *want_header;
+    char *header_out;
+    size_t header_n;
 } Req;
 
 static const Req get_req = {"GET", NULL, NULL, 0, NULL};
@@ -222,6 +227,14 @@ static int one_hop(HINTERNET ses, const Req *rq, const char *url, const char *ac
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                         &st, &sz, WINHTTP_NO_HEADER_INDEX);
     *status = (int)st;
+    if (rq->want_header && rq->header_out && rq->header_n) {
+        wchar_t *wn = wide(rq->want_header), val[512];
+        DWORD vs = sizeof val;
+        rq->header_out[0] = 0;
+        if (wn && WinHttpQueryHeaders(req, WINHTTP_QUERY_CUSTOM, wn, val, &vs, WINHTTP_NO_HEADER_INDEX))
+            WideCharToMultiByte(CP_UTF8, 0, val, -1, rq->header_out, (int)rq->header_n, NULL, NULL);
+        free(wn);
+    }
     if (st >= 300 && st < 400 && !sink->any_status) {
         wchar_t loc[2048];
         DWORD ls = sizeof loc;
@@ -308,7 +321,30 @@ typedef struct CurlHop {
     CURL *c;
     Sink *sink;
     int failed;
+    const Req *rq;
 } CurlHop;
+
+/* The one answer header asked for (Req's want_header), case ignored. */
+static size_t curl_header(char *p, size_t size, size_t n, void *u)
+{
+    CurlHop *h = (CurlHop *)u;
+    size_t len = size * n, k = strlen(h->rq->want_header);
+
+    if (len > k && p[k] == ':') {
+        size_t i;
+        for (i = 0; i < k && tolower((unsigned char)p[i]) == tolower((unsigned char)h->rq->want_header[i]); i++)
+            ;
+        if (i == k) {
+            const char *v = p + k + 1, *e = p + len;
+            while (v < e && (*v == ' ' || *v == '\t'))
+                v++;
+            while (e > v && (e[-1] == '\r' || e[-1] == '\n' || e[-1] == ' '))
+                e--;
+            snprintf(h->rq->header_out, h->rq->header_n, "%.*s", (int)(e - v), v);
+        }
+    }
+    return len;
+}
 
 static size_t curl_write(char *p, size_t size, size_t n, void *u)
 {
@@ -349,6 +385,7 @@ static int one_hop(void *unused, const Req *rq, const char *url, const char *acc
     h.c = curl_easy_init();
     h.sink = sink;
     h.failed = 0;
+    h.rq = rq;
     if (!h.c) {
         snprintf(err, (size_t)errsz, "curl didn't start");
         return -1;
@@ -380,10 +417,17 @@ static int one_hop(void *unused, const Req *rq, const char *url, const char *acc
     curl_easy_setopt(h.c, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(h.c, CURLOPT_LOW_SPEED_TIME, 60L);
     curl_easy_setopt(h.c, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
-    if (strcmp(rq->method, "POST") == 0) {
+    if (strcmp(rq->method, "POST") == 0 || strcmp(rq->method, "PUT") == 0) {
         curl_easy_setopt(h.c, CURLOPT_POST, 1L);
         curl_easy_setopt(h.c, CURLOPT_POSTFIELDS, rq->data ? (const char *)rq->data : "");
         curl_easy_setopt(h.c, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)rq->ndata);
+    }
+    if (strcmp(rq->method, "GET") != 0 && strcmp(rq->method, "POST") != 0)
+        curl_easy_setopt(h.c, CURLOPT_CUSTOMREQUEST, rq->method); /* PUT, DELETE */
+    if (rq->want_header && rq->header_out && rq->header_n) {
+        rq->header_out[0] = 0;
+        curl_easy_setopt(h.c, CURLOPT_HEADERFUNCTION, curl_header);
+        curl_easy_setopt(h.c, CURLOPT_HEADERDATA, &h);
     }
     r = curl_easy_perform(h.c);
     curl_easy_getinfo(h.c, CURLINFO_RESPONSE_CODE, &code);
@@ -538,14 +582,22 @@ out:
 #endif
 }
 
-/* One request with no redirects, its answer's body kept whatever the
- * status (at most 64 KB): a post when data is given, else a get. */
 int gdl_http_post(const char *url, const char *headers, const void *data, size_t n, int *status, char **body,
                   size_t *len, char *err, int errsz)
 {
+    return gdl_http_request(data ? "POST" : "GET", url, headers, data, n, 64u << 10, NULL, NULL, 0, status, body,
+                            len, err, errsz);
+}
+
+/* One request with no redirects, its answer's body kept whatever the
+ * status. */
+int gdl_http_request(const char *method, const char *url, const char *headers, const void *data, size_t n,
+                     size_t max, const char *want_header, char *header_out, size_t header_n, int *status,
+                     char **body, size_t *len, char *err, int errsz)
+{
 #if defined(_WIN32) || defined(GDL_HAVE_CURL)
     char scheme[8], host[256], loc[16];
-    Req rq = {"POST", headers, data, n, "legacy-unbound"};
+    Req rq = {method, headers, data, n, "legacy-unbound", want_header, header_out, header_n};
     Sink sink;
     int port, rc = -1;
 #ifdef _WIN32
@@ -564,10 +616,10 @@ int gdl_http_post(const char *url, const char *headers, const void *data, size_t
         snprintf(err, (size_t)errsz, "not an http(s) URL: %.200s", url);
         return -1;
     }
-    if (!data) {
-        rq.method = "GET";
+    if (!data)
         rq.ndata = 0;
-    }
+    if (header_out && header_n)
+        header_out[0] = 0;
     ses = session("legacy-unbound");
     if (!ses) {
         snprintf(err, (size_t)errsz, "no HTTP session");
@@ -575,7 +627,7 @@ int gdl_http_post(const char *url, const char *headers, const void *data, size_t
     }
     memset(&sink, 0, sizeof sink);
     sink.total = -1;
-    sink.max = 64u << 10;
+    sink.max = max ? max : 64u << 10;
     sink.any_status = 1;
     if (one_hop(ses, &rq, url, "application/json", NULL, &sink, status, loc, sizeof loc, err, errsz) == 0)
         rc = 0;
@@ -595,7 +647,9 @@ int gdl_http_post(const char *url, const char *headers, const void *data, size_t
     }
     return rc;
 #else
-    (void)url, (void)headers, (void)data, (void)n, (void)len;
+    (void)method, (void)url, (void)headers, (void)data, (void)n, (void)max, (void)want_header, (void)len;
+    if (header_out && header_n)
+        header_out[0] = 0;
     *status = 0;
     if (body)
         *body = NULL;

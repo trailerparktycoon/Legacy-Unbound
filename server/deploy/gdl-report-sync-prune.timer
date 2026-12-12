@@ -1,0 +1,10 @@
+[Unit]
+Description=Legacy Unbound report service: prune cross-save items hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

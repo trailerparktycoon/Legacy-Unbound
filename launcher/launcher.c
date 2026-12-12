@@ -20,6 +20,7 @@
  *   gdl-launcher --cli update apply       download, check and swap it in (no restart)
  *   gdl-launcher --cli links [on|off]     the handler for invite links (lc_links.c)
  *   gdl-launcher --cli invite <link>      the room an invite link names (nothing started)
+ *   gdl-launcher --cli saves ...          export, import, upload, download, sync (docs/cross-save.md)
  *   gdl-launcher legacy-unbound://join/CODE   start the game straight into that room
  */
 #include "gdl_platform.h"
@@ -32,6 +33,8 @@
 #include "texpack_review.h"
 #include "texpack_disc.h"
 #include "ui_icon.h"
+#include "saves_sync.h"
+#include "gdl_sync.h"
 
 #include <SDL.h>
 #include <stdio.h>
@@ -230,6 +233,135 @@ static int cli_texpack(int argc, char **argv)
 /* --cli update check|apply: 0 when up to date or updated, 1 on an error.
  * A dev build says so and never asks the feed (GDL_UPDATE_CURRENT stands
  * in for the version in tests). */
+/* Saves (docs/cross-save.md) without the window, for scripts and the
+ * local-server test (tools/scripts/sync_e2e.py). Each prints what it did. */
+static int cli_saves(int argc, char **argv)
+{
+    const char *sub = argc > 3 ? argv[3] : "";
+    const char *user = lc_user_dir();
+    const char *url = gdl_sync_url(gdl_setting("GDL_SYNC_URL"), gdl_setting("GDL_REPORT_URL"));
+    static SavesSync r;
+    static GdlLus b;
+    char err[400], path[GDL_LUS_PATH];
+    int keep = -1, rc = 0;
+
+    if (!user[0]) {
+        /* Headless (GDL_HEADLESS): no gdl.ini, so no user folder to use. */
+        fprintf(stderr, "saves: no user folder (gdl.ini isn't used in a headless run)\n");
+        return 1;
+    }
+    for (int a = 4; a + 1 < argc; a++)
+        if (!strcmp(argv[a], "--keep"))
+            keep = !strcmp(argv[a + 1], "here") ? 1 : !strcmp(argv[a + 1], "server") ? 0 : -1;
+    memset(&r, 0, sizeof r);
+    snprintf(r.url, sizeof r.url, "%s", url);
+    snprintf(r.user, sizeof r.user, "%s", user);
+    snprintf(r.key, sizeof r.key, "%s", saves_sync_key());
+    if (!strcmp(sub, "status")) {
+        GdlSyncState st;
+        int n = gdl_lus_read(user, &b);
+        gdl_sync_state_load(user, &st);
+        printf("user      %s\nsaves     %d slot(s), hash %08lx\nservice   %s\nsync      %s (revision %lld)\n", user,
+               n, gdl_lus_hash(&b), url, r.key[0] ? "on" : "off", st.rev);
+        return 0;
+    }
+    if (!strcmp(sub, "export")) {
+        if (gdl_lus_write_saves(user, user, "saves", path, sizeof path) != 0) {
+            fprintf(stderr, "saves: export failed\n");
+            return 1;
+        }
+        printf("exported  %s\n", path);
+        return 0;
+    }
+    if (!strcmp(sub, "import") && argc > 4) {
+        int pr = gdl_lus_load(argv[4], &b);
+        if (pr != GDL_LUS_OK) {
+            fprintf(stderr, "saves: %s: %s\n", argv[4], gdl_lus_error(pr));
+            return 1;
+        }
+        if (gdl_lus_apply(user, &b, NULL, path, sizeof path, err, sizeof err) != 0) {
+            fprintf(stderr, "saves: %s\n", err);
+            return 1;
+        }
+        printf("imported  %s (backup %s)\n", argv[4], path);
+        return 0;
+    }
+    if (!strcmp(sub, "upload")) {
+        static unsigned char buf[GDL_LUS_MAX];
+        char code[GDL_SYNC_CODE + 1], shown[16];
+        long long exp = 0;
+        size_t n;
+        gdl_lus_read(user, &b);
+        n = gdl_lus_pack(&b, buf);
+        rc = gdl_sync_upload(url, buf, n, code, &exp, NULL, err, sizeof err);
+        if (rc != GDL_SYNC_OK) {
+            fprintf(stderr, "saves: %s\n", err);
+            return 1;
+        }
+        gdl_sync_shown(code, shown, sizeof shown);
+        printf("code      %s\nexpires   %lld\n", shown, exp);
+        return 0;
+    }
+    if ((!strcmp(sub, "download") || !strcmp(sub, "delete")) && argc > 4) {
+        unsigned char *buf = NULL;
+        size_t n = 0;
+        if (!strcmp(sub, "delete")) {
+            rc = gdl_sync_delete(url, argv[4], err, sizeof err);
+            printf("delete    %s\n", rc == GDL_SYNC_OK ? "done" : err);
+            return rc != GDL_SYNC_OK;
+        }
+        rc = gdl_sync_download(url, argv[4], &buf, &n, err, sizeof err);
+        if (rc != GDL_SYNC_OK) {
+            fprintf(stderr, "saves: %s\n", err);
+            return rc == GDL_SYNC_NONE ? 3 : 1;
+        }
+        rc = gdl_lus_parse(buf, n, &b);
+        free(buf);
+        if (rc != GDL_LUS_OK || gdl_lus_apply(user, &b, NULL, path, sizeof path, err, sizeof err) != 0) {
+            fprintf(stderr, "saves: %s\n", rc != GDL_LUS_OK ? gdl_lus_error(rc) : err);
+            return 1;
+        }
+        printf("downloaded and applied (backup %s)\n", path);
+        return 0;
+    }
+    if (!strcmp(sub, "sync-on"))
+        saves_sync_turn_on(&r);
+    else if (!strcmp(sub, "join") && argc > 4)
+        saves_sync_join(&r, argv[4]);
+    else if (!strcmp(sub, "sync"))
+        saves_sync_run(&r);
+    else if (!strcmp(sub, "push"))
+        (r.push_only = 1, saves_sync_run(&r));
+    else if (!strcmp(sub, "sync-off"))
+        saves_sync_turn_off(&r);
+    else {
+        fprintf(stderr, "usage: gdl-launcher --cli saves status | export | import <file> | upload | download <code> |\n"
+                        "       delete <code> | sync-on | join <code|key> | sync | push | sync-off  [--keep here|server]\n");
+        return 2;
+    }
+    if (r.result == SAVES_SYNC_ASK && keep >= 0)
+        saves_sync_resolve(&r, keep);
+    printf("sync      %d %s\n", r.result, saves_sync_text(&r));
+    if (r.result == SAVES_SYNC_FAILED && r.err[0])
+        printf("why       %s\n", r.err);
+    if (r.backup[0])
+        printf("backup    %s\n", r.backup);
+    if (!strcmp(sub, "sync-on") && r.result == SAVES_SYNC_PUSHED) {
+        char code[GDL_SYNC_CODE + 1], shown[32];
+        long long exp;
+        gdl_sync_shown(r.key, shown, sizeof shown);
+        printf("key       %s\n", shown);
+        if (gdl_sync_pair(url, r.key, code, &exp, NULL, err, sizeof err) == GDL_SYNC_OK) {
+            gdl_sync_shown(code, shown, sizeof shown);
+            printf("pairing   %s\n", shown);
+        } else
+            printf("pairing   none: %s\n", err);
+    }
+    rc = r.result == SAVES_SYNC_FAILED || r.result == SAVES_SYNC_OFF ? 1 : r.result == SAVES_SYNC_ASK ? 3 : 0;
+    saves_sync_free(&r);
+    return rc;
+}
+
 static int cli_update(int apply)
 {
     static LcUpdate u;
@@ -344,6 +476,8 @@ static int cli(int argc, char **argv)
     }
     if (!strcmp(cmd, "texpack"))
         return cli_texpack(argc, argv);
+    if (!strcmp(cmd, "saves"))
+        return cli_saves(argc, argv);
     if (!strcmp(cmd, "version")) {
         const char *s = gdl_setting("GDL_UPDATE_URL");
         printf("version   %s\nfeed      %s\nupdates   %s\n", gdl_version(), gdl_update_url(s),
@@ -386,7 +520,8 @@ static int cli(int argc, char **argv)
         return code;
     }
     fprintf(stderr, "usage: gdl-launcher --cli paths | hw | get <setting> | set <setting> <value> | play |\n"
-                    "       portable [on|off] | screenshot <state|all> <png|dir> [scale] [seconds] | version | update check|apply\n");
+                    "       portable [on|off] | screenshot <state|all> <png|dir> [scale] [seconds] | version | update check|apply |\n"
+                    "       saves ...\n");
     return 2;
 }
 

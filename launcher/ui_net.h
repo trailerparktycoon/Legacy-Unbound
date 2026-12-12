@@ -10,7 +10,8 @@
 #define UI_NET_H 540.0f
 
 enum { UI_NET_MENU, UI_NET_LOBBY, UI_NET_DESYNC, UI_NET_ENDED, UI_NET_UPDATE, UI_NET_CODE, UI_NET_REFUSED, UI_NET_FIND };
-enum { UI_NET_PLAY, UI_NET_HOST, UI_NET_JOIN, UI_NET_HOST_ONLINE, UI_NET_JOIN_ONLINE, UI_NET_FIND_ONLINE, UI_NET_ITEMS };
+enum { UI_NET_PLAY, UI_NET_HOST, UI_NET_JOIN, UI_NET_HOST_ONLINE, UI_NET_JOIN_ONLINE, UI_NET_FIND_ONLINE, UI_NET_SAVES,
+       UI_NET_ITEMS };
 /* The host's room settings panel's rows (ui_net_room_rows). */
 enum { UI_NET_ROW_WHO, UI_NET_ROW_PLAYERS, UI_NET_ROW_NEW, UI_NET_ROW_DIFFICULTY, UI_NET_ROW_SHOTS, UI_NET_ROW_NAME,
        UI_NET_ROW_DETAILS, UI_NET_ROW_BEST, UI_NET_ROWS };
@@ -69,6 +70,8 @@ typedef struct UiNet {
      * UI_NET_UPDATE the step, how far the download is (0-1), and why one
      * failed or how to start again (UI_NET_UPD_NOTIFY: the release page). */
     const char *update_version;
+    /* The menu: cross-save's sync at start (docs/cross-save.md), or NULL. */
+    const char *sync_note;
     int update_step;
     double update_frac;
     const char *update_note;

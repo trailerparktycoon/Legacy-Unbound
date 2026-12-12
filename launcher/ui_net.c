@@ -69,10 +69,11 @@ static void title(UiCanvas *c, const char *eyebrow, double t)
 static void menu(UiCanvas *c, const UiNet *s)
 {
     static const char *const names[UI_NET_ITEMS] = {"Play",        "Host a LAN game", "Join a LAN game",
-                                                    "Host online", "Join online",     "Find a game"};
+                                                    "Host online", "Join online",     "Find a game",
+                                                    "Saves"};
     char join_help[160];
     const char *help[UI_NET_ITEMS];
-    float y = HERO + 14, h = 34;
+    float y = HERO + 12, h = 30;
     int i, have_server = s->server && *s->server;
 
     help[UI_NET_PLAY] = "One console, up to four players on its own pads.";
@@ -88,17 +89,18 @@ static void menu(UiCanvas *c, const UiNet *s)
                                            : "Needs the online server's address ([net] server in gdl.ini).";
     help[UI_NET_FIND_ONLINE] = have_server ? "Join a public game: hosts who chose Anyone in their room settings."
                                            : "Needs the online server's address ([net] server in gdl.ini).";
+    help[UI_NET_SAVES] = "Move saves to another device with a code, sync or a file; restore a backup.";
     title(c, "PLAY", s->t);
     for (i = 0; i < UI_NET_ITEMS; i++) {
-        int on = s->sel == i, off = i >= UI_NET_HOST_ONLINE && !have_server;
+        int on = s->sel == i, off = i >= UI_NET_HOST_ONLINE && i <= UI_NET_FIND_ONLINE && !have_server;
         char fit[200];
         float hx = X0 + 220;
         ui_round_rect(c, X0, y, UI_NET_W - 2 * X0, h, 10, on ? SEL : CARD);
         ui_round_frame(c, X0, y, UI_NET_W - 2 * X0, h, 10, on ? 2.5f : 1, on ? ACCENT : LINE);
-        ui_text(c, UI_BOLD, 17, X0 + 20, y + 23, off ? DIM : on ? TITLE : TEXT, names[i]);
-        ui_text(c, UI_REGULAR, 13, hx, y + 22, MUTED,
+        ui_text(c, UI_BOLD, 17, X0 + 20, y + 21, off ? DIM : on ? TITLE : TEXT, names[i]);
+        ui_text(c, UI_REGULAR, 13, hx, y + 20, MUTED,
                 ui_fit_end(c, UI_REGULAR, 13, UI_NET_W - X0 - hx - 16, help[i], fit, sizeof fit));
-        y += h + 4;
+        y += h + 3;
     }
 }
 
@@ -741,6 +743,13 @@ void ui_net_draw(UiCanvas *c, const UiNet *s)
         menu(c, s);
     if (s->page == UI_NET_MENU && s->update_version)
         update_banner(c, s);
+    if (s->page == UI_NET_MENU && s->sync_note && *s->sync_note) {
+        /* Cross-save's sync at start, bottom right over the scene. */
+        char fit[300];
+        const char *t = ui_fit_end(c, UI_REGULAR, 13, 420, s->sync_note, fit, sizeof fit);
+        float tw = ui_text_width(c, UI_REGULAR, 13, t);
+        ui_text(c, UI_REGULAR, 13, UI_NET_W - X0 - tw, UI_NET_H - 26, MUTED, t);
+    }
     if (s->page == UI_NET_MENU) {
         x = pad_button(c, x, y, ok, "Select");
         ui_round_rect(c, x + 7, y - 16, 8, 22, 2, UI_RGB(52, 54, 62));

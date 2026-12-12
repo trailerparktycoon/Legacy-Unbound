@@ -19,12 +19,14 @@ add_custom_command(OUTPUT "${GDL_LAUNCHER_FONTS_C}"
 
 add_executable(gdl_launcher WIN32
   launcher.c launcher_core.c launcher_gui.c lc_links.c lc_update.c lc_zip.c ui_draw.c ui_font.c ui_icon.c ui_notes.c ui_report.c
-  ui_scene.c
+  ui_saves.c saves_sync.c ui_scene.c
   texpack_build.c texpack_review.c
   "${PROJECT_SOURCE_DIR}/src/platform/sdl/config.c"
   "${PROJECT_SOURCE_DIR}/src/platform/portable.c"
   "${PROJECT_SOURCE_DIR}/src/platform/sdl/disc_find.c"
   "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi/xiso.c"
+  "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi/charrec.c"
+  "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi/savebundle.c"
   "${PROJECT_SOURCE_DIR}/src/texpack/texpack.c"
   "${PROJECT_SOURCE_DIR}/src/texpack/texpack_disc.c"
   "${PROJECT_SOURCE_DIR}/src/texpack/third_party/bc7enc.c"
@@ -122,4 +124,19 @@ if(WIN32)
             --switch-apply "$<TARGET_FILE:test_update>")
   set_tests_properties(launcher_update_e2e PROPERTIES PASS_REGULAR_EXPRESSION "update_e2e: PASS"
     FAIL_REGULAR_EXPRESSION "update_e2e: FAIL")
+endif()
+
+# Cross-save against a local report service (server/report, built with Go
+# when there is one): a one-off code and a sync key across three made-up
+# devices, through gdl-launcher --cli saves (tools/scripts/sync_e2e.py,
+# docs/cross-save.md). WinHTTP on Windows, libcurl on the Mac and Linux.
+find_program(GDL_GO_EXE go HINTS "C:/Program Files/Go/bin" /usr/local/go/bin /opt/homebrew/bin /usr/lib/go/bin)
+if(GDL_GO_EXE AND NOT NINTENDO_SWITCH AND NOT ANDROID)
+  get_filename_component(GDL_GO_BIN "${GDL_GO_EXE}" DIRECTORY)
+  add_test(NAME launcher_sync_e2e
+    COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/sync_e2e.py"
+            --launcher "$<TARGET_FILE:gdl_launcher>" --server "${PROJECT_SOURCE_DIR}/server/report"
+            --go "${GDL_GO_EXE}")
+  set_tests_properties(launcher_sync_e2e PROPERTIES PASS_REGULAR_EXPRESSION "sync_e2e: PASS"
+    FAIL_REGULAR_EXPRESSION "sync_e2e: FAIL" TIMEOUT 300)
 endif()

@@ -3,6 +3,7 @@
 #include "xdk/xapi.h"
 #include "xapi_internal.h"
 #include "gdl_net.h"
+#include "gdl_savebundle.h"
 #include "savestore.h"
 
 #include <SDL.h>
@@ -765,4 +766,38 @@ int gdl_save_put_real_file(const char *xbox_path, const unsigned char *data, siz
         gdl_host_mkdirs(dir);
     }
     return put_safe(p.host_path, data, n);
+}
+
+/* Saves bundles (gdl_savebundle.h): an import writes through the port's
+ * own save calls, so the kept list and file caches see the change, and
+ * never during a netplay session. */
+static int bundle_busy(void *ctx)
+{
+    (void)ctx;
+    return gdl_store_active() || gdl_net_active();
+}
+
+static int bundle_write(void *ctx, const char *user, int slot, const unsigned char *meta, size_t meta_n,
+                        const unsigned char *xsv, size_t xsv_n)
+{
+    (void)ctx;
+    (void)user;
+    return gdl_save_put_real(slot, meta, meta_n, xsv, xsv_n);
+}
+
+static int bundle_remove(void *ctx, const char *user, int slot)
+{
+    WCHAR name[2] = {(WCHAR)('0' + slot), 0};
+    DWORD r;
+
+    (void)ctx;
+    (void)user;
+    r = XDeleteSaveGame("U:\\", name);
+    return r == ERROR_SUCCESS || r == ERROR_PATH_NOT_FOUND ? 0 : -1;
+}
+
+const GdlSaveIo *gdl_xapi_save_io(void)
+{
+    static const GdlSaveIo io = {NULL, bundle_busy, bundle_write, bundle_remove};
+    return &io;
 }

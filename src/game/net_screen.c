@@ -31,6 +31,7 @@
 #include "ui_font.h"
 #include "ui_net.h"
 #include "ui_report.h"
+#include "ui_saves.h"
 
 #include <SDL.h>
 #include <stdio.h>
@@ -60,6 +61,7 @@ static struct {
     uint64_t start, last_draw;
     unsigned held;
     UiReport *report; /* the report's pages show instead of ui_net's */
+    UiSaves *saves;   /* so do the saves pages */
 } g;
 
 static int screen_open(void)
@@ -147,6 +149,9 @@ static void screen_present(void)
     if (g.report) {
         g.report->t = g.s.t;
         ui_report_draw(&g.c, g.report, UI_NET_W, UI_NET_H);
+    } else if (g.saves) {
+        g.saves->t = g.s.t;
+        ui_saves_draw(&g.c, g.saves, UI_NET_W, UI_NET_H);
     } else {
         ui_net_draw(&g.c, &g.s);
     }
@@ -640,7 +645,15 @@ static const char room_letters[] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 /* A key typed on the keyboard since the last call: a code letter, '\b'
  * for Backspace, or 0 (Enter is START, read with the pad). Read from the key state, as the
  * game's own keyboard is (no text input events reach the start screen). */
+static int typed_keys(int any);
 static int typed(void)
+{
+    return typed_keys(0);
+}
+
+/* any: every letter and digit (cross-save's codes, ui_saves.c, read 0 and
+ * 1 and leave out U), else the room codes' letters only. */
+static int typed_keys(int any)
 {
     static Uint8 was[SDL_NUM_SCANCODES];
     const Uint8 *k = SDL_GetKeyboardState(NULL);
@@ -659,9 +672,11 @@ static int typed(void)
             c = '1' + (sc - SDL_SCANCODE_1);
         else if (sc >= SDL_SCANCODE_KP_1 && sc <= SDL_SCANCODE_KP_9)
             c = '1' + (sc - SDL_SCANCODE_KP_1);
+        else if (any && (sc == SDL_SCANCODE_0 || sc == SDL_SCANCODE_KP_0))
+            c = '0';
         else if (sc == SDL_SCANCODE_BACKSPACE)
             c = '\b';
-        if (c && (c == '\b' || strchr(room_letters, c)))
+        if (c && (c == '\b' || any || strchr(room_letters, c)))
             got = c;
     }
     return got;
@@ -1413,6 +1428,163 @@ static void report_page(int from_crash)
     g.held = ~0u;
 }
 
+/* "Saves" (docs/cross-save.md): export, import, restore, upload, download and sync, until
+ * the player backs out; then the menu. Only here, before any session: the
+ * start screen is never up during one, and the import refuses then too
+ * (gdl_xapi_save_io). */
+const char *gdl_xapi_user_dir(void); /* src/platform/xdk/xapi/file.c */
+
+/* ---- cross-save's sync key (docs/cross-save.md, launcher/saves_sync.c) ---- */
+
+/* The pull when the start screen opens, on a thread while the menu shows. */
+static struct {
+    SavesSync r;
+    SDL_Thread *thread;
+    volatile int done;
+    char note[300];
+} boot;
+
+static int SDLCALL boot_thread(void *u)
+{
+    (void)u;
+    saves_sync_run(&boot.r);
+    boot.done = 1;
+    return 0;
+}
+
+static void sync_fill(SavesSync *r, int push_only)
+{
+    memset(r, 0, sizeof *r);
+    snprintf(r->url, sizeof r->url, "%s", gdl_sync_url(gdl_setting("GDL_SYNC_URL"), gdl_setting("GDL_REPORT_URL")));
+    snprintf(r->user, sizeof r->user, "%s", gdl_xapi_user_dir());
+    snprintf(r->key, sizeof r->key, "%s", saves_sync_key());
+    r->io = gdl_xapi_save_io();
+    r->push_only = push_only;
+}
+
+/* At exit: this run's saves pushed, if they changed. Nothing is ever taken
+ * or asked here; a conflict waits for the next start. */
+static void sync_at_exit(void)
+{
+    SavesSync r;
+
+    if (boot.thread) {
+        SDL_WaitThread(boot.thread, NULL);
+        boot.thread = NULL;
+    }
+    saves_sync_free(&boot.r);
+    if (!saves_sync_key()[0])
+        return;
+    sync_fill(&r, 1);
+    saves_sync_run(&r);
+    printf("gdl: sync: at exit: %s%s%s\n", saves_sync_text(&r),
+           r.result == SAVES_SYNC_FAILED && r.err[0] ? " " : "", r.result == SAVES_SYNC_FAILED ? r.err : "");
+    fflush(stdout);
+    saves_sync_free(&r);
+    gdl_http_cleanup();
+}
+
+static void boot_begin(void)
+{
+    static int registered;
+
+    if (!saves_sync_key()[0] || !gdl_http_available())
+        return;
+    if (!registered) {
+        atexit(sync_at_exit);
+        registered = 1;
+    }
+    sync_fill(&boot.r, 0);
+    boot.done = 0;
+    boot.thread = SDL_CreateThread(boot_thread, "saves-sync", NULL);
+    if (boot.thread)
+        g.s.sync_note = "Syncing your saves...";
+}
+
+static void saves_page(SavesSync *ask);
+
+/* The pull's outcome: a note on the menu, or the ask page. wait: block
+ * until it is done (leaving the menu). */
+static void boot_poll(int wait)
+{
+    SavesSync *r = &boot.r;
+
+    if (!boot.thread || (!boot.done && !wait))
+        return;
+    SDL_WaitThread(boot.thread, NULL);
+    boot.thread = NULL;
+    printf("gdl: sync: at start: %s%s%s\n", saves_sync_text(r), r->err[0] ? " " : "", r->err);
+    fflush(stdout);
+    g.s.sync_note = NULL;
+    switch (r->result) {
+    case SAVES_SYNC_TOOK: g.s.sync_note = "Your saves from your other device are here."; break;
+    case SAVES_SYNC_PUSHED: g.s.sync_note = "Your saves are synced."; break;
+    case SAVES_SYNC_GONE: g.s.sync_note = "Sync is off: this key's saves are gone from the server."; break;
+    case SAVES_SYNC_FAILED:
+    case SAVES_SYNC_OFF:
+        snprintf(boot.note, sizeof boot.note, "Saves not synced: %s", r->err[0] ? r->err : "no answer.");
+        g.s.sync_note = boot.note;
+        break;
+    case SAVES_SYNC_ASK:
+        if (!wait) {
+            saves_page(r);
+            g.s.sync_note = NULL;
+        }
+        break;
+    default: break;
+    }
+    saves_sync_free(r);
+}
+
+static void saves_page(SavesSync *ask)
+{
+    static UiSaves s;
+
+    /* ui_report.h's buttons are ui_saves.h's (report_buttons). */
+    SDL_COMPILE_TIME_ASSERT(saves_buttons, UI_SAVES_B_OK == UI_REP_B_OK && UI_SAVES_B_X == UI_REP_B_X &&
+                                               UI_SAVES_B_RIGHT == UI_REP_B_RIGHT);
+    s.switch_buttons = g.s.switch_buttons;
+    s.launcher = 0;
+#ifdef __ANDROID__
+    s.phone = 1;
+#endif
+    if (ask)
+        ui_saves_open_ask(&s, gdl_xapi_user_dir(), gdl_xapi_save_io(), ask);
+    else
+        ui_saves_open(&s, gdl_xapi_user_dir(), gdl_xapi_save_io(), -1);
+    g.saves = &s;
+    g.held = ~0u;
+    typed_keys(1);
+    for (;;) {
+        unsigned b;
+        int c;
+
+        if (!gdl_platform_poll()) {
+            ui_saves_close(&s);
+            screen_close();
+            exit(0);
+        }
+        b = report_buttons(pressed());
+        c = typed_keys(1);
+        if (ctrl_held())
+            c = 0;
+        if (c && s.step == UI_SAVES_ENTRY) {
+            /* A letter typed, not the game's A or B on the keyboard. */
+            b = 0;
+            ui_saves_type(&s, c);
+        }
+        ui_saves_poll(&s);
+        if (ui_saves_input(&s, b) == UI_SAVES_CLOSE)
+            break;
+        screen_present();
+        SDL_Delay(5);
+    }
+    ui_saves_close(&s);
+    g.saves = NULL;
+    g.s.page = UI_NET_MENU;
+    g.held = ~0u;
+}
+
 /* The first start after a crash: offered once per crash report. */
 static void report_crash_prompt(void)
 {
@@ -1491,6 +1663,7 @@ void gdl_start_screen(void)
     g.held = ~0u;
     upd_begin();
     report_crash_prompt();
+    boot_begin();
     /* Hardware tests: GDL_START_SCREEN_SECS=<n> quits from the menu after
      * n seconds, once any update check has finished, as a player leaving
      * the update page does (two launches in one Homebrew Menu session,
@@ -1508,6 +1681,7 @@ void gdl_start_screen(void)
             screen_close();
             exit(0);
         }
+        boot_poll(0);
         b = pressed();
         g.s.page = UI_NET_MENU;
         g.s.update_version = upd.state == UPD_AVAILABLE ? upd.rel.version : NULL;
@@ -1524,8 +1698,15 @@ void gdl_start_screen(void)
         if (b & B_DOWN)
             g.s.sel = (g.s.sel + 1) % UI_NET_ITEMS;
         if (b & (B_OK | B_START)) {
+            /* The pull finishes before a game starts: it may replace saves. */
+            boot_poll(1);
             if (g.s.sel == UI_NET_PLAY)
                 break;
+            if (g.s.sel == UI_NET_SAVES) {
+                boot_poll(1);
+                saves_page(NULL);
+                continue;
+            }
             if (g.s.sel >= UI_NET_HOST_ONLINE) {
                 static char code[7 + 160];
                 if (!g.s.server || !*g.s.server) {

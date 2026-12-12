@@ -24,7 +24,9 @@ and the Caddyfile over SSH (vmenv.py), and the install step there:
   one: that file is the kill switch);
 - installs Caddy from its own apt repository (free, Apache 2.0) once, puts
   the Caddyfile in /etc/caddy, opens TCP 80 and 443 in the VM's iptables;
-- (re)starts gdl-report and Caddy and starts the prune and notify timers.
+- (re)starts gdl-report and Caddy and starts the prune, cross-save prune and
+  notify timers. An existing config.json without "sync_enabled" means it
+  is on.
 
 Oracle's security list must let TCP 80 and 443 in too (README, "The report
 service"); Caddy gets the Let's Encrypt certificate itself once the name
@@ -43,7 +45,8 @@ sys.path.insert(0, HERE)
 import vmenv  # noqa: E402
 
 FILES = ["gdl-report.service", "gdl-report-prune.service", "gdl-report-prune.timer", "gdl-report-notify.service",
-         "gdl-report-notify.timer", "report_notify.py", "Caddyfile"]
+         "gdl-report-notify.timer", "gdl-report-sync-prune.service", "gdl-report-sync-prune.timer", "report_notify.py",
+         "Caddyfile"]
 NAME = "legacy-unbound.duckdns.org"
 TOPIC = "gdl-relay-alerts"
 
@@ -51,7 +54,8 @@ CONFIG = """{
  "enabled": true,
  "digest_minutes": 60,
  "abuse_per_day": 100,
- "github": true
+ "github": true,
+ "sync_enabled": true
 }
 """
 
@@ -70,7 +74,7 @@ set -eu
 D=/tmp/gdl-report-deploy
 O=/opt/gdl-online
 B=/var/backups/gdl-report-deploy
-UNITS="gdl-report.service gdl-report-prune.service gdl-report-prune.timer gdl-report-notify.service gdl-report-notify.timer"
+UNITS="gdl-report.service gdl-report-prune.service gdl-report-prune.timer gdl-report-notify.service gdl-report-notify.timer gdl-report-sync-prune.service gdl-report-sync-prune.timer"
 
 if [ ! -x "$O/oci-venv/bin/python" ]; then
     echo "report_install: no $O/oci-venv: run deploy_relay.py first" >&2
@@ -88,16 +92,16 @@ for u in $UNITS; do [ ! -e "/etc/systemd/system/$u" ] || cp -p "/etc/systemd/sys
 
 rollback() {
     echo "report_install: the new service failed its health check; rolling back" >&2
-    systemctl stop gdl-report gdl-report-notify.timer gdl-report-prune.timer 2>/dev/null || true
+    systemctl stop gdl-report gdl-report-notify.timer gdl-report-prune.timer gdl-report-sync-prune.timer 2>/dev/null || true
     if [ -e "$B/gdl-report" ]; then
         cp -p "$B/gdl-report" "$O/gdl-report"
         [ ! -e "$B/report_notify.py" ] || cp -p "$B/report_notify.py" "$O/report_notify.py"
         for u in $UNITS; do [ ! -e "$B/$u" ] || cp -p "$B/$u" "/etc/systemd/system/$u"; done
         systemctl daemon-reload
-        systemctl start gdl-report gdl-report-prune.timer gdl-report-notify.timer || true
+        systemctl start gdl-report gdl-report-prune.timer gdl-report-notify.timer gdl-report-sync-prune.timer || true
         echo "report_install: the previous gdl-report is back" >&2
     else
-        systemctl disable -q gdl-report gdl-report-prune.timer gdl-report-notify.timer 2>/dev/null || true
+        systemctl disable -q gdl-report gdl-report-prune.timer gdl-report-notify.timer gdl-report-sync-prune.timer 2>/dev/null || true
         echo "report_install: first install: gdl-report is stopped and disabled" >&2
     fi
     exit 1
@@ -115,7 +119,7 @@ install -d -m 755 /etc/gdl-report
 systemctl daemon-reload
 systemctl enable -q gdl-report
 systemctl restart gdl-report
-systemctl enable -q --now gdl-report-prune.timer gdl-report-notify.timer
+systemctl enable -q --now gdl-report-prune.timer gdl-report-notify.timer gdl-report-sync-prune.timer
 # The health check: active, and a challenge (or "reports are off") on
 # loopback within 10 s.
 ok=0

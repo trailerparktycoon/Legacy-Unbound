@@ -153,6 +153,35 @@ form with no report code and nothing attached. A label the repository
 doesn't have is skipped. `python .../issue_labels.py --self-test` runs in
 ci.py's unit step. The forms add `type: bug` or `type: idea` themselves.
 
+## Privacy: reports and save sync
+
+Problem reports are above: nothing is sent without the player choosing to
+send it. Cross-save (docs/cross-save.md) uses the same service:
+
+> **Save sync.** When you pick Upload saves, the game sends your save slots
+> (character names, classes, levels, stats and items, about 90 KB) to our
+> server over HTTPS. Nothing else is sent: no account, no device name, no
+> disc data. The server encrypts the saves with your code and keeps only a
+> scrambled form of the code, so we cannot read them without it. Anyone who
+> has your code can download the saves until it expires, so share it only
+> with yourself. Saves are deleted 3 days after upload, after 10 downloads,
+> or when you pick Delete from server, whichever comes first. Encrypted
+> copies can stay in server backups for up to 3 more weeks. Your network
+> address is used only in memory to limit abuse and is never written to
+> disk. Export saves and Import saves never use the network.
+>
+> **Sync key.** With Saves > Sync turned on, the game sends the same saves
+> when it starts and closes, under a sync key it made and keeps in
+> gdl.ini. The server stores them encrypted with that key, under a
+> scrambled form of it, and cannot read them. Anyone with the key, or a
+> pairing code while it lasts (10 minutes, once), can read and replace your
+> saves, so keep the key private. The server's copy is deleted when you
+> pick Turn off sync, or 90 days after the last sync from any device;
+> encrypted copies can stay in server backups for up to 3 more weeks.
+
+This matches what the report service already promises: no address logs,
+Caddy writes no access log, the free tier only.
+
 ## The service
 
 `server/report` (`gdl-report`), on the online server's VM next to the

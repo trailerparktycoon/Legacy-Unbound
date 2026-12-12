@@ -36,16 +36,17 @@ type Item struct {
 // AlertState is kept on disk so a restart neither alerts again nor drops
 // what is held.
 type AlertState struct {
-	WindowStart    time.Time `json:"window_start"` // zero: quiet
-	PendingIssues  int       `json:"pending_issues"`
-	PendingReports int       `json:"pending_reports"`
-	Pending        []Item    `json:"pending"` // the newest few, oldest first
-	LastIssue      int       `json:"last_issue"`
-	IssuesSince    time.Time `json:"issues_since"` // issues created before this are old
-	Day            string    `json:"day"`          // UTC day of DayReports
-	DayReports     int       `json:"day_reports"`
-	AbuseDay       string    `json:"abuse_day"` // the day the abuse warning went
-	Seq            int64     `json:"seq"`
+	WindowStart    time.Time         `json:"window_start"` // zero: quiet
+	PendingIssues  int               `json:"pending_issues"`
+	PendingReports int               `json:"pending_reports"`
+	Pending        []Item            `json:"pending"` // the newest few, oldest first
+	LastIssue      int               `json:"last_issue"`
+	IssuesSince    time.Time         `json:"issues_since"` // issues created before this are old
+	Day            string            `json:"day"`          // UTC day of DayReports
+	DayReports     int               `json:"day_reports"`
+	AbuseDay       string            `json:"abuse_day"`         // the day the abuse warning went
+	Notices        map[string]string `json:"notices,omitempty"` // a notice's key: the UTC day it last went
+	Seq            int64             `json:"seq"`
 }
 
 // Message is an outbox file.
@@ -176,6 +177,23 @@ func (a *Alerter) Report(code, platform, version string, size int64) {
 	}
 	a.add(Item{Kind: "report", Order: now,
 		Text: fmt.Sprintf("private report %s: %s, version %s, %d KB", code, platform, version, (size+1023)/1024)})
+	a.commit()
+}
+
+// Notice sends a warning at once, at most once a UTC day for its key (the
+// cross-save caps, sync.go).
+func (a *Alerter) Notice(key, title, body string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	day := a.Now().UTC().Format("2006-01-02")
+	if a.st.Notices == nil {
+		a.st.Notices = map[string]string{}
+	}
+	if a.st.Notices[key] == day {
+		return
+	}
+	a.st.Notices[key] = day
+	a.send(Message{Title: title, Body: body})
 	a.commit()
 }
 

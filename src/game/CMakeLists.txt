@@ -344,7 +344,8 @@ add_custom_command(OUTPUT "${GDL_UI_FONTS_C}"
 add_library(gdl_game_netscreen STATIC net_screen.c net_title.c
   "${PROJECT_SOURCE_DIR}/launcher/ui_draw.c" "${PROJECT_SOURCE_DIR}/launcher/ui_font.c"
   "${PROJECT_SOURCE_DIR}/launcher/ui_scene.c" "${PROJECT_SOURCE_DIR}/launcher/ui_net.c"
-  "${PROJECT_SOURCE_DIR}/launcher/ui_notes.c" "${PROJECT_SOURCE_DIR}/launcher/ui_report.c" "${GDL_UI_FONTS_C}")
+  "${PROJECT_SOURCE_DIR}/launcher/ui_notes.c" "${PROJECT_SOURCE_DIR}/launcher/ui_report.c"
+  "${PROJECT_SOURCE_DIR}/launcher/ui_saves.c" "${PROJECT_SOURCE_DIR}/launcher/saves_sync.c" "${GDL_UI_FONTS_C}")
 target_include_directories(gdl_game_netscreen PRIVATE "${PROJECT_SOURCE_DIR}/launcher"
   "${PROJECT_SOURCE_DIR}/src/platform/gl" "${PROJECT_SOURCE_DIR}/include")
 # The Switch's update offer (docs/updater.md) uses the updater's core.

@@ -1,0 +1,31 @@
+name: contribution check
+
+# A pull request's sign-offs, files and maintainer-only paths
+# (.github/scripts/contrib_check.py, CONTRIBUTING.md). The script is read
+# from the base commit, never from the pull request, and it only reads the
+# pull request's files as bytes through git. Runs on pull_request only
+# (never pull_request_target): a read-only token and no secrets. No actions
+# beyond checkout, only the runner's git and python3.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  contrib:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sign-off, files and protected paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git show "$BASE:.github/scripts/contrib_check.py" > "$RUNNER_TEMP/contrib_check.py"
+          python3 "$RUNNER_TEMP/contrib_check.py" check "$BASE" "$HEAD"

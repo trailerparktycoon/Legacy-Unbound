@@ -12,6 +12,7 @@ add_library(gdl_xdk_xapi STATIC
   bindings.c
   charrec.c
   save.c
+  savebundle.c
   savestore.c
   timer.c
   xiso.c)
@@ -91,6 +92,8 @@ gdl_xapi_test(save)
 gdl_xapi_test(charrec)
 # A session's saves in memory, each player's own, saved only by its console (savestore.c).
 gdl_xapi_test(store)
+# Saves bundles: export, import with a backup first, the backups kept (savebundle.c).
+gdl_xapi_test(savebundle)
 # LAN play's packets: protocol 2's header and the 1,200-byte cap (net_wire.c).
 gdl_xapi_test(net)
 # A session's log of final frames, for catching a console up (net_log.c).

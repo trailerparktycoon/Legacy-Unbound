@@ -21,7 +21,9 @@ The Win32 build puts it at the top of the build folder, next to `boot/`:
   output goes to `last-run.log` next to `gdl.ini` (the run before's becomes
   `previous-run.log`), and the launcher closes. **Report a problem**, under
   the cards, sends a problem report when the game won't start
-  (docs/report.md).
+  (docs/report.md). Beside it, **Export saves**, **Import saves**,
+  **Restore a backup** and **Open saves folder** move the saves between
+  devices as a `.lus` file (docs/cross-save.md).
   If the game files or the build are missing, it says what to do instead.
 - **Graphics** edits the `[video]` and `[audio]` settings: display (window
   or fullscreen), window size, picture shape (4:3 or widescreen), vsync,

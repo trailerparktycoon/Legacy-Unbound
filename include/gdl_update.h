@@ -108,6 +108,13 @@ int gdl_http_get(const char *url, const char *accept, const char *token, const c
  * (src/report) send with it. */
 int gdl_http_post(const char *url, const char *headers, const void *data, size_t n, int *status, char **body,
                   size_t *len, char *err, int errsz);
+/* The same with any method (GET, POST, PUT, DELETE: data goes with a POST
+ * or PUT), an answer body of at most max bytes (0: 64 KB) and, when
+ * want_header is given, that answer header's value in header_out ("" when
+ * there is none). Cross-save (src/report/sync_net.c) uses it. */
+int gdl_http_request(const char *method, const char *url, const char *headers, const void *data, size_t n,
+                     size_t max, const char *want_header, char *header_out, size_t header_n, int *status,
+                     char **body, size_t *len, char *err, int errsz);
 /* Whether a token may go to url: https and the host api.github.com. */
 int gdl_http_token_allowed(const char *url);
 /* Whether this build has HTTP at all (the Switch without switch-curl

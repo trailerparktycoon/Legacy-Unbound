@@ -13,7 +13,8 @@ sh tools/hooks/install.sh        # or: git config core.hooksPath tools/hooks
   file, or is larger than 5 MB;
 - content, a file name or a commit message has a home path
   (`/Users/<name>`, `C:\Users\<name>`), a private IP address, a MAC address,
-  or an email address outside the allow list;
+  or an email address outside the allow list (a commit message's
+  `Signed-off-by:` and `Co-authored-by:` trailers may hold any email);
 - a file is a local environment file (`*.env`), or local tooling and notes
   that belong outside the repository.
 

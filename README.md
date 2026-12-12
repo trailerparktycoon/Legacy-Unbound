@@ -462,6 +462,16 @@ or join rooms. It keeps nothing on disk and its logs hold only counts, never
 addresses or room codes. On a direct link the consoles also see each other's
 addresses; on a relayed link they don't.
 
+**Save sync.** Upload saves, Download saves and Sync (start screen >
+Saves) send your save slots (character names, classes, levels, stats and
+items) to the server over HTTPS, encrypted there with your code or sync key,
+which the server never keeps, so it can't read them. Anyone with the code or
+key can download them, so keep it to yourself. A code's saves go after 3
+days or 10 downloads (or Delete from server), a sync key's 90 days after the
+last sync (or Turn off sync); encrypted copies can stay in server backups up
+to 3 more weeks. Your address is used only in memory to limit abuse. Export
+and Import never use the network. Details: `docs/report.md`.
+
 **Problem reports.** Nothing is ever sent automatically. A report goes only
 when you choose **Report a problem** and confirm it, and the screen before
 sending lists every file in it. It holds your description, the game's log,
@@ -659,9 +669,10 @@ Only the newest five crash and desync reports are kept.
 
 [docs/build.md](docs/build.md) covers building every version yourself, the
 tests and how the code is laid out; [docs/linux.md](docs/linux.md) covers
-Linux and the Steam Deck. For now the project takes issues, not pull
-requests: [CONTRIBUTING.md](CONTRIBUTING.md) says how to report a problem
-and the rules for anything you share. Security problems go privately, as
+Linux and the Steam Deck. Issues and pull requests are both welcome:
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to report a problem, what
+changes we take, how an accepted pull request lands, and the rules for
+anything you share. Security problems go privately, as
 [SECURITY.md](SECURITY.md) says.
 [docs/README.md](docs/README.md) lists the technical notes.
 
