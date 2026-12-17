@@ -163,7 +163,13 @@ downloaded to the app's cache, checked against the release's SHA256SUMS,
 and handed to Android's package installer through the app's own content
 provider (FileProvider.java). The player confirms the install; the first
 time, Android asks them to let the app install apps ("Allow from this
-source"). Android installs it only if it is signed with the installed
+source"): the app opens that screen and, when the player comes back, goes
+on to the install, or asks again if it is still off (LU #10). If Android
+closes the app meanwhile, the update is offered at its next start and the
+download kept in the cache, checked again, is used without fetching it
+again. A debug build takes `[update] version` in gdl.ini as its own version,
+for testing this (tools/scripts/android_update_perm.py, in android_ci.py).
+Android installs it only if it is signed with the installed
 app's key, the release key (docs/android.md), so an APK from anywhere else
 can't replace the game. Saves, settings and game files stay.
 

@@ -8,12 +8,18 @@ the debug APK (android.py build first) installed on its own emulator, then
     attacking and hurting the player (about 2 minutes; needs the disc);
   - the same fight as the Mac's, frame for frame (fighthash.py against the
     file ci.py's state step left; needs the disc);
+  - the 60 fps pictures as the Mac's: GDL_INTERPOLATE's in-between
+    pictures on the same frames, against the game's frames either side and
+    against the Mac's (interp_pictures.py against the folder ci.py's
+    interp_pictures step left; needs the disc);
   - back to the start screen after a netplay session: the game joins a
     host on this machine (--host-exe, this worktree's game) through
     --emu-host (the emulator's alias for this machine), leaves, and the
     app starts itself again (android_netplay_restart.py; needs the disc);
   - the game's own online features through Android's HTTP
-    (netcheck.py --android, against the mocks on this machine).
+    (netcheck.py --android, against the mocks on this machine);
+  - the updater's trip to Android's "install unknown apps" screen and back
+    to the installer (android_update_perm.py, LU #10).
 
     python3 tools/scripts/android_ci.py [--avd gdl35] [--port 5584] [--gpu host] [--work DIR]
         [--host-exe build/ci-mac/gdl] [--emu-host 10.0.2.2]
@@ -181,6 +187,8 @@ def main():
             return 1
         step("net check", [py, os.path.join(SCR, "netcheck.py"), "--android", "--work",
                            os.path.join(a.work, "netcheck")], fails)
+        step("the updater through Settings", [py, os.path.join(SCR, "android_update_perm.py"), "--out",
+                                              os.path.join(a.work, "update-perm")], fails)
         if android.find_disc():
             r = subprocess.run([py, os.path.join(SCR, "android.py"), "push-disc"], capture_output=True, text=True)
             if r.returncode:
@@ -197,6 +205,12 @@ def main():
                 step("the same fight as the Mac's", [py, os.path.join(SCR, "fighthash.py"), "--android", "--work",
                                                      os.path.join(a.work, "fighthash")] +
                      (["--against", mac] if os.path.exists(mac) else []), fails)
+                # The in-between pictures (LU #6: flicker at 60 fps on
+                # Android only), against the Mac's of the same frames.
+                mac = os.path.join(android.ROOT, "build", "interp-pictures")
+                step("the 60 fps pictures as the Mac's", [py, os.path.join(SCR, "interp_pictures.py"), "--android",
+                                                          "--work", os.path.join(a.work, "interp-pictures")] +
+                     (["--against", mac] if os.path.isdir(mac) else []), fails)
                 if a.host_exe and os.path.isfile(a.host_exe):
                     step("back to the start screen after netplay",
                          [py, os.path.join(SCR, "android_netplay_restart.py"), "--exe", a.host_exe, "--address",

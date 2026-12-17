@@ -37,6 +37,14 @@ void gdl_menu_fit_line(const char *page, const char *text, int left, int right, 
 /* GDL_MENU_FIT: what on page reaches from y top to bottom; past the
  * title or into the button prompts is an overlap. */
 void gdl_menu_fit_rows(const char *page, const char *what, int top, int bottom, const OPTMENU *menu);
+/* Every OPTMENU the game links, by name: the table
+ * tools/scripts/gen_menu_list.py writes from the decomp's data units and
+ * src/game at build time, ending {0, 0}. */
+typedef struct GdlMenuFitMenu {
+    const char *name;
+    OPTMENU *menu;
+} GdlMenuFitMenu;
+extern const GdlMenuFitMenu gdl_menu_fit_menus[];
 /* Every menu's text, at each aspect; 0 if it all fits. */
 int gdl_menu_fit_check(void);
 /* The port's pages' parts of it (gfx_menu.c, buttons_menu.c). */

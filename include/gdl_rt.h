@@ -31,6 +31,10 @@ void gdl_rt_sync(void);
 
 /* fn(copy of arg's n bytes) on the render thread, later, in order. */
 void gdl_rt_post(GdlRtFn fn, const void *arg, uint32_t n);
+/* The same, and the render thread told now, not once a batch fills or
+ * the frame ends: for GDL_INTERPOLATE's held frame, which goes to the
+ * screen half way through the frame (platform.c). */
+void gdl_rt_post_now(GdlRtFn fn, const void *arg, uint32_t n);
 /* The same in two steps, for a command built in place: n payload bytes,
  * then commit with the size alloc gave. */
 void *gdl_rt_alloc(uint32_t n, uint32_t *size);

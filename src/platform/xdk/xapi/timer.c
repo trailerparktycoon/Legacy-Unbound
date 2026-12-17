@@ -23,9 +23,15 @@ static Timer timers[MAX_TIMERS];
 static UINT next_id = 1;
 static SDL_SpinLock timer_lock;
 /* GDL_INTERPOLATE (GetTickCount): 1 when a frame ended, 2 once the next
- * frame's first tick count is in mid_tick, 0 once its held frame is shown. */
+ * frame's first tick count is in mid_tick (the fixed clock), 0 once its
+ * held frame is shown. On the live clock without the vblanks, the held
+ * frame is timed from the frame end instead: mid_end_us, when frame
+ * mid_end_frame ended, and sent_us, when the render thread began the swap
+ * of that frame's picture (gdl_timer_picture_sent), sent_frame's. */
 static int mid_wait;
 static DWORD mid_tick;
+static uint64_t mid_end_us, mid_end_frame, sent_us, sent_frame = UINT64_MAX;
+static SDL_SpinLock sent_lock;
 
 static Timer *timer_of(UINT id)
 {
@@ -199,6 +205,58 @@ void gdl_timer_clock_skipped(uint64_t us)
     deadline_us = deadline_us > us ? deadline_us - us : 0;
     mid_due_us = mid_due_us > us ? mid_due_us - us : 0;
     wait_end_us = wait_end_us > us ? wait_end_us - us : 0;
+    mid_end_us = mid_end_us > us ? mid_end_us - us : 0;
+    SDL_AtomicLock(&sent_lock);
+    sent_us = sent_us > us ? sent_us - us : 0;
+    SDL_AtomicUnlock(&sent_lock);
+}
+
+uint64_t gdl_held_due_us(uint64_t end_us, uint64_t sent_us_, uint64_t period_us)
+{
+    uint64_t period = period_us ? period_us : GAME_FRAME_US;
+    if (!sent_us_)
+        return end_us + period; /* never sent: the frame went unshown */
+    return (sent_us_ > end_us ? sent_us_ : end_us) + period / 2;
+}
+
+void gdl_timer_picture_sent(uint64_t frame)
+{
+    uint64_t now = gdl_clock_us();
+    SDL_AtomicLock(&sent_lock);
+    sent_us = now;
+    sent_frame = frame;
+    SDL_AtomicUnlock(&sent_lock);
+}
+
+/* held_due's, as far as a sleep may go: while the picture is still to go
+ * out (the render thread on it), half a period from the frame end, the
+ * soonest it can be, then the count is read again. */
+static uint64_t held_wake(void)
+{
+    uint64_t frame;
+
+    SDL_AtomicLock(&sent_lock);
+    frame = sent_frame;
+    SDL_AtomicUnlock(&sent_lock);
+    if (frame == mid_end_frame)
+        return 0;
+    return mid_end_us + (gdl_clock_vsync_us() ? gdl_clock_vsync_us() : GAME_FRAME_US) / 2;
+}
+
+/* When the held frame is due on the live clock without the vblanks: half a
+ * period after this frame's picture went out (gdl_held_due_us), not
+ * before it: a render thread behind by its swaps' vblanks (Android at
+ * 60 Hz) sent the picture over half a period after the frame end, and a
+ * held frame timed from the frame end went out 0.5 ms after it. */
+static uint64_t held_due(void)
+{
+    uint64_t at, frame;
+
+    SDL_AtomicLock(&sent_lock);
+    at = sent_us;
+    frame = sent_frame;
+    SDL_AtomicUnlock(&sent_lock);
+    return gdl_held_due_us(mid_end_us, frame == mid_end_frame ? at : 0, gdl_clock_vsync_us());
 }
 
 uint64_t gdl_vsync_lead_us(void)
@@ -282,6 +340,8 @@ void gdl_timer_frame(void)
     uint64_t end_us;
 
     mid_wait = 1;
+    mid_end_us = gdl_clock_us();
+    mid_end_frame = gdl_clock_frame();
     if (!gdl_config.fixed_clock) {
         uint64_t period = gdl_clock_vsync_us();
         if (period) {
@@ -339,8 +399,14 @@ void gdl_timer_frame(void)
 }
 
 /* GDL_INTERPOLATE: the game's frame held back at a frame end is shown half
- * a frame (17 of the game's 34 ticks) after the first tick count the game
- * reads in the next frame, which is where its 34-tick wait starts. */
+ * way to the next one. With the vblanks known, once the in-between frame is
+ * up (vblank_frame). Without them on the live clock, half a period after the
+ * frame end's picture went out (held_due): timed from the first tick count
+ * the game reads in the frame, as before, it went out 29 ms after it in A1
+ * and 5 ms before the next (the game reads the count 12 ms into the frame),
+ * one picture on the screen a refresh and the other three at 120 Hz with
+ * vsync off (LU #6). On the fixed clock, 17 of the game's 34 ticks after
+ * the first tick count it reads in the next frame, where its wait starts. */
 static DWORD mid_frame(DWORD ticks)
 {
     if (vblank_paced) {
@@ -355,6 +421,13 @@ static DWORD mid_frame(DWORD ticks)
              * so this says nothing there. */
             if (SWAP_NO_VBLANK && gdl_clock_us() - mid_due_us > HELD_LATE_US)
                 held_late++;
+        }
+        return ticks;
+    }
+    if (!gdl_config.fixed_clock) {
+        if (gdl_clock_us() >= held_due()) {
+            mid_wait = 0;
+            gdl_platform_mid_frame();
         }
         return ticks;
     }
@@ -528,6 +601,8 @@ static int frame_sleep(DWORD t)
     if (gdl_config.interpolate && mid_wait && !gdl_net_active()) {
         if (vblank_paced)
             cap = mid_due_us;
+        else if (!gdl_config.fixed_clock)
+            cap = (cap = held_wake()) ? cap : held_due();
         else if (mid_wait != 2 || !tick_due_us(t, mid_tick + GAME_FRAME_US / 2000u, &cap))
             cap = 0;
         if (cap && cap < due)

@@ -53,7 +53,11 @@ no addresses on disk, and logs only counts (The server, below).
 The start screen offers **Host online** and **Join online** under the
 LAN choices. The host's lobby shows the room code; the others choose Join
 online and type it on the keyboard, or pick each letter with the pad (up
-and down change the letter, left and right move, A joins). Codes use 31
+and down change the letter, left and right move, A joins). Typed letters
+are only letters there, though the keyboard's T, G, F and H are also
+player 1's D-pad: a typed T stays T (LU #11; `include/gdl_room_keys.h`,
+ctest `platform_room_keys`). Keys with Alt, or with Ctrl or Cmd other than
+V for pasting, pass through, so Alt+Enter still toggles fullscreen. Codes use 31
 letters and numbers without the ones that read alike (no I, L, O, 0 or
 1). Everything else is as on a LAN: the host starts with START once the
 others are in, and plays from its saves.

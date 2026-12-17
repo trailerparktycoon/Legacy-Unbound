@@ -124,7 +124,10 @@ The id is in the last release's build folder
 or in its `gdl.exe` (`grep -a -o '[0-9a-f]\{10\}/[0-9a-f]\{10\}'`). Then
 check a session with one console on each version, both ways round.
 0.9.5 kept 0.9.4's `b4c284d878/7a1af0940e`; 0.9.6 takes its own, so it doesn't
-play with 0.9.5 or older.
+play with 0.9.5 or older. 0.9.7 keeps 0.9.6's `c0b9c263fc/9fd2df9a9e`: since
+0.9.6 only the start screen's pages, the report page, the pads' button
+order, Android's Back and the updater changed, none of what a session
+agrees on.
 
 ## 2. Stage and check (the PC)
 

@@ -1,0 +1,3 @@
+# Turns on the live pads in a headless run (GDL_VPAD); the test attaches
+# its own virtual controllers.
+0 key NONE

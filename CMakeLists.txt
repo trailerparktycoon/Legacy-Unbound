@@ -445,6 +445,15 @@ gdl_target_defaults(platform_invite)
 target_include_directories(platform_invite PRIVATE "${PROJECT_SOURCE_DIR}/include")
 add_test(NAME platform_invite COMMAND platform_invite)
 
+# Room codes from the keyboard: a typed T stays T though T is also the
+# pad's Up, and other layouts type their own letters (include/gdl_room_keys.h).
+add_executable(platform_room_keys src/platform/sdl/tests/test_room_keys.c)
+gdl_target_defaults(platform_room_keys)
+target_include_directories(platform_room_keys PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_link_libraries(platform_room_keys PRIVATE SDL2::SDL2)
+target_compile_definitions(platform_room_keys PRIVATE SDL_MAIN_HANDLED)
+add_test(NAME platform_room_keys COMMAND platform_room_keys)
+
 # gamescope and the Steam Deck from the session's variables, for starting in
 # fullscreen there (src/platform/sdl/gamescope.c).
 add_executable(platform_gamescope src/platform/sdl/tests/test_gamescope.c src/platform/sdl/gamescope.c)

@@ -29,7 +29,8 @@ enum {
     UI_REP_B_START = 16,
     UI_REP_B_X = 32,
     UI_REP_B_LEFT = 64,
-    UI_REP_B_RIGHT = 128
+    UI_REP_B_RIGHT = 128,
+    UI_REP_B_SYSTEM = 256 /* Android's own Back */
 };
 
 /* What the caller does after ui_report_input. */
@@ -48,6 +49,7 @@ typedef struct UiReport {
     int screen_kb;     /* the pad goes on, OK or a tap brings up an on-screen
                         * keyboard that types into the box (Android) */
     int typing;        /* that keyboard is up: the cursor shows */
+    int stopped;       /* Back ended typing on a real keyboard (ui_report_resume) */
     int launcher;      /* in the launcher: the issue form opens in the browser */
     double t;
     char text[GDL_REPORT_DESC_MAX * 4 + 1];
@@ -83,12 +85,30 @@ void ui_report_type(UiReport *s, const char *utf8);
 void ui_report_backspace(UiReport *s);
 void ui_report_set_text(UiReport *s, const char *utf8);
 
+/* SDL's text input for the page, each frame before ui_report_input: on
+ * while a real keyboard types; with an on-screen one (screen_kb), on from a
+ * tap and off at its Enter (done); off on the other pages. Sets typing.
+ * SDL starts with text input on and no keyboard showing, so the game and
+ * the launcher turn it off after SDL_Init, and ui_report_open does again:
+ * else the first OK would only turn it off, and a tap do nothing. */
+void ui_report_keyboard(UiReport *s, int tap, int done);
+/* UI_REP_KEYBOARD with screen_kb: the on-screen keyboard up, or away. */
+void ui_report_keyboard_toggle(UiReport *s);
+/* A key or a click on UI_REP_TYPE: typing goes on after Back ended it. */
+void ui_report_resume(UiReport *s);
+
 /* Presses since the last call; what the caller does next. UI_REP_KEYBOARD
  * asks for the platform's keyboard (the Switch's); UI_REP_OPEN_URL for
- * url_full in the browser. Call ui_report_poll each frame too. */
+ * url_full in the browser. Call ui_report_poll each frame too.
+ * Back on UI_REP_TYPE ends typing (and puts an on-screen keyboard away)
+ * first, and the next one leaves the page; with the box empty, the first
+ * leaves. UI_REP_B_SYSTEM leaves at once
+ * with screen_kb: Android's keyboard takes Back for itself while it is up,
+ * so one that gets here found none, even if SDL didn't see it close. */
 int ui_report_input(UiReport *s, unsigned buttons);
 void ui_report_poll(UiReport *s);
-/* A click at (x, y) in the canvas's units, as a press. */
+/* A click at (x, y) in the canvas's units, as a press; on Cancel it leaves
+ * the page, typing or not. */
 int ui_report_click(UiReport *s, float x, float y);
 
 /* The page, in a w x h area of units at the canvas's origin. */

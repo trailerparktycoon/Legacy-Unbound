@@ -1242,6 +1242,111 @@ static int render_between(float t, const D3DVIEWPORT8 *now_vp)
     return 1;
 }
 
+/* ---- GDL_INTERP_TEXCHECK=1: textures uploaded again after a draw used them ----
+ *
+ * The in-between picture is drawn at the frame's end with each texture as
+ * GL then holds it. A texture the frame uploaded again after a draw had
+ * sampled it (new bits from a lock, or a paletted one with another
+ * palette) is drawn there as it was last uploaded, not as that draw showed
+ * it: a wrong picture every other one. Counted on the drawing thread
+ * (bind_stage and upload_texture in gl_d3d.c, the render thread's with
+ * GDL_RENDER_THREAD), not in the in-between pass's own draws; each frame
+ * with any prints a line at its end, and a total at exit. Without the
+ * render thread the in-between pass uploads a paletted texture again for
+ * each draw's palette (bind_stage), so there only "bits" is wrong. */
+int gdl_interp_tc = -1;
+static uint32_t tc_frame = 1;
+static int in_between; /* render_between is drawing */
+static struct {
+    unsigned bits, pal, same; /* this frame's */
+    char what[4][48];         /* its first few */
+    uint64_t t_bits, t_pal, t_same, frames, bad_frames;
+    uint64_t binds, uploads, between_uploads; /* all seen, so a 0 above means something */
+} tc;
+
+static int tc_on(void)
+{
+    if (gdl_interp_tc < 0) {
+        const char *e = getenv("GDL_INTERP_TEXCHECK");
+        gdl_interp_tc = e && e[0] == '1';
+    }
+    return gdl_interp_tc;
+}
+
+void gdl_interp_tc_bound(GdlTexture *t)
+{
+    if (tc_on() && !in_between) {
+        t->tc_frame = tc_frame;
+        tc.binds++;
+    }
+}
+
+void gdl_interp_tc_upload(GdlTexture *t, const GdlPalette *pal)
+{
+    uint64_t bits, ph;
+    int kind;
+
+    if (!tc_on())
+        return;
+    if (in_between) {
+        /* Without the render thread: a paletted texture drawn again with
+         * another palette, or bits the game wrote after the frame's last
+         * draw of it (then shown in the in-between picture too early). */
+        tc.between_uploads++;
+        return;
+    }
+    tc.uploads++;
+    bits = hash_bytes(t->mem + t->level_off[0], t->level_size[0], 0xCBF29CE484222325ull);
+    ph = pal ? hash_bytes(pal->colors, (size_t)pal->count * sizeof(uint32_t), 0xCBF29CE484222325ull) : 0;
+    if (t->tc_frame == tc_frame) {
+        unsigned n = tc.bits + tc.pal + tc.same;
+        kind = bits != t->tc_bits ? 0 : ph != t->tc_pal ? 1 : 2;
+        if (kind == 0)
+            tc.bits++;
+        else if (kind == 1)
+            tc.pal++;
+        else
+            tc.same++;
+        if (n < 4)
+            snprintf(tc.what[n], sizeof tc.what[n], "%dx%d fmt 0x%x %s", t->width, t->height, (unsigned)t->fmt,
+                     kind == 0 ? "bits" : kind == 1 ? "palette" : "same");
+    }
+    t->tc_bits = bits;
+    t->tc_pal = ph;
+}
+
+static void tc_report(void)
+{
+    fprintf(stderr, "gdl: interp texcheck: %llu frames, %llu with a texture uploaded again after a draw used it: "
+                    "%llu new bits, %llu another palette, %llu the same again (of %llu uploads, %llu binds; %llu "
+                    "uploads in the in-between pictures)\n",
+            (unsigned long long)tc.frames, (unsigned long long)tc.bad_frames, (unsigned long long)tc.t_bits,
+            (unsigned long long)tc.t_pal, (unsigned long long)tc.t_same, (unsigned long long)tc.uploads,
+            (unsigned long long)tc.binds, (unsigned long long)tc.between_uploads);
+}
+
+static void tc_frame_end(void)
+{
+    unsigned i, n;
+
+    if (!tc_on())
+        return;
+    if (!tc.frames++)
+        atexit(tc_report);
+    n = tc.bits + tc.pal + tc.same;
+    if (n) {
+        tc.bad_frames++;
+        fprintf(stderr, "gdl: interp texcheck: frame %llu: %u new bits, %u another palette, %u the same again (",
+                (unsigned long long)gdl_clock_frame(), tc.bits, tc.pal, tc.same);
+        for (i = 0; i < n && i < 4; i++)
+            fprintf(stderr, "%s%s", i ? "; " : "", tc.what[i]);
+        fprintf(stderr, "%s)\n", n > 4 ? "; ..." : "");
+    }
+    tc.t_bits += tc.bits, tc.t_pal += tc.pal, tc.t_same += tc.same;
+    tc.bits = tc.pal = tc.same = 0;
+    tc_frame++;
+}
+
 /* At a frame's end, before it is presented: draws the in-between frame
  * into the interpolation target if one can be made (1), and starts
  * recording the next frame. `ok` is 0 when the in-between frame mustn't be
@@ -1259,8 +1364,11 @@ int gdl_interp_frame_end(int ok, const D3DVIEWPORT8 *now_vp)
         stats.t_settle += SDL_GetPerformanceCounter() - t1;
     }
     stats.frames++;
+    tc_frame_end();
     if (ok && have_prev && gdl_glb_set_target(1) == 0) {
+        in_between = 1;
         made = render_between(getenv("GDL_INTERP_T") ? (float)atof(getenv("GDL_INTERP_T")) : 0.5f, now_vp);
+        in_between = 0;
         gdl_glb_set_target(0);
     }
     stats.made += made;

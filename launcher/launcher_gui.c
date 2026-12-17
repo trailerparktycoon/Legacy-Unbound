@@ -1064,8 +1064,6 @@ static void report_open(void)
     st.report_on = 1;
     st.report_opened = 0;
     drop_close();
-    if (!st.typical)
-        SDL_StartTextInput();
 }
 
 static void report_end(void)
@@ -1097,17 +1095,20 @@ static void report_poll(void)
         if (!st.typical && SDL_OpenURL(report.url_full) != 0)
             toast("No browser opened. The link is on the page.");
     }
-    if (report.step != UI_REP_TYPE && SDL_IsTextInputActive())
-        SDL_StopTextInput();
+    ui_report_keyboard(&report, 0, 0);
 }
 
-/* The report's keys: typing on its first page; arrows, Enter and Escape. */
+/* The report's keys: typing on its first page; arrows, Enter and Escape
+ * (which ends typing, then leaves, or leaves at once from an empty box; any
+ * other key types again). */
 static void report_key(const SDL_KeyboardEvent *k)
 {
     SDL_Keycode sym = k->keysym.sym;
     unsigned b = 0;
 
     if (report.step == UI_REP_TYPE) {
+        if (sym != SDLK_ESCAPE && sym != SDLK_AC_BACK && sym != SDLK_RETURN && sym != SDLK_KP_ENTER)
+            ui_report_resume(&report);
         if (sym == SDLK_BACKSPACE) {
             ui_report_backspace(&report);
             return;
@@ -1121,7 +1122,7 @@ static void report_key(const SDL_KeyboardEvent *k)
         return;
     if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER)
         b = report.step == UI_REP_TYPE ? UI_REP_B_START : UI_REP_B_OK;
-    else if (sym == SDLK_ESCAPE)
+    else if (sym == SDLK_ESCAPE || sym == SDLK_AC_BACK)
         b = UI_REP_B_BACK;
     else if (sym == SDLK_UP)
         b = UI_REP_B_UP;
@@ -2804,6 +2805,9 @@ int launcher_gui_run(void)
         fprintf(stderr, "launcher: SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+    /* As in the game (platform.c): off until a text box asks. */
+    if (SDL_IsTextInputActive())
+        SDL_StopTextInput();
     if (ui_font_init() != 0) {
         fprintf(stderr, "launcher: built-in fonts didn't load\n");
         return 1;
@@ -2906,7 +2910,10 @@ int launcher_gui_run(void)
                     to_layout(ev.button.x, ev.button.y, &x, &y);
                     id = hit_at(x, y);
                     if (st.report_on && id != ID_MIN && id != ID_MAX && id != ID_CLOSE) {
-                        report_after(ui_report_click(&report, x, y));
+                        int r = ui_report_click(&report, x, y);
+                        if (r == UI_REP_KEEP)
+                            ui_report_resume(&report);
+                        report_after(r);
                         st.pressed = ID_NONE;
                         break;
                     }

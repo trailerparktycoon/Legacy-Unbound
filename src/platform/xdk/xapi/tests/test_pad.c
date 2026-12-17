@@ -3,6 +3,7 @@
  * from GDL_PAD_SCRIPT (tests/pad_script.txt) instead. */
 #include "gdl_buttons.h"
 #include "gdl_platform.h"
+#include "gdl_system_back.h"
 #include "xdk/xapi.h"
 
 #include <stddef.h>
@@ -64,6 +65,56 @@ static void bindings(void)
     CHECK_EQ(codes[0], SDL_SCANCODE_UP);
     CHECK_EQ(gdl_pad_parse_buttons(gdl_setting_default("GDL_BUTTON_BLACK"), axis, ids, 4), 1);
     CHECK_EQ(ids[0], SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+}
+
+/* Android's system Back (pad.c, gdl_system_back.h) is player 1's Back,
+ * the button Escape is on a keyboard. Every start-screen page (the menu,
+ * Saves, Join online's room code, Find a game, the lobby, the update and
+ * notice pages) goes back on that button as on B, so Back goes back on
+ * each as Escape and B do; in the game it is Escape's button too. A
+ * handheld's B sent with it is one press. */
+static void system_back(void)
+{
+    static Uint8 keys[SDL_NUM_SCANCODES];
+    GdlPadState esc, sys;
+    GdlSystemBack s = {0};
+
+    /* Escape's buttons, and the system Back's: the same. */
+    memset(&esc, 0, sizeof esc);
+    keys[SDL_SCANCODE_ESCAPE] = 1;
+    gdl_bind_keys(keys, SDL_NUM_SCANCODES, 0, &esc);
+    keys[SDL_SCANCODE_ESCAPE] = 0;
+    CHECK_EQ(esc.buttons, XINPUT_GAMEPAD_BACK);
+    memset(&sys, 0, sizeof sys);
+    CHECK_EQ(gdl_system_back_key(&s, 1000), 1);
+    if (gdl_system_back_read(&s, 1))
+        sys.buttons |= XINPUT_GAMEPAD_BACK;
+    CHECK_EQ(sys.buttons, esc.buttons);
+    CHECK(!memcmp(sys.analog, esc.analog, sizeof sys.analog));
+
+    /* Held while the key is down; gone once it is up. */
+    CHECK_EQ(gdl_system_back_read(&s, 1), 1);
+    CHECK_EQ(gdl_system_back_read(&s, 0), 1);
+    CHECK_EQ(gdl_system_back_read(&s, 0), 0);
+    /* A tap down and up between two reads still reads once. */
+    CHECK_EQ(gdl_system_back_key(&s, 2000), 1);
+    CHECK_EQ(gdl_system_back_read(&s, 0), 1);
+    CHECK_EQ(gdl_system_back_read(&s, 0), 0);
+
+    /* The pad's B, then Back from the same press: Back doesn't count. */
+    CHECK_EQ(gdl_system_back_pad(&s, 3000), 1);
+    CHECK_EQ(gdl_system_back_key(&s, 3000 + GDL_SYSTEM_BACK_MS - 1), 0);
+    CHECK_EQ(gdl_system_back_read(&s, 1), 0);
+    /* Back first, then the B: Back is let go, and the report page drops
+     * the B. */
+    CHECK_EQ(gdl_system_back_key(&s, 4000), 1);
+    CHECK_EQ(gdl_system_back_pad(&s, 4010), 0);
+    CHECK_EQ(gdl_system_back_read(&s, 1), 0);
+    /* Apart, both count. */
+    CHECK_EQ(gdl_system_back_pad(&s, 5000), 1);
+    CHECK_EQ(gdl_system_back_key(&s, 5000 + GDL_SYSTEM_BACK_MS), 1);
+    CHECK_EQ(gdl_system_back_read(&s, 0), 1);
+    CHECK_EQ(gdl_system_back_pad(&s, 5000 + 2 * GDL_SYSTEM_BACK_MS), 1);
 }
 
 static void env_run(void)
@@ -231,6 +282,7 @@ int main(int argc, char **argv)
     gdl_config_load(); /* GDL_HEADLESS=1: no real pads */
     gdl_clock_init(1);
     bindings();
+    system_back();
     if (argc > 1 && strcmp(argv[1], "env") == 0) {
         env_run();
         return check_result("xapi_pad_env");

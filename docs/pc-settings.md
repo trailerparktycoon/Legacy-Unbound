@@ -374,9 +374,29 @@ player 1 on the keyboard with `a = Space`; a pad unplugged and plugged in
 again mid-level (back on its port); and, with `GDL_BOT` fighting, the
 game's rumble reaching the virtual pads and stopping (39321/0 for 21
 frames, the first hit). ci.py's mac step runs it when the disc is there.
-Virtual pads take SDL's mapping for their buttons, so what a real Switch
-pad's labels do (`SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS`) still needs
-a real pad.
+These virtual pads number their buttons by Xbox position, so they don't
+show what a real Switch pad's letters do; the test below does.
+
+### Nintendo-style controllers
+
+The face buttons go by position on every platform: the bottom one is the
+Xbox's A (confirm), the right B (back), the left X, the top Y, whatever is
+printed on them. SDL goes by the letters on Nintendo pads (the Switch Pro
+Controller, Joy-Cons, 8BitDo pads in Switch mode) unless
+`SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS` is 0 when the controllers
+start, so `gdl_platform_init` (platform.c) sets it first, for every
+platform. The environment variable `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=1`
+overrides it. The swap table in `pad_layout.c` is applied on Android only
+(docs/android.md, "Controllers"); elsewhere it only picks the pictures for
+`glyphs = auto`.
+
+ctest `xapi_pad_position_switch` and `xapi_pad_position_xbox`
+(`src/platform/xdk/xapi/tests/test_pad_position.c`) start the platform as
+the game does, plug in a virtual Switch Pro Controller or Xbox pad, press
+each face button and check what `XInputGetState` gives the game. The
+Switch one uses the mapping SDL's own list picked for a real Pro Controller
+on that system. SDL's HIDAPI driver can't be fed a virtual pad, so for it
+the test checks that the hint it reads is 0.
 
 ## Aspect ratio and widescreen
 
@@ -671,7 +691,16 @@ N-1 and N as shown, and `window-N-game.ppm`, the game's frame N. For
 checking: `GDL_INTERP_DEBUG=1` prints each frame's draw and pairing
 counts and a cost report at exit (3 also leaves out what wasn't
 blended), and `GDL_INTERP_T=t` draws the frame in between t of the way
-(1 gives the newer frame's own picture).
+(1 gives the newer frame's own picture). `GDL_INTERP_TEXCHECK=1` counts
+textures uploaded again after a draw of the same frame used them (new
+bits from a lock, or a paletted texture with another palette): the frame
+in between is drawn at the frame's end with each texture as it is then,
+so such a draw would show the wrong texture every other picture. Each
+frame with any prints a line, and a total at exit gives the counts with
+all uploads and binds seen. In A1 and on the start screen there were
+none, on a Mac and on the Android emulator (December 2026).
+`tools/scripts/interp_pictures.py` checks the in-between pictures
+themselves (ci.py's `interp_pictures` step; docs/android.md, "CI").
 
 ## Updates
 

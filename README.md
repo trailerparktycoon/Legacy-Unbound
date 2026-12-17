@@ -11,7 +11,7 @@ internet.
 It is code only. No game files come with it: you play with your own copy of
 the game.
 
-> **Beta (version 0.9.6).** The game is playable, but expect rough edges,
+> **Beta (version 0.9.7).** The game is playable, but expect rough edges,
 > and please report what you find (see
 > [Reporting a problem](#reporting-a-problem)).
 
@@ -257,6 +257,10 @@ the button printed B, and the game shows the Switch's buttons to match. If
 the pictures don't match your controller, change them under **Options >
 Controls > Buttons > Pictures** (see [Controls](#controls)).
 
+Android's **Back** (the back gesture, or a handheld's Back key) is the
+controller's Back: on the start screen's pages it goes back a page, as B
+does, and in the game it does what Back does.
+
 There are no touch controls yet: use a controller or the handheld's own
 buttons. The picture stays in the device's normal landscape, so it doesn't
 flip when you turn a phone over.
@@ -304,7 +308,8 @@ flip when you turn a phone over.
 
 The game was made for the Xbox pad. Any controller your computer recognizes
 works on a PC, a Mac or a Steam Deck, with buttons matched by position (the bottom face button is the
-Xbox's A, and so on).
+Xbox's A, and so on), on a Switch Pro Controller or another pad with
+Nintendo-style letters too.
 
 | Xbox pad | PC keyboard (player 1) | Switch |
 | --- | --- | --- |
@@ -599,7 +604,8 @@ start the game again from the Homebrew Menu. On Android, the game checks
 for a new release when it starts (once a day): choose **Update**, and it
 downloads the new APK, checks it, and hands it to Android, which asks you
 to confirm the install. The first time, Android asks you to allow Legacy
-Unbound to install its updates (**Allow from this source**).
+Unbound to install its updates (**Allow from this source**): turn it on and
+go back, and the update carries on.
 
 Updates replace the program files only. They never touch your saves,
 settings, game files or HD texture packs. Every file is checked against the
@@ -621,8 +627,8 @@ release's `SHA256SUMS` before anything changes. More in
   card.
 - **Updates on Linux and the Steam Deck** use the system's own `libcurl`.
   SteamOS and the common desktop Linux systems have it.
-- **0.9.6 plays online and on a LAN only with 0.9.6**, not with 0.9.5 or
-  older. Update every console first.
+- **0.9.7 plays online and on a LAN with 0.9.6 and 0.9.7 only**, not with
+  0.9.5 or older. Update every console first.
 - **On Android** there are no touch controls yet, and exported save files
   can't be copied off the device: use a code or sync (see
   [Moving saves between devices](#moving-saves-between-devices)).
@@ -716,8 +722,9 @@ same server. Check the room code, and that everyone has the same version. If
 Windows Firewall asks, allow it on private networks.
 
 **It says the host is on a different version.**
-Everyone needs the same version. 0.9.6 doesn't play online or on a LAN with
-0.9.5 or older: update every console.
+Everyone needs a version that plays with the others'. 0.9.7 plays with
+0.9.6, but neither plays online or on a LAN with 0.9.5 or older: update
+every console.
 
 **My connection dropped in the middle of an online game.**
 Choose **Join online** with the same room code within five minutes to take
@@ -749,8 +756,8 @@ The easiest way is **Report a problem**, on every platform:
   the Play page.
 
 Type what happened (on a Steam Deck, **STEAM + X** brings up the keyboard; on
-Android, the bottom face button or a tap does), check the list of what will
-be sent, then pick:
+Android and the Switch, the bottom face button or a tap does), check the list
+of what will be sent, then pick:
 
 - **Send and open the issue form:** you get a report code and a QR code
   (in the launcher, your browser) for the bug form on GitHub with the code,
@@ -758,6 +765,10 @@ be sent, then pick:
   device from the form's list too.
 - **Send without GitHub:** the report goes privately to the maintainers,
   with no account needed. Keep the code if you want to ask about it.
+
+**B** (the Switch's **A**; **Esc** on a keyboard; Android's Back too) puts
+the keyboard away and keeps what you typed, and a second press leaves the
+page. With nothing typed, one press leaves.
 
 If the report can't be sent, it's saved in the folder below as
 `legacy-unbound-report-<time>.lur`, and the game says where.

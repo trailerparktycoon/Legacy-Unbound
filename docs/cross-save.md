@@ -158,5 +158,23 @@ state in a temporary folder, and drives three made-up devices with their
 own user folders through `gdl-launcher --cli saves`: upload, download,
 delete; turn on, pair (a pairing code works once); push and pull; both
 sides changed, with each choice; a key typed by hand on a device with no
-saves; turn off, and the other device finding it gone. Made-up characters
-only. Run it by hand with `python tools/scripts/sync_e2e.py`.
+saves; turn off, and the other device finding it gone. Each time saves are
+replaced, the backup the run names must be in that device's `backups` and
+hold exactly the set it replaced, and with a file where `backups` goes
+neither choice changes anything (no saves replaced, nothing pushed). Made-up
+characters only. Run it by hand with `python tools/scripts/sync_e2e.py`.
+
+`launcher_sync_e2e_mock` runs the same steps against
+`tools/scripts/mock_report_server.py` instead (`sync_e2e.py --mock`), so it
+runs everywhere the launcher builds, the Mac with no Go included; where Go
+is, both run, and a mock that drifts from `sync.go` fails one of them.
+
+The game's own sync, on every platform including Android: `netcheck.py`'s
+`sync` feature (`src/game/netcheck.c`, run by `tools/ci.py`'s net checks
+and `android_ci.py`) plays two devices, two folders in the user folder,
+through the same `saves_sync.c` calls the start screen makes when it opens
+and the game makes at exit: A turns sync on and B joins by the pairing
+code (which works once), A's exit push reaches B's start and B's reaches
+A's, both changed makes B's exit wait and B's start ask, and each choice
+keeps the set it replaces in backups first, or with no backup changes
+nothing.

@@ -12,7 +12,9 @@ Starts tools/scripts/mock_report_server.py (the report service's routes and
 rules, read from server/report; its --self-test first) and tools/update_mock_server.py (the
 release feed), then runs the game build with GDL_NETCHECK set to the mock
 (src/game/netcheck.c): it sends a report, uploads saves for a one-off code
-and redeems it, pushes, pulls, pairs and forgets a sync key, and checks the
+and redeems it, pushes, pulls, pairs and forgets a sync key, plays two
+devices on one sync key (pairing, saves both ways, both changed, each choice
+with its backup first), and checks the
 feed, with the same calls as the start screen's pages. Needs no disc.
 
 Passes when the game says PASS for each feature and the mocks logged each
@@ -33,11 +35,14 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 NOWINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
-FEATURES = ("http", "report", "code", "key", "update")
+FEATURES = ("http", "report", "code", "key", "sync", "update")
 # (method, path start, status) the mock must have logged, in this order.
 WANT = (("POST", "/v1/report", 200), ("POST", "/v1/sync", 200), ("GET", "/v1/sync/", 200),
         ("PUT", "/v1/key/", 200), ("GET", "/v1/key/", 200), ("POST", "/v1/pair", 200),
-        ("GET", "/v1/pair/", 200), ("DELETE", "/v1/key/", 204))
+        ("GET", "/v1/pair/", 200), ("DELETE", "/v1/key/", 204),
+        # sync: two devices on one key.
+        ("PUT", "/v1/key/", 200), ("POST", "/v1/pair", 200), ("GET", "/v1/pair/", 200), ("GET", "/v1/pair/", 404),
+        ("GET", "/v1/key/", 200), ("DELETE", "/v1/key/", 204))
 
 
 def this_platform():

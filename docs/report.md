@@ -29,11 +29,19 @@ The steps are the same in both:
 
 1. **What happened**, at most 2,000 characters. A keyboard types into it
    (SDL text input, so the Steam Deck's own keyboard, **STEAM + X**, works
-   too); Enter goes on, Shift+Enter starts a new line, Escape cancels. On
-   the Switch the system keyboard (swkbd) opens on the Xbox A's button. It
-   takes at most 500 characters (it refuses a longer limit or a longer
-   starting text), so up to 500 it edits the whole description and past
-   that each opening adds a new line to it, up to 2,000.
+   too); Enter goes on, Shift+Enter starts a new line, Escape ends typing and
+   a second Escape cancels (any other key, or a click, types again). With
+   the box empty, one Escape cancels. On
+   the Switch the system keyboard (swkbd) opens on the Xbox A's button or a
+   tap. On Android, A's button or a tap opens the on-screen keyboard;
+   B closes it, and the next one cancels, or the first with the box empty.
+   Android's Back always takes two while the keyboard is up: the keyboard
+   takes the first itself. An
+   empty box shows a steady hint; the cursor blinks once something is
+   typed (ctest `report_box`). The Switch's keyboard takes at most 500
+   characters (it refuses a longer limit or a longer starting text), so up
+   to 500 it edits the whole description and past that each opening adds a
+   new line to it, up to 2,000.
    `GDL_REPORT_FILL=<n>` starts with n characters typed, for testing the
    limit.
 2. **What will be sent**: each file and its size, and that the report is

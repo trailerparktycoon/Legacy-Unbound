@@ -2,10 +2,11 @@
 """Build, install and run the Android APK (docs/android.md).
 
     python3 tools/scripts/android.py build [--python <python with capstone>] [--release --version 1.2.3]
+                                           [--no-daemon]
     python3 tools/scripts/android.py install
     python3 tools/scripts/android.py push-disc [--disc <extracted disc folder>]
     python3 tools/scripts/android.py run --out <folder> [--env NAME=value ...] [--push FILE ...]
-                                         [--timeout SECS] [--keep-going]
+                                         [--fetch NAME ...] [--timeout SECS] [--keep-going]
     python3 tools/scripts/android.py screenshot --out <file.png>
 
 build: finds the Android SDK (ANDROID_HOME, ANDROID_SDK_ROOT, the usual
@@ -15,6 +16,10 @@ GRADLE_VERSION downloaded once into build/gradle (its SHA-256 checked
 against services.gradle.org's). CMake is the host's (cmake.dir), so the
 SDK's own CMake isn't needed. The APK is
 android/app/build/outputs/apk/debug/app-debug.apk, debug-signed.
+--no-daemon (ci.py passes it) runs Gradle without a daemon: Gradle reuses
+any daemon of its version, and one a deleted worktree started runs from
+that worktree's build/gradle and fails the build. worktree_clean.py stops
+a worktree's daemons before it goes.
 
 install, push-disc, run and screenshot use adb on the one device or
 emulator attached (ANDROID_SERIAL picks one of several).
@@ -28,9 +33,10 @@ run starts the game with the given settings (the intent's "env" extra,
 GameActivity), waits for its process to end (GDL_FRAMES ends it; --timeout
 stops it), and copies the run files from the app's files folder into
 --out: gdl.log, exit-state.txt, and any file a setting names by a bare
-name (GDL_STATEHASH=statehash.txt). --push FILE first copies a file (a pad
-script) to the external files folder; a setting refers to it as
-$EXT/<name>.
+name (GDL_STATEHASH=statehash.txt) or --fetch names (a file the game
+names itself: GDL_SHOT_WINDOW's window-<N>.ppm). --push FILE first copies
+a file (a pad script) to the external files folder; a setting refers to it
+as $EXT/<name>.
 """
 
 import argparse
@@ -121,6 +127,17 @@ def gradle():
     return exe
 
 
+def gradle_cmd(exe, a, python, ndk, cmake_version):
+    """Gradle's command line for build. --no-daemon (CI's) never reuses a
+    daemon: one another worktree started runs from that worktree's
+    build/gradle, and once the worktree is deleted it fails every build
+    that reaches it (NoSuchFileException)."""
+    return [exe, "-p", PROJECT, "assembleRelease" if a.release else "assembleDebug"] + \
+        (["--no-daemon"] if a.no_daemon else []) + \
+        ["-Pgdl.python=" + python, "-Pgdl.ndkVersion=" + ndk, "-Pgdl.cmakeVersion=" + cmake_version,
+         "-Pgdl.version=" + a.version, "-Pgdl.netBuild=" + (a.net_build or "")]
+
+
 def cmd_build(a):
     sdk = find_sdk()
     ndk = find_ndk(sdk)
@@ -135,10 +152,7 @@ def cmd_build(a):
     if a.release and not (os.environ.get("GDL_ANDROID_KEYSTORE") and
                           os.environ.get("GDL_ANDROID_KEYSTORE_PASSWORD_FILE")):
         fail("--release needs GDL_ANDROID_KEYSTORE and GDL_ANDROID_KEYSTORE_PASSWORD_FILE (docs/android.md)")
-    cmd = [gradle(), "-p", PROJECT, "assembleRelease" if a.release else "assembleDebug",
-           "-Pgdl.python=" + python, "-Pgdl.ndkVersion=" + ndk,
-           "-Pgdl.cmakeVersion=" + (ver.group(1) if ver else "3.22.1+"), "-Pgdl.version=" + a.version,
-           "-Pgdl.netBuild=" + (a.net_build or "")]
+    cmd = gradle_cmd(gradle(), a, python, ndk, ver.group(1) if ver else "3.22.1+")
     env = dict(os.environ, ANDROID_HOME=sdk)
     if not env.get("JAVA_HOME"):
         jh = subprocess.run(["/usr/libexec/java_home", "-v", "17+"], capture_output=True, text=True)
@@ -232,7 +246,7 @@ def cmd_run(a):
     for f in a.push or []:
         adb("push", f, EXT + "/", capture=False)
     env = [e.replace("$EXT", EXT) for e in (a.env or [])]
-    names = set(RUN_FILES)
+    names = set(RUN_FILES) | set(a.fetch or [])
     for e in env:
         v = e.split("=", 1)[1] if "=" in e else ""
         if v and "/" not in v and re.match(r"^[\w.-]+\.(txt|log|dump|ppm)$", v):
@@ -241,8 +255,15 @@ def cmd_run(a):
         adb("shell", "run-as", PACKAGE, "rm", "-f", "files/" + n, check=False)
     adb("logcat", "-c", check=False)
     # adb shell hands its words to the device's shell: one quoted word.
+    # The "env" extra splits on commas too, so a value with one
+    # (GDL_SHOT_WINDOW=839,840) goes in the "envv" array, its commas
+    # escaped for am.
+    plain = [e for e in env if "," not in e.split("=", 1)[-1]]
+    listed = [e for e in env if e not in plain]
+    extra = ["--esa", "envv", "'" + ",".join(e.replace(",", "\\,") for e in listed).replace("'", "'\\''") + "'"
+             ] if listed else []
     adb("shell", "am", "start", "-W", "-n", ACTIVITY, "--es", "env",
-        "'" + ";".join(env).replace("'", "'\\''") + "'", capture=False)
+        "'" + ";".join(plain).replace("'", "'\\''") + "'", *extra, capture=False)
     t0 = time.time()
     time.sleep(2)
     while running():
@@ -279,6 +300,8 @@ def main():
     b.add_argument("--release", action="store_true",
                    help="the players' APK, signed with the release key (GDL_ANDROID_KEYSTORE)")
     b.add_argument("--version", default="dev", help="the release's version (dotted integers), else dev")
+    b.add_argument("--no-daemon", action="store_true",
+                   help="run Gradle without a daemon, never one another worktree started (CI)")
     b.add_argument("--net-build", help="the netplay build id <port rev>/<decomp rev> (GDL_NET_BUILD), for a release "
                    "that plays with an earlier one; default: from git")
     sub.add_parser("install")
@@ -288,6 +311,7 @@ def main():
     r.add_argument("--out", required=True)
     r.add_argument("--env", action="append", help="NAME=value; $EXT is the app's external files folder")
     r.add_argument("--push", action="append", help="a file to copy to the external files folder first")
+    r.add_argument("--fetch", action="append", help="another file of the app's files folder to copy back")
     r.add_argument("--timeout", type=int, default=600)
     s = sub.add_parser("screenshot")
     s.add_argument("--out", required=True)

@@ -13,6 +13,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <time.h>
+#endif
 
 #ifdef __SWITCH__
 #include "../switch/nx_platform.h"
@@ -344,13 +349,23 @@ uint64_t gdl_platform_set_vsync(int on)
         if (period < 34000u * 97 / 100 || period > 34000u * 103 / 100) {
             fprintf(stderr, "gdl: vsync off: %d Hz has no frame near the game's 29.4 fps\n", hz);
             period = 0;
-        /* GDL_INTERPOLATE shows two pictures a frame (gl_d3d.c), the second
-         * from the game's wait half way through it: half the interval. */
-        } else if (SDL_GL_SetSwapInterval(gdl_config.interpolate && n > 1 ? n / 2 : n) != 0) {
-            fprintf(stderr, "gdl: vsync off: swap interval %d: %s\n", n, SDL_GetError());
-            period = 0;
         } else {
-            fprintf(stderr, "gdl: vsync on: %d Hz, every %d vblanks (%.2f fps)\n", hz, n, 1e6 / period);
+            /* GDL_INTERPOLATE shows two pictures a frame (gl_d3d.c), the
+             * second from the game's wait half way through it: half the
+             * interval. A driver that refuses more than 1 (an Adreno 740 at
+             * 120 Hz: EGL_BAD_PARAMETER for 2) gets 1, each swap waiting a
+             * vblank, and the frame clock spaces the pictures (timer.c):
+             * vsync off there put them 5 and 29 ms apart (LU #6). */
+            int want = gdl_config.interpolate && n > 1 ? n / 2 : n;
+            if (SDL_GL_SetSwapInterval(want) == 0) {
+                fprintf(stderr, "gdl: vsync on: %d Hz, every %d vblanks (%.2f fps)\n", hz, n, 1e6 / period);
+            } else if (want > 1 && SDL_GL_SetSwapInterval(1) == 0) {
+                fprintf(stderr, "gdl: vsync on: %d Hz, every %d vblanks (%.2f fps); swap interval %d refused, "
+                        "1 with the frame clock spacing the pictures\n", hz, n, 1e6 / period, want);
+            } else {
+                fprintf(stderr, "gdl: vsync off: swap interval %d: %s\n", want, SDL_GetError());
+                period = 0;
+            }
         }
     } else if (on) {
         fprintf(stderr, "gdl: vsync off: the display's refresh rate is unknown\n");
@@ -385,13 +400,12 @@ int gdl_platform_init(void)
         SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
 #endif
     }
-#ifdef __ANDROID__
-    /* Face buttons by position, as on the Switch (nx_init.c): SDL's own
-     * Android mappings for Nintendo-style pads (8BitDo's, the Switch Pro
-     * Controller) go by position only with this at 0, and its Switch
-     * driver reads it too (docs/android.md, "Controllers"). */
+    /* Face buttons by position on every platform (docs/pc-settings.md,
+     * "Nintendo-style controllers"): SDL's driver for Nintendo pads and its
+     * mappings for them (the Switch Pro Controller, Joy-Cons, 8BitDo's) go
+     * by the printed letter, A and B and X and Y the other way round,
+     * unless this is 0 before the controllers start. */
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
-#endif
     /* Alt+Tab out of fullscreen leaves the game where it is. */
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
 #ifdef __APPLE__
@@ -413,6 +427,11 @@ int gdl_platform_init(void)
     } else if (open_window() != 0 && !gdl_config.headless) {
         return -1;
     }
+    /* SDL turns text input on at its start, with no on-screen keyboard:
+     * off until a text box asks, so the first ask brings the keyboard up
+     * (Android's, the Steam Deck's). */
+    if (SDL_WasInit(SDL_INIT_VIDEO) && SDL_IsTextInputActive())
+        SDL_StopTextInput();
     if (!gdl_config.headless) {
         /* Scale and MSAA choices above what this screen and GPU need
          * (docs/pc-settings.md); headless runs keep what they ask for. */
@@ -748,6 +767,168 @@ static void picture_sent(void)
     picture_last = now;
 }
 
+/* GDL_PRESENT_TIMES=1: a line for each picture sent to the window, in
+ * present-times.txt in the working folder: the game's frame, the picture
+ * (e: the frame end's, m: GDL_INTERPOLATE's held frame mid-frame) and when
+ * its swap began, in us from the first; then, on Android, when the
+ * compositor latched it and when the display showed it
+ * (EGL_ANDROID_get_frame_timestamps), read a few swaps later: -1 where the
+ * device doesn't say, -2 when not known yet as the record filled up.
+ * tools/scripts/held_timing.py reads it. */
+#define PT_RING 16
+static struct {
+    uint64_t frame, swap_us;
+    char kind;
+#ifdef __ANDROID__
+    EGLuint64KHR id;
+    int have_id;
+#endif
+} pt_ring[PT_RING];
+static unsigned pt_head, pt_tail;
+static int pt_on = -1;
+static uint64_t pt_t0;
+static FILE *pt_file;
+
+#ifdef __ANDROID__
+/* EGL through SDL (libEGL is SDL's, loaded at run time). */
+static EGLBoolean (*pt_next_id)(EGLDisplay, EGLSurface, EGLuint64KHR *);
+static EGLBoolean (*pt_times)(EGLDisplay, EGLSurface, EGLuint64KHR, EGLint, const EGLint *, EGLnsecsANDROID *);
+static EGLBoolean (*pt_supported)(EGLDisplay, EGLSurface, EGLint);
+static EGLDisplay (*pt_display)(void);
+static EGLSurface (*pt_surface)(EGLint);
+static const char *(*pt_query)(EGLDisplay, EGLint);
+static EGLBoolean (*pt_attrib)(EGLDisplay, EGLSurface, EGLint, EGLint);
+static EGLint (*pt_error)(void);
+/* Which of latch and present the device gives (EGL_COMPOSITION_LATCH_TIME,
+ * EGL_DISPLAY_PRESENT_TIME): asked for one at a time, as a call naming
+ * one the device lacks fails whole (EGL_BAD_PARAMETER). */
+static const EGLint pt_names[2] = {EGL_COMPOSITION_LATCH_TIME_ANDROID, EGL_DISPLAY_PRESENT_TIME_ANDROID};
+static int pt_has[2];
+/* CLOCK_MONOTONIC (EGL's clock) at the first swap, us. */
+static double pt_mono0;
+
+static void pt_egl_init(void)
+{
+    EGLDisplay dpy;
+    EGLSurface surf;
+    const char *ext;
+
+    pt_next_id = (EGLBoolean (*)(EGLDisplay, EGLSurface, EGLuint64KHR *))SDL_GL_GetProcAddress(
+        "eglGetNextFrameIdANDROID");
+    pt_times = (EGLBoolean (*)(EGLDisplay, EGLSurface, EGLuint64KHR, EGLint, const EGLint *,
+                               EGLnsecsANDROID *))SDL_GL_GetProcAddress("eglGetFrameTimestampsANDROID");
+    pt_supported = (EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint))SDL_GL_GetProcAddress(
+        "eglGetFrameTimestampSupportedANDROID");
+    pt_display = (EGLDisplay (*)(void))SDL_GL_GetProcAddress("eglGetCurrentDisplay");
+    pt_surface = (EGLSurface (*)(EGLint))SDL_GL_GetProcAddress("eglGetCurrentSurface");
+    pt_query = (const char *(*)(EGLDisplay, EGLint))SDL_GL_GetProcAddress("eglQueryString");
+    pt_attrib = (EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint))SDL_GL_GetProcAddress("eglSurfaceAttrib");
+    pt_error = (EGLint (*)(void))SDL_GL_GetProcAddress("eglGetError");
+    if (!pt_next_id || !pt_times || !pt_supported || !pt_display || !pt_surface || !pt_query || !pt_attrib ||
+        !pt_error) {
+        fprintf(stderr, "gdl: present times: no EGL_ANDROID_get_frame_timestamps; swap times only\n");
+        pt_next_id = NULL;
+        return;
+    }
+    dpy = pt_display();
+    surf = pt_surface(EGL_DRAW);
+    ext = pt_query(dpy, EGL_EXTENSIONS);
+    if (!ext || !strstr(ext, "EGL_ANDROID_get_frame_timestamps") || !pt_attrib(dpy, surf, EGL_TIMESTAMPS_ANDROID, EGL_TRUE)) {
+        fprintf(stderr, "gdl: present times: EGL_ANDROID_get_frame_timestamps off (0x%x); swap times only\n",
+                (unsigned)pt_error());
+        pt_next_id = NULL;
+        return;
+    }
+    for (int i = 0; i < 2; i++)
+        pt_has[i] = pt_supported(dpy, surf, pt_names[i]) == EGL_TRUE;
+    fprintf(stderr, "gdl: present times: latch %s, present %s\n", pt_has[0] ? "yes" : "no",
+            pt_has[1] ? "yes" : "no");
+}
+
+/* One of a picture's times: us from the first swap, -1 where the device
+ * doesn't give it or no longer has it, -2 still to come. */
+static double pt_get(unsigned i, int which)
+{
+    static int said;
+    EGLnsecsANDROID v = EGL_TIMESTAMP_INVALID_ANDROID;
+
+    if (!pt_next_id || !pt_ring[i].have_id || !pt_has[which])
+        return -1.0;
+    if (!pt_times(pt_display(), pt_surface(EGL_DRAW), pt_ring[i].id, 1, &pt_names[which], &v)) {
+        if (!said) {
+            said = 1;
+            fprintf(stderr, "gdl: present times: eglGetFrameTimestampsANDROID failed (0x%x)\n",
+                    (unsigned)pt_error());
+        }
+        return -1.0;
+    }
+    if (v == EGL_TIMESTAMP_PENDING_ANDROID)
+        return -2.0;
+    if (v < 0)
+        return -1.0;
+    return (double)v / 1000.0 - pt_mono0;
+}
+#endif
+
+/* The oldest pictures' lines, once their times are in (all of them with
+ * all set). */
+static void pt_drain(int all)
+{
+    (void)all; /* only Android's times come later */
+    while (pt_tail != pt_head) {
+        unsigned i = pt_tail % PT_RING;
+        double latch = -1.0, present = -1.0;
+#ifdef __ANDROID__
+        latch = pt_get(i, 0);
+        present = pt_get(i, 1);
+        if ((latch == -2.0 || present == -2.0) && !all && pt_head - pt_tail < PT_RING - 2)
+            return;
+#endif
+        fprintf(pt_file, "%llu %c %llu %.0f %.0f\n", (unsigned long long)pt_ring[i].frame, pt_ring[i].kind,
+                (unsigned long long)(pt_ring[i].swap_us - pt_t0), latch, present);
+        pt_tail++;
+    }
+}
+
+/* Before a swap: the picture's line (on Android its id, for the times
+ * that come later). On the thread the swaps are on. */
+static void present_note(char kind)
+{
+    unsigned i;
+
+    if (pt_on < 0) {
+        const char *e = getenv("GDL_PRESENT_TIMES");
+        pt_on = 0;
+        if (!e || atoi(e) <= 0 || !(pt_file = fopen("present-times.txt", "w")))
+            return;
+        fprintf(pt_file, "# frame picture swap latch present (us)\n");
+        pt_t0 = gdl_clock_us();
+        pt_on = 1;
+#ifdef __ANDROID__
+        {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            pt_mono0 = (double)ts.tv_sec * 1e6 + (double)ts.tv_nsec / 1000.0;
+        }
+        pt_egl_init();
+#endif
+    }
+    if (!pt_on)
+        return;
+    /* The pictures already swapped, never this one: asked before its swap
+     * the frame doesn't exist yet (EGL_BAD_ACCESS). */
+    pt_drain(pt_head - pt_tail >= PT_RING);
+    i = pt_head % PT_RING;
+    pt_ring[i].frame = gdl_clock_frame();
+    pt_ring[i].kind = kind;
+    pt_ring[i].swap_us = gdl_clock_us();
+#ifdef __ANDROID__
+    pt_ring[i].have_id = pt_next_id && pt_next_id(pt_display(), pt_surface(EGL_DRAW), &pt_ring[i].id);
+#endif
+    pt_head++;
+    fflush(pt_file);
+}
+
 unsigned gdl_platform_picture_stats(uint64_t *sum_us, uint64_t *worst_us, unsigned *over)
 {
     unsigned n = picture_n;
@@ -837,7 +1018,17 @@ void gdl_platform_mid_frame(void)
     if (gdl_rt_engaged()) {
         if (!mid_posted && gdl_config.interpolate) {
             mid_posted = 1;
-            gdl_rt_post(mid_frame_gl, &m, sizeof(m));
+            /* Without the vblanks (vsync off, a phone, a PC), published
+             * now: posted alone it waited for the frame end's batch and
+             * went out just before that frame's own picture, 29 ms after
+             * the last and 5 ms before the next (LU #6). With them (a Mac,
+             * the Switch) each swap waits for its vblank, which spaces the
+             * two, and published now a Mac at 120 Hz showed fewer (48 a
+             * second in A1 against 50-55). */
+            if (gdl_vsync_lead_us())
+                gdl_rt_post(mid_frame_gl, &m, sizeof(m));
+            else
+                gdl_rt_post_now(mid_frame_gl, &m, sizeof(m));
         }
         return;
     }
@@ -858,6 +1049,7 @@ static void mid_frame_gl(void *p)
     {
         Uint64 t0 = SDL_GetPerformanceCounter();
         unsigned was = gdl_gl_swap_begin();
+        present_note('m');
         SDL_GL_SwapWindow(window);
         gdl_gl_swap_end(was);
         gdl_swap_ticks[1] += SDL_GetPerformanceCounter() - t0;
@@ -961,6 +1153,8 @@ static void end_frame_gl(void *p)
         {
             Uint64 t0 = SDL_GetPerformanceCounter();
             unsigned was = gdl_gl_swap_begin();
+            present_note('e');
+            gdl_timer_picture_sent(f->frame);
             SDL_GL_SwapWindow(window);
             gdl_gl_swap_end(was);
             gdl_swap_ticks[0] += SDL_GetPerformanceCounter() - t0;

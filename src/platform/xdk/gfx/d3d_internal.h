@@ -45,6 +45,10 @@ typedef struct GdlTexture {
     uint32_t writes;        /* write locks so far (d3d_resource.c) */
     uint32_t ident_at;      /* writes + 1 when ident was taken, 0 never */
     uint64_t ident;         /* the top level's bits, hashed (d3d_interp.c) */
+    /* GDL_INTERP_TEXCHECK (d3d_interp.c), the drawing thread's: the frame
+     * a draw last sampled it, and its last upload's bits and palette. */
+    uint32_t tc_frame;
+    uint64_t tc_bits, tc_pal;
 } GdlTexture;
 
 typedef struct GdlSurface {
@@ -304,6 +308,12 @@ int gdl_interp_frame_end(int ok, const D3DVIEWPORT8 *now_vp);
 void gdl_interp_reset(void);
 void gdl_interp_report(void);
 void gdl_interp_report_period(void); /* GDL_FRAME_STATS=2 */
+/* GDL_INTERP_TEXCHECK=1, on the drawing thread: a draw sampled t (bound
+ * it, after any upload), and t is uploaded again. -1 until read, then 0
+ * or 1. */
+extern int gdl_interp_tc;
+void gdl_interp_tc_bound(GdlTexture *t);
+void gdl_interp_tc_upload(GdlTexture *t, const GdlPalette *pal);
 
 /* ---- Button glyphs (button_glyphs.c) ---- */
 

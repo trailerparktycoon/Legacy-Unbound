@@ -114,6 +114,25 @@ add_test(NAME launcher_zip
 set_tests_properties(launcher_zip PROPERTIES PASS_REGULAR_EXPRESSION "test_lc_zip: PASS"
   FAIL_REGULAR_EXPRESSION "test_lc_zip: FAIL")
 
+# "Report a problem"'s text box (ui_report.c, docs/report.md): the hint
+# steady while it is empty, the cursor blinking after text, and text input
+# off from the platform's start to the page's first OK or tap.
+if(NOT NINTENDO_SWITCH AND NOT ANDROID)
+  add_executable(test_report_box tests/test_report_box.c ui_report.c ui_draw.c ui_font.c "${GDL_LAUNCHER_FONTS_C}")
+  # One build of the embedded fonts, not two at once.
+  add_dependencies(test_report_box gdl_launcher)
+  target_include_directories(test_report_box PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/include")
+  target_compile_definitions(test_report_box PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(test_report_box PRIVATE gdl_platform gdl_report)
+  if(NOT MSVC)
+    target_link_libraries(test_report_box PRIVATE m)
+  endif()
+  add_test(NAME report_box COMMAND test_report_box)
+  set_tests_properties(report_box PROPERTIES
+    ENVIRONMENT "GDL_HEADLESS=1;SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
+    PASS_REGULAR_EXPRESSION "report_box: ok" FAIL_REGULAR_EXPRESSION "CHECK failed")
+endif()
+
 # The update end to end against a localhost mock feed: a bad hash refused,
 # the release's files swapped in, saves and settings untouched
 # (tools/scripts/update_e2e.py, docs/updater.md).
@@ -129,7 +148,17 @@ endif()
 # Cross-save against a local report service (server/report, built with Go
 # when there is one): a one-off code and a sync key across three made-up
 # devices, through gdl-launcher --cli saves (tools/scripts/sync_e2e.py,
-# docs/cross-save.md). WinHTTP on Windows, libcurl on the Mac and Linux.
+# docs/cross-save.md), with a backup of every set replaced written first.
+# WinHTTP on Windows, libcurl on the Mac and Linux. The same steps against
+# tools/scripts/mock_report_server.py run everywhere, Go or not (the Mac
+# has none); where Go is, both run, so the mock can't drift from sync.go.
+if(NOT NINTENDO_SWITCH AND NOT ANDROID)
+  add_test(NAME launcher_sync_e2e_mock
+    COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/sync_e2e.py" --mock
+            --launcher "$<TARGET_FILE:gdl_launcher>")
+  set_tests_properties(launcher_sync_e2e_mock PROPERTIES PASS_REGULAR_EXPRESSION "sync_e2e: PASS"
+    FAIL_REGULAR_EXPRESSION "sync_e2e: FAIL" TIMEOUT 120)
+endif()
 find_program(GDL_GO_EXE go HINTS "C:/Program Files/Go/bin" /usr/local/go/bin /opt/homebrew/bin /usr/lib/go/bin)
 if(GDL_GO_EXE AND NOT NINTENDO_SWITCH AND NOT ANDROID)
   get_filename_component(GDL_GO_BIN "${GDL_GO_EXE}" DIRECTORY)

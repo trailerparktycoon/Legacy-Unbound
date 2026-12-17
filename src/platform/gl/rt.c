@@ -360,6 +360,12 @@ void gdl_rt_post(GdlRtFn fn, const void *arg, uint32_t n)
     commit(p, size, fn, NULL);
 }
 
+void gdl_rt_post_now(GdlRtFn fn, const void *arg, uint32_t n)
+{
+    gdl_rt_post(fn, arg, n);
+    publish();
+}
+
 static int drained(void *p)
 {
     (void)p;

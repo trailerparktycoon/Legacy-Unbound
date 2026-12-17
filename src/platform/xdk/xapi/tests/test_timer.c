@@ -112,6 +112,22 @@ static int live_run(void)
     return check_result("xapi_timer_live");
 }
 
+/* GDL_INTERPOLATE's held frame on the live clock without the vblanks: half
+ * a period after the frame end's picture went out, never from the game's
+ * first tick count read (5 and 29 ms apart in A1 with vsync off, LU #6). */
+static void held_due(void)
+{
+    /* Vsync off: half the game's 34 ms frame from the picture's swap,
+     * made before the frame end (no render thread). */
+    CHECK_EQ(gdl_held_due_us(100000u, 99000u, 0), 117000u);
+    /* The render thread swapped the picture 4 ms after the frame end. */
+    CHECK_EQ(gdl_held_due_us(100000u, 104000u, 0), 121000u);
+    /* Not swapped yet (or never: the frame unshown): a whole frame on. */
+    CHECK_EQ(gdl_held_due_us(100000u, 0, 0), 134000u);
+    /* Vsync on at 60 Hz: half of two vblanks. */
+    CHECK_EQ(gdl_held_due_us(100000u, 104000u, 33333u), 120666u);
+}
+
 int main(int argc, char **argv)
 {
     static const uint64_t periodic_frames[] = {1, 2, 3, 4, 5, 7};
@@ -123,6 +139,7 @@ int main(int argc, char **argv)
         return live_run();
     CHECK(gdl_config.fixed_clock);
     gdl_clock_init(1);
+    held_due();
 
     /* The game's sound timer: 20 ms, periodic. And a 50 ms one-shot. */
     CHECK(timeSetEvent(0, 1, on_timer, 0, TIME_PERIODIC) == 0);

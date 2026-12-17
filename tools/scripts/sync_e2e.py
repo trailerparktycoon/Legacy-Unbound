@@ -2,13 +2,19 @@
 """Cross-save against a local report service (docs/cross-save.md, "Testing").
 
     python tools/scripts/sync_e2e.py [--launcher build/dev/gdl-launcher.exe] [--server server/report]
+    python tools/scripts/sync_e2e.py --mock [--launcher ...]
 
 Builds server/report with Go, runs it on a free loopback port with its
 state in a temporary folder (proof of work 4 bits, the upload limits
-raised), and plays three devices with their own user folders through
+raised), or with --mock runs tools/scripts/mock_report_server.py instead
+(no Go: the Mac; the same steps against both keep the mock honest), and
+plays three devices with their own user folders through
 `gdl-launcher --cli saves`: a one-off code (upload, download, delete),
 then a sync key (turn on, pair, push, pull, both sides changed with each
-choice, a key typed by hand, turn off). Made-up characters only: no game
+choice, a key typed by hand, turn off). Each time saves are replaced the
+set they replace must be in <user>/backups first: the backup the run
+names holds exactly the saves the device had, and with no way to write a
+backup the device's saves stay as they were. Made-up characters only: no game
 files. Prints PASS or the first step that failed. Needs no network
 beyond 127.0.0.1.
 """
@@ -75,20 +81,33 @@ def main():
     ap.add_argument("--server", default=os.path.join(ROOT, "server", "report"))
     ap.add_argument("--keep", action="store_true", help="keep the temporary folder")
     ap.add_argument("--go", default="go", help="the Go command")
+    ap.add_argument("--mock", action="store_true", help="tools/scripts/mock_report_server.py, not the Go service")
     a = ap.parse_args()
 
     tmp = tempfile.mkdtemp(prefix="sync-e2e-")
-    exe = os.path.join(tmp, "gdl-report" + (".exe" if os.name == "nt" else ""))
-    subprocess.run([a.go, "build", "-o", exe, "."], cwd=a.server, check=True)
-    port = free_port()
+    what = "mock" if a.mock else "go"
+    if a.mock:
+        srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "scripts", "mock_report_server.py"),
+                                "--bits", "4"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        line = srv.stdout.readline().split()
+        if len(line) != 2 or line[0] != "listening":
+            srv.kill()
+            print("sync_e2e: FAIL: mock_report_server.py didn't start")
+            return 1
+        port = int(line[1])
+    else:
+        exe = os.path.join(tmp, "gdl-report" + (".exe" if os.name == "nt" else ""))
+        subprocess.run([a.go, "build", "-o", exe, "."], cwd=a.server, check=True)
+        port = free_port()
+        with open(os.path.join(tmp, "config.json"), "w") as f:
+            f.write('{"enabled": true, "github": false, "sync_enabled": true}\n')
+        srv = subprocess.Popen([exe, "-listen", "127.0.0.1:%d" % port, "-state", os.path.join(tmp, "state"),
+                                "-config", os.path.join(tmp, "config.json"), "-bits", "4",
+                                "-challenges-per-hour", "1000", "-sync-uploads-per-hour", "100",
+                                "-sync-uploads-per-day", "100"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     url = "http://127.0.0.1:%d" % port
-    with open(os.path.join(tmp, "config.json"), "w") as f:
-        f.write('{"enabled": true, "github": false, "sync_enabled": true}\n')
-    srv = subprocess.Popen([exe, "-listen", "127.0.0.1:%d" % port, "-state", os.path.join(tmp, "state"),
-                            "-config", os.path.join(tmp, "config.json"), "-bits", "4",
-                            "-challenges-per-hour", "1000", "-sync-uploads-per-hour", "100",
-                            "-sync-uploads-per-day", "100"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    t0 = time.time()
     try:
         for _ in range(100):
             try:
@@ -100,13 +119,16 @@ def main():
                                % srv.returncode)
                 time.sleep(0.1)
         run(a.launcher, tmp, url)
-        print("sync_e2e: PASS")
+        print("sync_e2e: PASS (%s, %.1f s)" % (what, time.time() - t0))
         return 0
     except Fail as e:
-        print("sync_e2e: FAIL: %s" % e)
+        print("sync_e2e: FAIL (%s): %s" % (what, e))
         return 1
     finally:
-        srv.terminate()
+        if a.mock:
+            srv.stdin.close()
+        else:
+            srv.terminate()
         srv.wait()
         if not a.keep:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -116,7 +138,7 @@ def main():
 
 def run(launcher, tmp, url):
     dev = {}
-    for d in "abc":
+    for d in "abcz":
         dev[d] = os.path.join(tmp, d)
         os.makedirs(dev[d])
 
@@ -154,6 +176,19 @@ def run(launcher, tmp, url):
         if hashof(x) != hashof(y):
             raise Fail("%s: %s and %s hold different saves" % (what, x, y))
 
+    def backed_up(d, out, want, what):
+        """The backup the run names is in d's backups and holds the saves
+        hashed want: read into an empty device z."""
+        path = field(out, "backup")
+        if os.path.dirname(os.path.abspath(path)) != os.path.join(os.path.abspath(dev[d]), "backups") \
+                or not os.path.isfile(path):
+            raise Fail("%s: the backup %s isn't in %s's backups" % (what, path, d))
+        shutil.rmtree(dev["z"])
+        os.makedirs(dev["z"])
+        cli("z", "import", path)
+        if hashof("z") != want:
+            raise Fail("%s: the backup doesn't hold the saves that were replaced" % what)
+
     SAME, PUSHED, TOOK, ASK, LATER, GONE = 0, 1, 2, 3, 4, 5
 
     imp("a", {0: ("ARWEN", 1, 40000), 1: ("BRUNO", 2, 90000)})
@@ -186,8 +221,11 @@ def run(launcher, tmp, url):
     imp("a", {0: ("ARWEN", 1, 80000), 1: ("BRUNO", 2, 90000), 5: ("ELFIE", 6, 5)})
     if result(cli("a", "push")) != PUSHED:
         raise Fail("push")
-    if result(cli("b", "sync")) != TOOK:
+    hb = hashof("b")
+    out = cli("b", "sync")
+    if result(out) != TOOK:
         raise Fail("pull")
+    backed_up("b", out, hb, "pull")
     same("a", "b", "pull")
     if result(cli("b", "sync")) != SAME:
         raise Fail("a second sync")
@@ -200,19 +238,42 @@ def run(launcher, tmp, url):
     if result(cli("b", "push")) != LATER:
         raise Fail("a push over a newer revision didn't wait")
     cli("b", "sync", want=3)
+    # With no way to write a backup (a file where the folder goes), taking
+    # the server's changes nothing here.
+    hb, bk = hashof("b"), os.path.join(dev["b"], "backups")
+    os.rename(bk, bk + ".moved")
+    open(bk, "w").close()
+    out = cli("b", "sync", "--keep", "server", want=1)
+    if hashof("b") != hb:
+        raise Fail("saves replaced with no backup written: %s" % out)
+    os.remove(bk)
+    os.rename(bk + ".moved", bk)
     out = cli("b", "sync", "--keep", "server")
-    if result(out) != TOOK or "backup" not in out:
+    if result(out) != TOOK:
         raise Fail("keep the server's: %s" % out)
+    backed_up("b", out, hb, "keep the server's")
     same("a", "b", "keep the server's")
     # ... and this time keeps its own, which A then takes.
     imp("a", {1: ("BRUNO", 2, 12345)})
     imp("b", {4: ("FINN", 5, 6789)})
     cli("a", "push")
+    ha = hashof("a")
+    # With no way to keep A's set in backups, B's push never happens.
+    os.rename(bk, bk + ".moved")
+    open(bk, "w").close()
+    out = cli("b", "sync", "--keep", "here", want=1)
+    os.remove(bk)
+    os.rename(bk + ".moved", bk)
+    if result(cli("a", "sync")) != SAME:
+        raise Fail("B's saves pushed with no backup of A's written: %s" % out)
     out = cli("b", "sync", "--keep", "here")
-    if result(out) != PUSHED or "backup" not in out:
+    if result(out) != PUSHED:
         raise Fail("keep this device's: %s" % out)
-    if result(cli("a", "sync")) != TOOK:
+    backed_up("b", out, ha, "keep this device's")
+    out = cli("a", "sync")
+    if result(out) != TOOK:
         raise Fail("A taking B's choice")
+    backed_up("a", out, ha, "A taking B's choice")
     same("a", "b", "keep this device's")
     print("sync_e2e: both changed, each choice: ok")
 

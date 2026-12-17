@@ -21,12 +21,14 @@
  * report it. */
 #include "gdl_gl.h"
 #include "gdl_invite.h"
+#include "gdl_room_keys.h"
 #include "gdl_net.h"
 #include "gdl_pad_layout.h"
 #include "gdl_platform.h"
 #include "gdl_report.h"
 #include "gdl_rt.h"
 #include "gdl_run.h"
+#include "gdl_system_back.h"
 #include "gdl_update.h"
 #include "ui_draw.h"
 #include "ui_font.h"
@@ -255,12 +257,6 @@ static int copy_pressed(void)
 {
     static int was;
     return ctrl_key(SDL_SCANCODE_C, &was);
-}
-
-static int paste_pressed(void)
-{
-    static int was;
-    return ctrl_key(SDL_SCANCODE_V, &was);
 }
 
 /* The host's room can be shared as an invite link only on the build's own
@@ -638,20 +634,11 @@ static int refused_page(int back)
     return 1;
 }
 
-/* The codes' letters (server/proto.go): no I, L, O, 0 or 1. */
-static const char room_letters[] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+/* Use the same alphabet as clipboard and invite-link validation. */
+static const char room_letters[] = GDL_INVITE_LETTERS;
 
-/* A key typed on the keyboard since the last call: a code letter, '\b'
- * for Backspace, or 0 (Enter is START, read with the pad). Read from the key state, as the
- * game's own keyboard is (no text input events reach the start screen). */
-static int typed_keys(int any);
-static int typed(void)
-{
-    return typed_keys(0);
-}
-
-/* any: every letter and digit (cross-save's codes, ui_saves.c, read 0 and
- * 1 and leave out U), else the room codes' letters only. */
+/* Cross-save keeps its existing key-state input. Room codes use key events
+ * below so a short tap and the keyboard layout are preserved. */
 static int typed_keys(int any)
 {
     static Uint8 was[SDL_NUM_SCANCODES];
@@ -681,13 +668,62 @@ static int typed_keys(int any)
     return got;
 }
 
-/* Join online: the room code, from the keyboard or the pad (up and down
- * pick each letter, left and right move). 1 with six letters in code, 0
- * when the player backed out. */
+/* Room-code text must not also operate a game binding. With the default
+ * bindings, T is D-pad Up; applying both inputs turns a freshly typed T
+ * into U (gdl_room_keys.h). Consume key-down events rather than polling
+ * held keys, which also misses a press released before the next poll. */
+static int code_keyboard;
+static unsigned code_action;
+static int code_event(const void *e)
+{
+    const SDL_Event *ev = (const SDL_Event *)e;
+    SDL_Keycode key;
+    int c;
+
+    if (ev->type != SDL_KEYDOWN)
+        return 0;
+    key = ev->key.keysym.sym;
+    /* Alt+Enter and the Mac's Cmd+Ctrl+F are the window's (fullscreen). */
+    if ((ev->key.keysym.mod & KMOD_ALT) || ((ev->key.keysym.mod & (KMOD_CTRL | KMOD_GUI)) && key != SDLK_v))
+        return 0;
+    if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_ESCAPE) {
+        if (!ev->key.repeat && !code_action) {
+            code_keyboard = 1;
+            code_action = key == SDLK_ESCAPE ? B_BACK : B_START;
+        }
+        return 1;
+    }
+    c = gdl_room_key(&ev->key.keysym);
+    if (!c)
+        return 0; /* Arrow keys and controllers keep their normal bindings. */
+
+    /* SDL's merged keyboard/pad state still sees these physical keys: the
+     * frame of the press takes no pad presses. A repeat makes no new one. */
+    if (ev->key.repeat)
+        return 1;
+    code_keyboard = 1;
+    if (ev->key.keysym.mod & (KMOD_CTRL | KMOD_GUI)) {
+        char pasted[7];
+        char *t = SDL_GetClipboardText();
+        if (gdl_invite_from_text(t, pasted)) {
+            memcpy(g.s.code, pasted, 7);
+            g.s.code_pos = 5;
+            g.s.note = "Pasted. Press Enter to join.";
+        } else {
+            g.s.note = "The clipboard holds no room code or invite link.";
+        }
+        SDL_free(t);
+        return 1;
+    }
+    gdl_room_type(g.s.code, &g.s.code_pos, c, room_letters);
+    return 1;
+}
+
+/* Join online: type a room code or use the pad to pick each letter.
+ * Return 1 with all six letters, or 0 when the player backs out. */
 static int code_entry(char *code)
 {
-    int n = (int)strlen(room_letters);
-
+    int (*old_hook)(const void *) = gdl_event_hook;
     const char *last = getenv("GDL_NET_LAST_ROOM");
 
     g.s.page = UI_NET_CODE;
@@ -706,60 +742,34 @@ static int code_entry(char *code)
         g.s.code_pos = 5;
     }
     g.held = ~0u;
-    typed();
+    gdl_event_hook = code_event;
     for (;;) {
         unsigned b;
-        int c, pos = g.s.code_pos;
-        char *ch = &g.s.code[pos];
+        int pos;
+        char *ch;
 
+        code_keyboard = 0;
+        code_action = 0;
         if (!gdl_platform_poll()) {
+            gdl_event_hook = old_hook;
             screen_close();
             exit(0);
         }
         b = pressed();
-        c = typed();
-        if (ctrl_held())
-            c = 0; /* Ctrl+V's V isn't a letter typed */
-        if (paste_pressed()) {
-            /* A code, an invite link or its page's address, pasted. */
-            char pasted[7];
-            char *t = SDL_GetClipboardText();
-            if (gdl_invite_from_text(t, pasted)) {
-                memcpy(g.s.code, pasted, 7);
-                g.s.code_pos = 5;
-                g.s.note = "Pasted. Press Enter to join.";
-            } else {
-                g.s.note = "The clipboard holds no room code or invite link.";
-            }
-            SDL_free(t);
-        }
-        if (c) {
-            /* Z and X on the keyboard are also the game's A and B. */
-            b &= ~(unsigned)(B_OK | B_BACK);
-            if (c == '\b') {
-                if (!*ch && pos > 0)
-                    ch = &g.s.code[--g.s.code_pos];
-                *ch = 0;
-            } else {
-                *ch = (char)c;
-                if (pos < 5)
-                    g.s.code_pos++;
-            }
-        }
-        if (b & (B_UP | B_DOWN)) {
-            const char *at = *ch ? strchr(room_letters, *ch) : NULL;
-            int i = !at ? (b & B_UP ? 0 : n - 1) : ((int)(at - room_letters) + (b & B_UP ? 1 : n - 1)) % n;
-            *ch = room_letters[i];
-        }
-        if ((b & B_LEFT) && pos > 0)
-            g.s.code_pos--;
-        if ((b & B_RIGHT) && pos < 5 && *ch)
-            g.s.code_pos++;
-        if (b & B_BACK)
+        if (code_keyboard)
+            b = 0;
+        b |= code_action;
+        pos = g.s.code_pos;
+        ch = &g.s.code[pos];
+        gdl_room_pick(g.s.code, &g.s.code_pos, b & B_UP, b & B_DOWN, b & B_LEFT, b & B_RIGHT, room_letters);
+        if (b & B_BACK) {
+            gdl_event_hook = old_hook;
             return 0;
+        }
         if (b & (B_OK | B_START)) {
             if (strlen(g.s.code) == 6) {
                 memcpy(code, g.s.code, 7);
+                gdl_event_hook = old_hook;
                 return 1;
             }
             if (*ch && pos < 5)
@@ -1235,19 +1245,28 @@ static void upd_page(void)
 static UiReport report_state;
 
 /* The report's text box: typed text and its keys, on a keyboard. Enter
- * goes on, Shift+Enter is a new line, Escape goes back; a pad's START and
- * B too. Every key is the box's while it shows, so typing never presses
- * the menu's buttons. */
+ * goes on, Shift+Enter is a new line, Escape ends typing, then goes back
+ * (with the box empty, at once); a pad's START and B too. Every key is the box's while it shows, so typing
+ * never presses the menu's buttons. */
 static volatile unsigned report_keys;
-/* The on-screen keyboard (screen_kb): a tap asks for it, its Enter puts
- * it away. */
+/* The on-screen keyboard (screen_kb, and the Switch's own): a tap asks for
+ * it; screen_kb's Enter puts it away. */
 static volatile int report_tap, report_kb_done;
+/* Android's Back, which the pad's bindings don't read. */
+static volatile int report_system_back;
 
 static int report_event(const void *e)
 {
     const SDL_Event *ev = (const SDL_Event *)e;
     UiReport *s = g.report;
 
+#ifdef __ANDROID__
+    if (s && ev->type == SDL_KEYDOWN && ev->key.keysym.sym == SDLK_AC_BACK) {
+        if (!ev->key.repeat)
+            report_system_back = 1;
+        return 1;
+    }
+#endif
     if (s && s->step == UI_REP_TYPE && s->screen_kb) {
         /* Only the keyboard's own keys while it is up: the pad's buttons
          * still go to the page. */
@@ -1270,31 +1289,42 @@ static int report_event(const void *e)
             report_tap = 1;
         return 0;
     }
-    if (!s || s->step != UI_REP_TYPE || !s->keyboard)
+    if (!s || s->step != UI_REP_TYPE)
         return 0;
+    if (!s->keyboard) {
+        if (ev->type == SDL_FINGERDOWN)
+            report_tap = 1;
+        return 0;
+    }
     if (ev->type == SDL_TEXTINPUT) {
         ui_report_type(s, ev->text.text);
         return 1;
     }
     if (ev->type == SDL_KEYDOWN) {
         SDL_Keycode k = ev->key.keysym.sym;
+        if (k != SDLK_ESCAPE && k != SDLK_AC_BACK && k != SDLK_RETURN && k != SDLK_KP_ENTER)
+            ui_report_resume(s);
         if (k == SDLK_BACKSPACE)
             ui_report_backspace(s);
         else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER) && (ev->key.keysym.mod & KMOD_SHIFT))
             ui_report_type(s, "\n");
         else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER) && !ev->key.repeat)
             report_keys |= UI_REP_B_START;
-        else if (k == SDLK_ESCAPE && !ev->key.repeat)
+        else if ((k == SDLK_ESCAPE || k == SDLK_AC_BACK) && !ev->key.repeat)
             report_keys |= UI_REP_B_BACK;
         return 1;
     }
     if (ev->type == SDL_KEYUP)
         return 1;
+    if (ev->type == SDL_MOUSEBUTTONDOWN || ev->type == SDL_FINGERDOWN)
+        report_tap = 1;
     if (ev->type == SDL_CONTROLLERBUTTONDOWN) {
         if (ev->cbutton.button == SDL_CONTROLLER_BUTTON_START)
             report_keys |= UI_REP_B_START;
         else if (ev->cbutton.button == SDL_CONTROLLER_BUTTON_B)
             report_keys |= UI_REP_B_BACK;
+        else if (ev->cbutton.button == SDL_CONTROLLER_BUTTON_A)
+            ui_report_resume(s);
     }
     return 0;
 }
@@ -1382,6 +1412,12 @@ static void report_page(int from_crash)
     const char *dirs[3];
     const char *gpu = (const char *)GLF(GetString)(GL_RENDERER);
     const char *sd = settings_dir();
+#ifdef __SWITCH__
+    uint64_t kbd_closed = 0;
+#endif
+#ifdef __ANDROID__
+    GdlSystemBack back = {0};
+#endif
 
     dirs[0] = gdl_run_dir();
     dirs[1] = sd && strcmp(sd, gdl_run_dir()) != 0 ? sd : NULL;
@@ -1415,10 +1451,10 @@ static void report_page(int from_crash)
     gdl_event_hook = report_event;
     g.held = ~0u;
     report_keys = 0;
-    report_tap = report_kb_done = 0;
+    report_tap = report_kb_done = report_system_back = 0;
     for (;;) {
         unsigned b;
-        int r;
+        int r, tap;
 
         if (!gdl_platform_poll()) {
             ui_report_close(s);
@@ -1426,22 +1462,28 @@ static void report_page(int from_crash)
             exit(0);
         }
         b = pressed();
-        if (s->step == UI_REP_TYPE && s->keyboard) {
-            /* The keyboard's letters are also the pad's buttons: only the
-             * box's own keys count here. */
-            if (!SDL_IsTextInputActive())
-                SDL_StartTextInput();
+        /* The keyboard's letters are also the pad's buttons: only the
+         * box's own keys count here. */
+        if (s->step == UI_REP_TYPE && s->keyboard)
             b = 0;
-        } else if (s->step == UI_REP_TYPE && s->screen_kb) {
-            if (report_tap && !SDL_IsTextInputActive())
-                SDL_StartTextInput();
-            if (report_kb_done && SDL_IsTextInputActive())
-                SDL_StopTextInput();
-        } else if (SDL_IsTextInputActive()) {
-            SDL_StopTextInput();
+        tap = s->step == UI_REP_TYPE && report_tap;
+#ifdef __SWITCH__
+        /* The tap on its keyboard's own OK doesn't open it again. */
+        if (kbd_closed && SDL_GetTicks64() - kbd_closed < 500)
+            tap = 0;
+#endif
+#ifdef __ANDROID__
+        /* Many handhelds send Back for the pad's B as well: one press. */
+        if ((b & B_BACK) && !gdl_system_back_pad(&back, SDL_GetTicks64()))
+            b &= ~(unsigned)B_BACK;
+        if (report_system_back) {
+            report_system_back = 0;
+            if (gdl_system_back_key(&back, SDL_GetTicks64()))
+                report_keys |= UI_REP_B_SYSTEM;
         }
+#endif
+        ui_report_keyboard(s, tap, report_kb_done);
         report_tap = report_kb_done = 0;
-        s->typing = s->screen_kb && SDL_IsTextInputActive();
         r = ui_report_input(s, report_buttons(b) | report_keys);
         report_keys = 0;
         ui_report_poll(s);
@@ -1450,16 +1492,14 @@ static void report_page(int from_crash)
         if (r == UI_REP_CLOSE)
             break;
 #ifdef __SWITCH__
-        if (r == UI_REP_KEYBOARD)
+        if (r == UI_REP_KEYBOARD || (tap && r == UI_REP_KEEP && s->step == UI_REP_TYPE)) {
             report_swkbd(s);
+            kbd_closed = SDL_GetTicks64();
+        }
 #else
         /* OK brings the on-screen keyboard up, or puts it away. */
-        if (r == UI_REP_KEYBOARD) {
-            if (SDL_IsTextInputActive())
-                SDL_StopTextInput();
-            else
-                SDL_StartTextInput();
-        }
+        if (r == UI_REP_KEYBOARD)
+            ui_report_keyboard_toggle(s);
 #endif
         if (r == UI_REP_OPEN_URL && SDL_OpenURL(s->url_full) != 0)
             printf("gdl: report: no browser to open the issue form (%s)\n", SDL_GetError());

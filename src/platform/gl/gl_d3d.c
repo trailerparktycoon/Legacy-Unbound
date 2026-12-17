@@ -1504,6 +1504,8 @@ static void upload_texture(GdlTexture *t, const GdlPalette *pal)
 {
     uint64_t t0 = gdl_ls_t0();
 
+    if (gdl_interp_tc)
+        gdl_interp_tc_upload(t, pal);
     upload_texture_body(t, pal);
     gdl_ls_add(GDL_LS_TEX, t0, (uint64_t)t->width * (uint64_t)t->height);
 }
@@ -1621,6 +1623,8 @@ static void bind_stage(int s, GdlTexture *t, const GdlPalette *pal, const DWORD 
         GLF(BindTexture)(GL_TEXTURE_2D, t->gl_tex);
         B.gc.tex[s] = t->gl_tex;
     }
+    if (gdl_interp_tc)
+        gdl_interp_tc_bound(t);
     ws = wrap_mode(ts[D3DTSS_ADDRESSU]);
     wt = wrap_mode(ts[D3DTSS_ADDRESSV]);
     mag = ts[D3DTSS_MAGFILTER] == D3DTEXF_POINT ? GL_NEAREST : GL_LINEAR;
@@ -2857,6 +2861,7 @@ static void rt_upload(void *p)
     t->hd_bytes = tc.hd_bytes;
     t->glyph_face = tc.glyph_face;
     t->glyph_sig = tc.glyph_sig;
+    t->tc_bits = tc.tc_bits, t->tc_pal = tc.tc_pal;
     /* The upload bound it to the active unit behind the cache's back. That
      * may be a texture batch's slot unit (GDL_MAX_STAGES on, after
      * submit_gl bound the slots): left cached, the next batch skipped its

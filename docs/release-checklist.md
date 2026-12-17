@@ -62,13 +62,16 @@ device each is enough.
 - [ ] **Android handheld (the RG552):** install over the last release
   through the in-app updater, not adb; Home and back, and the power button
   off and on: the picture comes back; a level plays with enemies attacking
-  and hurting the player; Report a problem sends and shows its code.
+  and hurting the player; Report a problem sends and shows its code;
+  Android's Back goes back a page on the start screen's pages.
 - [ ] **Switch:** update through the start screen's updater; it starts as
   the new version; a level plays; save, quit, start again: the save loads.
 - [ ] **Steam Deck, Game Mode:** the game starts from Steam; the
   controller works in the menus and in a level.
 - [ ] **Online:** one real game across two platforms through the live
-  relay, both on the new version.
+  relay, both on the new version. When the release keeps the last one's
+  build id (docs/release.md, "Playing with the last release"), one more
+  with a console on each version.
 - [ ] **A lid or cover sleep (an Ayn-style handheld or a laptop), if one is
   at hand:** close it while playing, open it: the picture and sound come
   back.

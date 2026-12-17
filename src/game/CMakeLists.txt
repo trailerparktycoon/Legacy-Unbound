@@ -282,13 +282,28 @@ add_custom_command(
   DEPENDS gdl_gen "${GDL_LAYOUTS_TOOL}"
   COMMENT "gen_layouts: model struct layouts"
   VERBATIM)
+# Every OPTMENU the game links, for GDL_MENU_FIT (menu_fit.c), found in the
+# decomp's data units and src/game (tools/scripts/gen_menu_list.py) so a
+# new menu is measured without a hand-kept list. It runs again when one of
+# those files changes or is added (CONFIGURE_DEPENDS), and only then, so a
+# finished build has nothing left to do.
+set(GDL_MENU_LIST_C "${CMAKE_CURRENT_BINARY_DIR}/menu_list.c")
+set(GDL_MENU_LIST_TOOL "${PROJECT_SOURCE_DIR}/tools/scripts/gen_menu_list.py")
+file(GLOB_RECURSE GDL_MENU_LIST_SRCS CONFIGURE_DEPENDS "${GDL_DECOMP_DIR}/src/data/*.c"
+     "${CMAKE_CURRENT_SOURCE_DIR}/*.c")
+add_custom_command(
+  OUTPUT "${GDL_MENU_LIST_C}"
+  COMMAND ${GDL_PY} "${GDL_MENU_LIST_TOOL}" --out "${GDL_MENU_LIST_C}"
+  DEPENDS "${GDL_MENU_LIST_TOOL}" ${GDL_MENU_LIST_SRCS}
+  COMMENT "gen_menu_list: the option menus"
+  VERBATIM)
 # The node-tree trace wraps two game functions with GNU ld's --wrap, which
 # the MSVC linker has no form of, so it is GCC only.
 if(MSVC)
-  add_library(gdl_game_models STATIC model_expand.c netstate_mark.c player_watch.c gfx_menu.c buttons_menu.c prefs_save.c menu_fit.c quick_chat.c game_wide.c wide_hold.c "${GDL_LAYOUTS_C}")
+  add_library(gdl_game_models STATIC model_expand.c netstate_mark.c player_watch.c gfx_menu.c buttons_menu.c prefs_save.c menu_fit.c quick_chat.c game_wide.c wide_hold.c "${GDL_LAYOUTS_C}" "${GDL_MENU_LIST_C}")
 else()
   add_library(gdl_game_models STATIC model_expand.c netstate_mark.c mbtree_trace.c player_watch.c gfx_menu.c buttons_menu.c prefs_save.c menu_fit.c quick_chat.c game_wide.c wide_hold.c
-    "${GDL_LAYOUTS_C}")
+    "${GDL_LAYOUTS_C}" "${GDL_MENU_LIST_C}")
 endif()
 gdl_target_defaults(gdl_game_models)
 target_include_directories(gdl_game_models PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"

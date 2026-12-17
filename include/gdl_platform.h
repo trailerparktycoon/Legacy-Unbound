@@ -344,6 +344,16 @@ void gdl_timer_sleep_stats(uint64_t *count, uint64_t *total_us, uint64_t *margin
  * held. In a netplay session the frame's hold (net.c) calls this half way,
  * in real time, in place of the tick count's half way. */
 void gdl_timer_mid_frame_now(void);
+/* timer: the frame end's picture of frame goes out now (platform.c, before
+ * its swap, on the thread the swaps are on): on the live clock without the
+ * vblanks, GDL_INTERPOLATE's held frame goes out half a period after it. */
+void gdl_timer_picture_sent(uint64_t frame);
+/* timer: when the held frame is due on the live clock without the vblanks:
+ * half the period (half the game's 34 ms frame with vsync off) from the
+ * later of end_us, the frame end, and sent_us, when its picture went out;
+ * with sent_us 0 (not yet: the render thread still on it, or the frame
+ * unshown), a whole period from the frame end. */
+uint64_t gdl_held_due_us(uint64_t end_us, uint64_t sent_us, uint64_t period_us);
 /* timer: the game time that has passed elapsed_us into a frame under
  * vsync with this period. The game's 34 ms wait ends 3 ms before the
  * vblank the frame is due at, then the count holds at 34 ms so the swap

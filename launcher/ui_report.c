@@ -49,6 +49,10 @@ void ui_report_open(UiReport *s, const char *const *dirs, const char *log, const
     s->step = from_crash ? UI_REP_CRASH_ASK : UI_REP_TYPE;
     snprintf(s->save_dir, sizeof s->save_dir, "%s", save_dir ? save_dir : ".");
     snprintf(s->send_url, sizeof s->send_url, "%s", url ? url : "");
+    /* From off, whatever was on before: the page's first OK or tap brings
+     * the on-screen keyboard up. (No video: the launcher's screenshots.) */
+    if (SDL_WasInit(SDL_INIT_VIDEO) && SDL_IsTextInputActive())
+        SDL_StopTextInput();
     gdl_report_init(&s->rep, NULL, gpu);
     /* GDL_LOG's file, whatever it's called, goes as gdl.log. */
     if (log && *log && (f = fopen(log, "rb")) != NULL) {
@@ -93,6 +97,45 @@ void ui_report_close(UiReport *s)
         s->thread = NULL;
     }
     gdl_report_free(&s->rep);
+}
+
+void ui_report_keyboard(UiReport *s, int tap, int done)
+{
+    int on = SDL_IsTextInputActive() == SDL_TRUE;
+
+    if (s->step == UI_REP_TYPE && s->keyboard) {
+        if (tap)
+            s->stopped = 0;
+        if (!on && !s->stopped)
+            SDL_StartTextInput();
+    } else if (s->step == UI_REP_TYPE && s->screen_kb) {
+        if (tap && !on)
+            SDL_StartTextInput();
+        else if (done && on)
+            SDL_StopTextInput();
+    } else if (on) {
+        SDL_StopTextInput();
+    }
+    if (s->step != UI_REP_TYPE)
+        s->stopped = 0;
+    s->typing = s->screen_kb && SDL_IsTextInputActive();
+}
+
+void ui_report_keyboard_toggle(UiReport *s)
+{
+    if (SDL_IsTextInputActive())
+        SDL_StopTextInput();
+    else
+        SDL_StartTextInput();
+    s->typing = s->screen_kb && SDL_IsTextInputActive();
+}
+
+void ui_report_resume(UiReport *s)
+{
+    if (s->step == UI_REP_TYPE && s->stopped) {
+        s->stopped = 0;
+        SDL_StartTextInput();
+    }
 }
 
 void ui_report_type(UiReport *s, const char *utf8)
@@ -201,8 +244,27 @@ void ui_report_poll(UiReport *s)
     fflush(stdout);
 }
 
+/* Back on UI_REP_TYPE: typing ends first, then the page; with the box
+ * empty, the page at once. */
+static int type_back(UiReport *s, int system)
+{
+    int on = SDL_IsTextInputActive() == SDL_TRUE;
+
+    if (on)
+        SDL_StopTextInput();
+    s->typing = 0;
+    if (!on || !s->text[0] || (system && s->screen_kb))
+        return UI_REP_CLOSE;
+    s->stopped = s->keyboard;
+    return UI_REP_KEEP;
+}
+
 int ui_report_input(UiReport *s, unsigned b)
 {
+    int system = (b & UI_REP_B_SYSTEM) != 0;
+
+    if (system)
+        b |= UI_REP_B_BACK;
     switch (s->step) {
     case UI_REP_CRASH_ASK:
         if (b & (UI_REP_B_OK | UI_REP_B_START))
@@ -215,7 +277,7 @@ int ui_report_input(UiReport *s, unsigned b)
             s->step = UI_REP_CONFIRM;
             s->choice = 0;
         } else if (b & UI_REP_B_BACK) {
-            return UI_REP_CLOSE;
+            return type_back(s, system);
         } else if ((b & UI_REP_B_OK) && !s->keyboard) {
             return UI_REP_KEYBOARD;
         }
@@ -262,6 +324,8 @@ int ui_report_click(UiReport *s, float x, float y)
                 s->choice = s->hits[i].what & UI_REP_B_UP ? 0 : 1;
                 return ui_report_input(s, UI_REP_B_OK);
             }
+            if (s->step == UI_REP_TYPE && s->hits[i].what == UI_REP_B_BACK)
+                return UI_REP_CLOSE;
             return ui_report_input(s, (unsigned)s->hits[i].what);
         }
     return UI_REP_KEEP;
@@ -393,19 +457,18 @@ static void page_type(UiCanvas *c, UiReport *s, float w, float h)
 {
     float bx = X0, by = 120, bw = w - 2 * X0, bh = h - by - 110, th;
     char count[64], shown[GDL_REPORT_DESC_MAX * 4 + 8];
-    /* With an on-screen keyboard the cursor shows only while it is up, so
-     * an empty box keeps its line steady. */
-    int blink = (!s->screen_kb || s->typing) && (int)(s->t * 2.0) % 2;
+    /* An empty box shows its hint, steady, and no cursor; the cursor blinks
+     * after typed text (only while typing goes into the box). */
+    int blink = s->text[0] && !s->stopped && (!s->screen_kb || s->typing) && (int)(s->t * 2.0) % 2;
 
     heading(c, "REPORT A PROBLEM", "What happened?");
     ui_round_rect(c, bx, by, bw, bh, 10, CARD);
     ui_round_frame(c, bx, by, bw, bh, 10, 2, ACCENT);
     snprintf(shown, sizeof shown, "%s%s", s->text, blink ? "|" : " ");
-    if (!s->text[0] && !blink)
+    if (!s->text[0])
         snprintf(shown, sizeof shown, "%s",
                  s->keyboard || s->typing ? "What you were doing, and what went wrong."
-                 : s->screen_kb           ? "Tap here or press the button below to type."
-                                          : "Press the button below to type.");
+                                          : "Tap here or press the button below to type.");
     /* The end stays in view: measured first. */
     th = wrap_text(c, 16, 0, 0, bw - 32, 22, 0, shown, 0);
     ui_clip(c, bx + 2, by + 2, bw - 4, bh - 4);
@@ -414,7 +477,10 @@ static void page_type(UiCanvas *c, UiReport *s, float w, float h)
     ui_unclip(c);
     snprintf(count, sizeof count, "%u / %d", (unsigned)chars(s->text), GDL_REPORT_DESC_MAX);
     ui_text(c, UI_REGULAR, 12, bx + bw - ui_text_width(c, UI_REGULAR, 12, count), by + bh + 20, MUTED, count);
-    if (s->keyboard)
+    if (s->stopped)
+        ui_text(c, UI_REGULAR, 12, bx, by + bh + 20, MUTED,
+                "Typing is off: press any key to type again, or Esc to cancel the report.");
+    else if (s->keyboard)
         ui_text(c, UI_REGULAR, 12, bx, by + bh + 20, MUTED,
                 s->deck ? "On a Steam Deck, STEAM + X brings up the keyboard. Shift+Enter starts a new line."
                         : "Shift+Enter starts a new line.");
@@ -431,12 +497,13 @@ static void page_type(UiCanvas *c, UiReport *s, float w, float h)
             pad_button(c, s, x, y, UI_REP_B_BACK, "Cancel");
         } else if (s->keyboard) {
             x = ui_text(c, UI_REGULAR, 13, ui_text(c, UI_BOLD, 13, x, y, TEXT, "Enter") + 8, y, TEXT2, "Next") + 26;
-            x = ui_text(c, UI_REGULAR, 13, ui_text(c, UI_BOLD, 13, x, y, TEXT, "Esc") + 8, y, TEXT2, "Cancel") + 26;
+            x = ui_text(c, UI_REGULAR, 13, ui_text(c, UI_BOLD, 13, x, y, TEXT, "Esc") + 8, y, TEXT2,
+                        s->stopped || !s->text[0] ? "Cancel" : "Stop typing") + 26;
             x = pad_button(c, s, x, y, UI_REP_B_START, "Next");
         } else {
             x = pad_button(c, s, x, y, UI_REP_B_OK, s->typing ? "Done" : "Type");
             x = pad_button(c, s, x, y, UI_REP_B_START, "Next");
-            pad_button(c, s, x, y, UI_REP_B_BACK, "Cancel");
+            pad_button(c, s, x, y, UI_REP_B_BACK, s->typing && s->text[0] ? "Close keyboard" : "Cancel");
         }
     }
 }

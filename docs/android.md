@@ -246,7 +246,13 @@ targets, not just phones.
   on purpose: sensor landscape ignored rotation lock and turned the Ayn
   Thor upside down.
 - Back is trapped (`SDL_HINT_ANDROID_TRAP_BACK_BUTTON`): many handhelds
-  send it for a pad's B too, and it would close the activity.
+  send it for a pad's B too, and it would close the activity. The game
+  reads it as player 1's Back, the button Escape is on a keyboard (pad.c):
+  on every start-screen page it goes back as B and Escape do (on the top
+  menu, like them, it does nothing), and in the game it is Escape's
+  button. An on-screen keyboard takes the first Back itself. A Back sent
+  with a pad's A or B within 300 ms is that button's press alone
+  (`include/gdl_system_back.h`, shared with the report page).
 - No touchscreen required (`android.hardware.touchscreen`
   `required=false`); the start screen and the game are driven by a pad.
 - Built-in pads reach the game through SDL's GameController, as on the
@@ -284,7 +290,7 @@ so the printed A came in as the Xbox's A, and the game's confirm sat on
 the right. Two things put that right (`src/platform/pad_layout.c`,
 `include/gdl_pad_layout.h`):
 
-- `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0`, as on the Switch
+- `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0`, as on every platform
   (`platform.c`): SDL 2.32's own Android mappings for 8BitDo pads, iBuffalo
   pads and old-Android Switch Pro Controllers go by position only then.
 - A table of the pads SDL doesn't know. For one that reports by letter,
@@ -411,7 +417,9 @@ shapes with `adb shell wm size WxH` (and `wm size reset`).
 
 ci.py's `android` step runs on the Mac (`STEP_HOSTS`), when a change
 touches shared code, `src/platform`, `src/game`, `android/` or the tools
-(`PATH_STEPS`). It builds the debug APK (`android.py build`), then
+(`PATH_STEPS`). It builds the debug APK (`android.py build --no-daemon`:
+Gradle would otherwise reuse any idle daemon of its version, and one a
+since-deleted worktree started fails with NoSuchFileException), then
 `tools/scripts/android_ci.py` boots its own headless emulator: the
 `gdl35` AVD (made from the image above when missing) on console port 5584,
 `-no-window -no-audio -no-snapshot-save -gpu host`. Every adb call is
@@ -426,6 +434,13 @@ changed). On it:
   the release feed, through the Java HTTP backend, against the mocks on
   the Mac, reached with `adb reverse` (the debug APK allows plain HTTP to
   its loopback: `android/app/src/debug`).
+- **The updater through Settings** (`android_update_perm.py`, LU #10): the
+  debug APK as release 1.2.3 (`[update] version`), offered again as 1.2.4
+  by `tools/update_mock_server.py`; Update, then Android's "install unknown
+  apps" screen, the screen's size changed there (a fold) and back without
+  allowing it (the app asks again), then allowed: Android's package
+  installer comes up. On a player's device, `--package` with a debug build
+  of its own `applicationIdSuffix` tests it beside their install.
 - **Leaving and coming back** (`android_lifecycle.py`, with the disc): the
   game on the real clock, `GDL_STATEHASH`'s file read live as a frame
   counter; three times each, Home then back through the launcher icon's
@@ -438,6 +453,17 @@ changed). On it:
 - **The game's rules** (`gamecheck.py --android --only fight`, docs/statehash.md
   "Real rules"): the fighting run into A1 with damage on, about a minute
   on the emulator; enemies must attack and hurt the player.
+- **The 60 fps pictures as the Mac's** (`interp_pictures.py --android`,
+  with the disc; LU #6): the same fighting route with
+  `GDL_INTERPOLATE=1`, the window saved on seven frames where the camera
+  and the characters move. Each in-between picture must show only what
+  the game's frames either side of it show, and, against the Mac's
+  pictures of the same frames (ci.py's `interp_pictures` step leaves
+  them in `build/interp-pictures`), differ from the Mac's no more than
+  its game picture does, up to GPU rounding. A failure names the frame
+  and writes a diff picture. About 40 s on the emulator (2400x1080
+  read-backs). The emulator draws through the Mac's GPU, so it can't show
+  a bug of one phone's driver; it checks the shared code.
 - **Back to the start screen after netplay** (`android_netplay_restart.py`,
   with the disc and `--host-exe`, which ci.py sets to `build/ci-mac/gdl`):
   a headless host on the Mac, the game on the emulator joining it through

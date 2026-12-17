@@ -25,7 +25,10 @@ headless run of it with the disc, its app and the updater on it
 (docs/macos.md), on a Mac the Android APK on a headless emulator (its
 online features, Home and the screen off and back; docs/android.md), the
 state checks on a game build (rollback's snapshots,
-waits on the sound side, rollback itself), decomp untouched.
+waits on the sound side, rollback itself), the 60 fps pictures on that
+build (each in-between picture against the game's frames either side; on
+a Mac the emulator's against the Mac's too, in the android step), decomp
+untouched.
 One line per step, with its time; the full log goes to build/ci.log (grep
 it rather than reading it whole).
 
@@ -225,7 +228,10 @@ if not os.path.isdir(GH_SCRIPTS):
 
 def step_unit():
     """Unit tests: the issue labeller, the contribution check, the release-candidate gate's pure parts
-    (rc_check.py --self-test), the release replies' drafts (release_issues.py --self-test) (stdlib; they never connect)."""
+    (rc_check.py --self-test), the release replies' drafts (release_issues.py --self-test), the menu
+    list generator (gen_menu_list.py --self-test), the worktree cleanup (worktree_clean.py
+    --self-test), and android.py's Gradle command (test_android_gradle.py) (stdlib;
+    they never connect)."""
     p = run([sys.executable, os.path.join(GH_SCRIPTS, "issue_labels.py"), "--self-test"])
     if p.returncode or "issue_labels: PASS" not in p.stdout:
         return "the issue labeller's self-test failed"
@@ -238,6 +244,21 @@ def step_unit():
     p = run([sys.executable, os.path.join(ROOT, "tools", "release_issues.py"), "--self-test"])
     if p.returncode or "release_issues self-test: PASS" not in p.stdout:
         return "the release replies' self-test failed"
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "gen_menu_list.py"), "--self-test"])
+    if p.returncode or "gen_menu_list self-test: PASS" not in p.stdout:
+        return "the menu list generator's self-test failed"
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "worktree_clean.py"), "--self-test"])
+    if p.returncode or "worktree_clean self-test: PASS" not in p.stdout:
+        return "the worktree cleanup's self-test failed"
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "test_android_gradle.py")])
+    if p.returncode:
+        return "test_android_gradle.py failed"
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "interp_pictures.py"), "--self-test"])
+    if p.returncode or "interp_pictures self-test: PASS" not in p.stdout:
+        return "the 60 fps picture check's self-test failed"
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "held_timing.py"), "--self-test"])
+    if p.returncode or "held_timing self-test: PASS" not in p.stdout:
+        return "the held frame timing check's self-test failed"
     return None
 
 
@@ -608,7 +629,9 @@ def step_pc64():
 def menu_fit_check(exe, disc, work):
     """GDL_MENU_FIT: the game, headless, measures every line its option
     menus can show against the scroll on frame 60 (the font is loaded by
-    then) and exits 1 on an overflow, which it prints. None if all fit."""
+    then) and exits 1 on an overflow, which it prints. The menus are every
+    OPTMENU the build found (gen_menu_list.py) less menu_fit.c's skip list;
+    it fails too if that finds fewer than before. None if all fit."""
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(os.path.join(work, "user"))
     env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy", GDL_HEADLESS="1",
@@ -623,11 +646,12 @@ def menu_fit_check(exe, disc, work):
     lines = [l for l in p.stdout.splitlines() if l.startswith("gdl: menu fit: ")]
     log("\n".join(lines))
     shutil.rmtree(work, ignore_errors=True)
-    if not any("lines measured" in l for l in lines):
+    if not any("lines measured" in l for l in lines) or not any("menus measured" in l for l in lines):
         return "menu fit check didn't run (exit %d): see ci.log" % p.returncode
     if p.returncode:
-        over = [l[len("gdl: menu fit: "):] for l in lines if "lines measured" not in l]
-        return "menu text past the scroll: " + "; ".join(over[:3])
+        over = [l[len("gdl: menu fit: "):] for l in lines
+                if " measured, " not in l and not l.startswith("gdl: menu fit: skipped ")]
+        return "menu fit: " + "; ".join(over[:3])
     return None
 
 
@@ -782,6 +806,42 @@ def step_state():
             or best_host_check(exe, work, env) or rollback_queue_check(exe, work, env))
 
 
+def step_interp_pictures():
+    """The 60 fps pictures (tools/scripts/interp_pictures.py, LU #6):
+    gamecheck's fighting route into A1 on the fixed clock with
+    GDL_INTERPOLATE=1 on this machine's game build (STATE_EXE), the window
+    saved on seven frames where the camera and the characters move; each
+    in-between picture must show only what the game's frames either side
+    of it show. On the Mac its pictures stay in build/interp-pictures for
+    the android step, which runs the same frames on the emulator and
+    compares them with these (android_ci.py). About 4 s. Then the two
+    pictures a frame evenly spaced on the live clock with vsync off
+    (held_timing.py: the held frame half way between the frame ends', not
+    5 ms before the next as on a 120 Hz phone), about 40 s."""
+    exe = STATE_EXE.get(HOST)
+    if not exe or not os.path.isfile(exe):
+        return "no game build for the picture check (%s)" % (exe and os.path.relpath(exe, ROOT))
+    disc = find_disc()
+    if not disc:
+        return "skipped (no extracted disc)"
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "interp_pictures.py"), "--exe", exe, "--disc",
+             disc, "--work", INTERP_WORK])
+    if p.returncode:
+        fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
+        return "60 fps pictures: " + ("; ".join(fails) if fails else "interp_pictures.py failed: see ci.log")
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "held_timing.py"), "--exe", exe, "--disc", disc,
+             "--work", os.path.join(ROOT, "build", "held-timing")])
+    if p.returncode:
+        fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
+        return "held frame timing: " + ("; ".join(fails) if fails else "held_timing.py failed: see ci.log")
+    return None
+
+
+# Where step_interp_pictures leaves its pictures (android_ci.py compares
+# the emulator's with them).
+INTERP_WORK = os.path.join(ROOT, "build", "interp-pictures")
+
+
 def fight_check(exe, disc, work):
     """The same fight on every platform (tools/scripts/fighthash.py,
     docs/statehash.md "The same fight everywhere"): gamecheck's fighting
@@ -825,7 +885,7 @@ def gamecheck_check(exe, work, env):
 
 def step_android():
     """The Android app (docs/android.md, "CI"): the debug APK
-    (android.py build), then on a headless emulator of its own
+    (android.py build --no-daemon), then on a headless emulator of its own
     (android_ci.py: the gdl35 AVD, its own port, shut down at the end, a
     device also on adb never touched) the game's online features through
     Android's HTTP against the mocks here (netcheck.py --android) and,
@@ -846,7 +906,9 @@ def step_android():
     if not sdk:
         return "skipped (no Android SDK with the emulator; docs/android.md)"
     scripts = os.path.join(ROOT, "tools", "scripts")
-    if run([sys.executable, os.path.join(scripts, "android.py"), "build"]).returncode:
+    # No Gradle daemon: one another worktree started may run from a
+    # folder since deleted (android.py's --no-daemon).
+    if run([sys.executable, os.path.join(scripts, "android.py"), "build", "--no-daemon"]).returncode:
         return "android.py build failed: see ci.log"
     # The emulator's own alias for the Mac (Android's emulator networking).
     emu_host = os.environ.get("GDL_ANDROID_EMU_HOST") or "10.0.2.2"
@@ -1698,11 +1760,11 @@ def step_decomp_clean():
 # so a new folder is safe until someone adds a rule for it. ALWAYS steps run
 # on every change. --full ignores the map. When in doubt, use ALL.
 STEPS = ("guard", "lint", "unit", "gen", "datarun", "server", "build", "test", "bits",
-         "switch", "pc64", "mac", "state", "android", "decomp")
+         "switch", "pc64", "mac", "state", "interp_pictures", "android", "decomp")
 ALL = frozenset(STEPS)
 ALWAYS = frozenset({"guard", "lint", "unit", "decomp"})
 PC = frozenset({"build", "test", "bits"})        # the Win32 reference build and its ctest
-GAME = frozenset({"switch", "pc64", "mac", "state", "android", "gen", "datarun"})   # the decomp's C as a game
+GAME = frozenset({"switch", "pc64", "mac", "state", "interp_pictures", "android", "gen", "datarun"})   # the decomp's C as a game
 
 # Which machine runs a step; a step not listed runs on both. Each machine
 # posts its own status, and merging needs both (tools/ci_contexts.txt), so
@@ -1864,6 +1926,7 @@ def main():
             steps.append(("mac", step_mac))
         if not (args.no_pc64 if WINDOWS else args.no_mac) and not args.functional_c:
             steps.append(("state", step_state))
+            steps.append(("interp_pictures", step_interp_pictures))
         if MAC and not args.no_android and not args.functional_c:
             steps.append(("android", step_android))
     steps.append(("decomp", step_decomp_clean))

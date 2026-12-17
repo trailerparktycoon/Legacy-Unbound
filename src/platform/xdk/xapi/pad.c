@@ -3,6 +3,7 @@
 #include "gdl_net.h"
 #include "gdl_pad_layout.h"
 #include "gdl_platform.h"
+#include "gdl_system_back.h"
 #include "xapi_internal.h"
 #include "xdk/xapi.h"
 
@@ -564,6 +565,21 @@ static void pad_init(void)
             add_controller(d);
 }
 
+/* Android's system Back (the back gesture or button, or a handheld's own
+ * Back key) is player 1's Back, as Escape is on a keyboard: on the start
+ * screen's pages it goes back as B and Escape do, and in the game it is
+ * what Escape is. Sent with a pad's face button, as many handhelds do for
+ * their B (the right one by position, or the bottom one where A and B were
+ * swapped to go by position), it is that button's press alone
+ * (gdl_system_back.h). The report page reads Back itself: its event hook
+ * takes the key before it gets here. Other platforms send no such key. */
+#ifdef __ANDROID__
+static const int system_back_on = 1;
+#else
+static const int system_back_on = 0;
+#endif
+static GdlSystemBack system_back;
+
 void gdl_pad_event(const void *sdl_event)
 {
     const SDL_Event *ev = sdl_event;
@@ -583,6 +599,11 @@ void gdl_pad_event(const void *sdl_event)
     }
     if (!live)
         return;
+    if (system_back_on && ev->type == SDL_KEYDOWN && ev->key.keysym.sym == SDLK_AC_BACK && !ev->key.repeat)
+        gdl_system_back_key(&system_back, SDL_GetTicks64());
+    else if (system_back_on && ev->type == SDL_CONTROLLERBUTTONDOWN &&
+             (ev->cbutton.button == SDL_CONTROLLER_BUTTON_B || ev->cbutton.button == SDL_CONTROLLER_BUTTON_A))
+        gdl_system_back_pad(&system_back, SDL_GetTicks64());
     if (ev->type == SDL_CONTROLLERDEVICEADDED)
         add_controller(ev->cdevice.which);
     else if (ev->type == SDL_CONTROLLERDEVICEREMOVED)
@@ -887,6 +908,11 @@ static void local_state(Port *p, int player, PadState *st)
             PadState kb;
             memset(&kb, 0, sizeof(kb));
             keyboard_state(&kb);
+            if (system_back_on && live) {
+                const Uint8 *k = SDL_GetKeyboardState(NULL);
+                if (gdl_system_back_read(&system_back, k && k[SDL_SCANCODE_AC_BACK]))
+                    kb.buttons |= XINPUT_GAMEPAD_BACK;
+            }
             st->buttons |= kb.buttons;
             for (int i = 0; i < 8; i++)
                 if (kb.analog[i] > st->analog[i])

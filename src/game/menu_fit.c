@@ -139,12 +139,22 @@ void gdl_menu_fit_rows(const char *page, const char *what, int top, int bottom, 
            bottom, top < t ? t - top : bottom - b, top < t ? "title" : "button prompts", t, b);
 }
 
-/* The game's menus on a scroll, as the game has them with the port's
- * entries added (Graphics, Buttons). */
-extern OPTMENU title_options, tower_options, game_options, audio_options, controls_options,
-    gameoption_options, tower_menu, game_menu, multiplayer_options, quitgame_question, quitlevel_question,
-    hint_menu, hint_general_menu, difficulty_options, controlstyle_options, control_rumble_options,
-    control_autoaim_options, control_autoattack_options, compass_options;
+/* The menus GDL_MENU_FIT finds (gdl_menu_fit_menus, generated) but can't
+ * measure as a list on the scroll, each with why. Every other menu is
+ * measured; one with no scroll that isn't here fails the check, as does a
+ * name here that no longer exists, so the list can't go stale. */
+static const struct {
+    const char *name, *why;
+} skipped[] = {
+    {"title_menu", "the title screen's list, drawn on the title art with no scroll"},
+    {"sel_def_menu", "character select's list, drawn on the select screen with no scroll"},
+    {"gdl_gfx_options", "Options > Graphics: every value at every aspect, in gdl_gfx_menu_fit_check"},
+    {"gdl_btn_options", "the Buttons page: each player's page as it scrolls, in gdl_btn_menu_fit_check"},
+};
+/* The menus the hand-kept list measured before discovery (#368): fewer
+ * means discovery broke, not that menus went away. */
+#define MIN_MEASURED 19
+
 void gdl_gfx_menu_install(void);
 void gdl_btn_menu_install(void);
 
@@ -182,33 +192,58 @@ static void game_menu_lines(const char *name, OPTMENU *menu)
     }
 }
 
+static const char *skip_reason(const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < sizeof skipped / sizeof skipped[0]; i++)
+        if (strcmp(skipped[i].name, name) == 0)
+            return skipped[i].why;
+    return NULL;
+}
+
 int gdl_menu_fit_check(void)
 {
-    static const struct {
-        const char *name;
-        OPTMENU *menu;
-    } menus[] = {
-        {"Options (title)", &title_options}, {"Options (Tower)", &tower_options},
-        {"Options (level)", &game_options}, {"Audio", &audio_options},
-        {"Controls", &controls_options}, {"Game Options", &gameoption_options},
-        {"Tower menu", &tower_menu}, {"Game menu", &game_menu},
-        {"Multiplayer", &multiplayer_options}, {"Quit game", &quitgame_question},
-        {"Quit level", &quitlevel_question}, {"Hints", &hint_menu},
-        {"Hints (general)", &hint_general_menu}, {"Difficulty", &difficulty_options},
-        {"Control style", &controlstyle_options}, {"Rumble", &control_rumble_options},
-        {"Auto aim", &control_autoaim_options}, {"Auto attack", &control_autoattack_options},
-        {"Compass", &compass_options},
-    };
+    const GdlMenuFitMenu *m;
+    int measured = 0, skips = 0, broken = 0;
     size_t i;
 
     gdl_gfx_menu_install();
     gdl_btn_menu_install();
     lines = overflows = 0;
-    for (i = 0; i < sizeof menus / sizeof menus[0]; i++)
-        game_menu_lines(menus[i].name, menus[i].menu);
+    for (m = gdl_menu_fit_menus; m->name; m++) {
+        const char *why = skip_reason(m->name);
+        if (why) {
+            printf("gdl: menu fit: skipped %s: %s\n", m->name, why);
+            skips++;
+            continue;
+        }
+        if (!m->menu->blitdesc) {
+            printf("gdl: menu fit: %s has no scroll: add it to menu_fit.c's skip list with why\n", m->name);
+            broken++;
+            continue;
+        }
+        game_menu_lines(m->name, m->menu);
+        measured++;
+    }
+    for (i = 0; i < sizeof skipped / sizeof skipped[0]; i++) {
+        for (m = gdl_menu_fit_menus; m->name && strcmp(m->name, skipped[i].name); m++)
+            ;
+        if (!m->name) {
+            printf("gdl: menu fit: skip list names %s, which no longer exists\n", skipped[i].name);
+            broken++;
+        }
+    }
+    if (measured < MIN_MEASURED) {
+        printf("gdl: menu fit: measured %d menus, fewer than the %d before discovery: is the generated list "
+               "(gen_menu_list.py) missing some?\n",
+               measured, MIN_MEASURED);
+        broken++;
+    }
     gdl_gfx_menu_fit_check();
     gdl_btn_menu_fit_check();
+    printf("gdl: menu fit: %d menus measured, %d skipped\n", measured, skips);
     printf("gdl: menu fit: %d lines measured, %d overflow%s\n", lines, overflows, overflows == 1 ? "" : "s");
     fflush(stdout);
-    return overflows ? 1 : 0;
+    return overflows || broken ? 1 : 0;
 }
