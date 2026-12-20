@@ -97,8 +97,19 @@ static void undo_log(int i, uintptr_t p)
  * log's ring. gdl_wt_undo_start marks the thread it runs on. */
 #if defined(_MSC_VER)
 static __declspec(thread) int wt_main;
+#elif defined(__APPLE__)
+/* No thread-local on the Mac: the program is linked above 1 TB
+ * (CMakeLists.txt), where ld64 can't place one. The thread's id instead. */
+#include <pthread.h>
+static pthread_t wt_main_thread;
+static int wt_main_set;
+#define WT_MAIN_MARK() (wt_main_thread = pthread_self(), wt_main_set = 1)
+#define wt_main (wt_main_set && pthread_equal(wt_main_thread, pthread_self()))
 #else
 static __thread int wt_main;
+#endif
+#ifndef WT_MAIN_MARK
+#define WT_MAIN_MARK() (wt_main = 1)
 #endif
 
 static void mark_any(uintptr_t a, size_t n)
@@ -132,7 +143,7 @@ static void undo_new_interval(void)
 int gdl_wt_undo_start(size_t cap_bytes)
 {
     size_t cap = cap_bytes / UNDO_ENTRY;
-    wt_main = 1;
+    WT_MAIN_MARK();
     undo.on = 0;
     for (int i = 0; i < WT_SPANS; i++) {
         size_t n = span[i].hi > span[i].lo ? ((span[i].hi - span[i].lo) >> WT_PAGE_SHIFT) + 1 : 0;

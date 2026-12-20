@@ -3061,6 +3061,7 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
 
     if (ui_font_init() != 0)
         return -1;
+    ui_text_log_page(state);
     state_init(1);
     st.t = seconds;
     if (!strncmp(state, "graphics", 8))

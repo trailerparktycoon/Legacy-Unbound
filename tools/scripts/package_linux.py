@@ -12,6 +12,11 @@ It writes <out>/legacy-unbound-linux-x86_64/ and a .tar.gz of it:
     licence texts            tools/release.py's list, SDL2's from the build,
                              and the FFmpeg source tarball for its LGPL
     README-linux.txt
+The live copy's symbol table (gdl.canon, by hashes, from the build,
+docs/livecopy.md) goes inside gdl, after its last byte
+(tools/scripts/canon_embed.py), once `cmake --install --strip` has
+written gdl: the 0.9.7 Linux updater installs a fixed list of files that
+has no gdl.canon. Its build id must be gdl's.
 
 The executables and FFmpeg's libraries come from `cmake --install`, which
 writes RPATH $ORIGIN/lib in place of the build's own paths. Only the files
@@ -223,6 +228,23 @@ def package(build, out, strip=True):
         shutil.copyfile(source_ok(src), os.path.join(stage, release.FFMPEG_SOURCE))
     with open(os.path.join(stage, README), "w", encoding="utf-8", newline="\n") as f:
         f.write(README_TEXT)
+    # The live copy's table: the build's, checked against the staged gdl
+    # (strip keeps the build id note), then built into it (strip dropped
+    # the one the build added).
+    canon = os.path.join(build, release.CANON)
+    if not os.path.isfile(canon):
+        raise PackageError("%s has no %s: build gdl again (CMakeLists.txt, canon_syms.py)" % (build, release.CANON))
+    with open(canon, "rb") as f:
+        data = f.read()
+    try:
+        release.check_canon(data, canon, release.binid.elf_info(os.path.join(stage, "gdl"))["build_id"],
+                            os.path.join(stage, "gdl"))
+    except release.ReleaseError as e:
+        raise PackageError(str(e))
+    try:
+        release.canon_embed.add(os.path.join(stage, "gdl"), canon)
+    except (OSError, release.canon_embed.EmbedError) as e:
+        raise PackageError("couldn't build %s into gdl: %s" % (release.CANON, e))
     check_staging(stage)
     # No builder's home folder in what is handed around (CMakeLists.txt maps
     # the build's paths away with -ffile-prefix-map; build_ffmpeg.py gives

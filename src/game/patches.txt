@@ -1363,9 +1363,16 @@ static void pbRenderNode(struct mbnode *node)
 # turning wheel from where it had got to (2026-11-27).
 @@ src/code/game/world.1b.c
 <<<
+    wh->wobjs = calloc(whdr->nwobjs > 0 ? whdr->nwobjs : 1, sizeof(struct worldobj));
+    wh->iteminfo = calloc(whdr->niteminfos > 0 ? whdr->niteminfos : 1, sizeof(struct iteminfo_row));
     wh->worldanims = calloc(whdr->nworldanims > 0 ? whdr->nworldanims : 1, sizeof(struct worldanim));
 ===
-    wh->worldanims = calloc(whdr->nworldanims > 0 ? whdr->nworldanims : 1, sizeof(struct worldanim));
+    /* Host targets (gdl_host_calloc, src/platform/xdk/xdk_mem.c): on the
+     * Mac above 1 TB, like every other desktop's heap (docs/livecopy.md). */
+    void *gdl_host_calloc(size_t count, size_t size);
+    wh->wobjs = gdl_host_calloc(whdr->nwobjs > 0 ? whdr->nwobjs : 1, sizeof(struct worldobj));
+    wh->iteminfo = gdl_host_calloc(whdr->niteminfos > 0 ? whdr->niteminfos : 1, sizeof(struct iteminfo_row));
+    wh->worldanims = gdl_host_calloc(whdr->nworldanims > 0 ? whdr->nworldanims : 1, sizeof(struct worldanim));
     {
         void gdl_netstate_host_block(int id, void *p, size_t n); /* src/game/netstate_mark.c */
         int k = winfo == &WorldInfo ? 0 : 3;
@@ -1374,6 +1381,21 @@ static void pbRenderNode(struct mbnode *node)
                                 (size_t)(whdr->niteminfos > 0 ? whdr->niteminfos : 1) * sizeof(struct iteminfo_row));
         gdl_netstate_host_block(k + 2, wh->worldanims,
                                 (size_t)(whdr->nworldanims > 0 ? whdr->nworldanims : 1) * sizeof(struct worldanim));
+    }
+>>>
+
+# Their frees, to match (gdl_host_free).
+@@ src/code/game/world.1b.c
+<<<
+    free(wh->wobjs);
+    free(wh->iteminfo);
+    free(wh->worldanims);
+===
+    {
+        void gdl_host_free(void *p); /* src/platform/xdk/xdk_mem.c */
+        gdl_host_free(wh->wobjs);
+        gdl_host_free(wh->iteminfo);
+        gdl_host_free(wh->worldanims);
     }
 >>>
 
@@ -1942,4 +1964,175 @@ int LineCylinderCollide(float *ppos, float *startp, float *endp, float *resp,
             return i;
     }
     return -1;
+>>>
+
+# The pool's base on a 4 KB page on every build. The game aligns some of
+# its blocks by their address, not their offset in the pool (mb_model.2.c's
+# MBOX_AllocModelMem pads each model to a 256-byte address), so a pool that
+# started 64 bytes off a page (glibc's and MSVC's malloc) laid the same game
+# out 64 bytes apart from one on a page (the Mac's and Android's), and a
+# live copy between them (docs/livecopy.md) put the models at offsets the
+# other build's later blocks didn't expect. GDL_POOL_SHIFT=N (tests: a
+# multiple of 16 under 4096) starts it N bytes past the page instead, as
+# another malloc would have, so a check can show two consoles whose pools
+# sit differently still play the same game in netplay.
+@@ src/code/mb/ml_mem.c
+<<<
+    lbl_00B89168 = (int *)(((uintptr_t)lbl_00B89168 + 0x3F) & ~(uintptr_t)0x3F);
+    MEM_BYTES = (MEM_BYTES & ~0x3F) - 0x40;
+===
+    {
+        const char *shift = getenv("GDL_POOL_SHIFT");
+        lbl_00B89168 = (int *)((((uintptr_t)lbl_00B89168 + 0xFFF) & ~(uintptr_t)0xFFF) +
+                               (shift ? (uintptr_t)strtoul(shift, NULL, 0) & 0xFF0 : 0));
+    }
+    MEM_BYTES = (MEM_BYTES & ~0xFFF) - 0x2000;
+>>>
+
+# PlayerGetTarget reads epos (the target's position) when the player touches
+# a type 7 item, but only sets it for a target it was given, not for one
+# closest_enemy or CritterGetTarget finds; the original does the same, so it
+# read whatever the stack held, which can differ between compilers and
+# between a frame and its rollback replay (issue #14's search, 2026-12-17).
+# The copy sets it for those targets too, and for a given enemy of type
+# 0x1f (which skips the distance test, so an item can then be picked while
+# that enemy stays the target); only its direction from ppos is used.
+@@ src/code/game/pmotion.6.c
+<<<
+            dist = closest_enemy(ppos, facedir, maxdp, maxdist, attdir, &eidx,
+                                 (int)pp->atts.armor);
+===
+            dist = closest_enemy(ppos, facedir, maxdp, maxdist, attdir, &eidx,
+                                 (int)pp->atts.armor);
+            epos[0] = ppos[0] + attdir[0]; /* src/game/patches.txt */
+            epos[1] = ppos[1] + attdir[1];
+            epos[2] = ppos[2] + attdir[2];
+>>>
+
+@@ src/code/game/pmotion.6.c
+<<<
+                eidx = critter->index | 0x10000;
+===
+                eidx = critter->index | 0x10000;
+                epos[0] = critter->objgrp.coll_pos[0]; /* src/game/patches.txt */
+                epos[1] = critter->objgrp.coll_pos[1];
+                epos[2] = critter->objgrp.coll_pos[2];
+>>>
+
+@@ src/code/game/pmotion.6.c
+<<<
+        if (enemies[eidx].type != 0x1f) {
+===
+        epos[0] = enemies[eidx].objgrp.coll_pos[0]; /* src/game/patches.txt */
+        epos[1] = enemies[eidx].objgrp.coll_pos[1];
+        epos[2] = enemies[eidx].objgrp.coll_pos[2];
+        if (enemies[eidx].type != 0x1f) {
+>>>
+
+# The pool from gdl_big_alloc (src/platform/big_alloc.c): on the Mac apart
+# from the large mallocs, whose top word it would otherwise share, so a
+# pointer slot the game wrote 32 bits into over a malloc pointer doesn't
+# read as an address in the pool in a canonical image (docs/livecopy.md).
+@@ src/code/mb/ml_mem.c
+<<<
+void InitMemHandler(void)
+{
+    MEM_BYTES = 0x1800000;
+    lbl_00B89168 = malloc(MEM_BYTES);
+    while (!lbl_00B89168) {
+        MEM_BYTES -= 0x4000;
+        lbl_00B89168 = malloc(MEM_BYTES);
+    }
+===
+void *gdl_big_alloc(size_t n); /* src/platform/big_alloc.c */
+void InitMemHandler(void)
+{
+    MEM_BYTES = 0x1800000;
+    lbl_00B89168 = gdl_big_alloc(MEM_BYTES);
+    while (!lbl_00B89168) {
+        MEM_BYTES -= 0x4000;
+        lbl_00B89168 = gdl_big_alloc(MEM_BYTES);
+    }
+>>>
+
+# Live copy (docs/livecopy.md, "Host pointers"): the 64-bit builds' host
+# copies of the world data and its levels are host targets: world_data,
+# level_data and the game's other pointers into them stay each console's
+# own in a copy, and no other word is taken for a host pointer.
+@@ src/code/game/gauntworld.3.c
+<<<
+    h = calloc(1, sizeof(*h));
+===
+    {
+        void *gdl_host_calloc(size_t count, size_t size); /* src/platform/xdk/xdk_mem.c */
+        h = gdl_host_calloc(1, sizeof(*h));
+    }
+>>>
+@@ src/code/game/gauntworld.3.c
+<<<
+        h->levels = calloc(wd->numlevels > 0 ? wd->numlevels : 1, sizeof(struct level_data));
+===
+        {
+            void *gdl_host_calloc(size_t count, size_t size); /* src/platform/xdk/xdk_mem.c */
+            h->levels = gdl_host_calloc(wd->numlevels > 0 ? wd->numlevels : 1, sizeof(struct level_data));
+        }
+>>>
+
+# GDL_READ_LOG (src/platform/xdk/xapi/file.c): the pool's allocations and
+# frees in the read log, each with GDL_READ_WATCH's check, so a write into
+# the pool is placed between two of them (docs/livecopy.md, the Switch's
+# level load). Nothing is logged without GDL_READ_LOG.
+@@ src/code/mb/ml_mem.c
+<<<
+    addr = (uintptr_t)lbl_00B89168 - amount + MEM_BYTES;
+    ret = addr & ~0x7F;
+    amount += addr - ret;
+    MEM_BYTES -= amount;
+    himem_alloced += amount;
+    return (void *)ret;
+===
+    addr = (uintptr_t)lbl_00B89168 - amount + MEM_BYTES;
+    ret = addr & ~0x7F;
+    amount += addr - ret;
+    MEM_BYTES -= amount;
+    himem_alloced += amount;
+    {
+        void gdl_alloc_note(const char *kind, long amount, const void *at); /* xapi/file.c */
+        gdl_alloc_note("AllocHiMem", amount, (const void *)ret);
+    }
+    return (void *)ret;
+>>>
+
+@@ src/code/mb/ml_mem.c
+<<<
+    if (lbl_00B891A0 > MEM_BYTES) {
+        lbl_0012ED1C = 0xC0C000;
+        FatalErrorf(lbl_0012E664, amount, lbl_00B891A0 - MEM_BYTES);
+    }
+    return ret;
+===
+    if (lbl_00B891A0 > MEM_BYTES) {
+        lbl_0012ED1C = 0xC0C000;
+        FatalErrorf(lbl_0012E664, amount, lbl_00B891A0 - MEM_BYTES);
+    }
+    {
+        void gdl_alloc_note(const char *kind, long amount, const void *at); /* xapi/file.c */
+        gdl_alloc_note("AllocMem", amount, ret);
+    }
+    return ret;
+>>>
+
+@@ src/code/mb/ml_mem.c
+<<<
+void FreeUnlockedMem(int level)
+{
+    lbl_00B891A0 = lbl_00B89180[level];
+===
+void FreeUnlockedMem(int level)
+{
+    {
+        void gdl_alloc_note(const char *kind, long amount, const void *at); /* xapi/file.c */
+        gdl_alloc_note("FreeUnlockedMem", level, &lbl_00B89168[lbl_00B89180[level] / 4]);
+    }
+    lbl_00B891A0 = lbl_00B89180[level];
 >>>

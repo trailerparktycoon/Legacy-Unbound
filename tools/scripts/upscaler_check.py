@@ -8,11 +8,14 @@ It fetches the upscaler into the folder (a cache: about 80 MB, once) with
 `--cli texpack upscale <model> ...` for each carried model, which writes the
 model files in first. Each result must be 4x the picture's size and not
 blank. Exit 0 when every model ran, 1 on a failure, 3 when the upscaler
-couldn't be fetched (no network): the caller skips the check then. ci.py
+couldn't be fetched (no network): the caller skips the check then. After
+the fetch every model the launcher offers (tp_models) must be in the
+folder: a fetch gets the release zip again when one of its models is gone. ci.py
 runs it on the Mac (docs/hd-textures.md).
 """
 import argparse
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -53,6 +56,27 @@ def default_dir():
     return os.path.join(base, "gdl-ci", "upscaler")
 
 
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def listed_models():
+    """The models the launcher offers (tp_models in launcher/texpack_build.c)."""
+    with open(os.path.join(ROOT, "launcher", "texpack_build.c"), encoding="utf-8") as f:
+        text = f.read()
+    block = text[text.index("const TpModel tp_models[]"):]
+    block = block[:block.index("};")]
+    return re.findall(r'\{"([\w.-]+)",', block)
+
+
+def missing_models(d):
+    """Those of listed_models() without both files in d/models (a model
+    made for several scales may carry -x4 in its names)."""
+    def has(m):
+        return any(all(os.path.isfile(os.path.join(d, "models", m + s + e)) for e in (".param", ".bin"))
+                   for s in ("", "-x4"))
+    return [m for m in listed_models() if not has(m)]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--launcher", required=True)
@@ -65,6 +89,12 @@ def main():
     if p.returncode:
         print("upscaler_check: no upscaler (%s), skipped" % (p.stderr or p.stdout).strip()[-200:])
         return 3
+    # fetch gets the release zip again when one of its models is gone, so
+    # every model the launcher offers must be there now.
+    gone = missing_models(a.dir)
+    if gone:
+        print("upscaler_check: after texpack fetch, %s has no %s" % (a.dir, ", ".join(gone)))
+        return 1
     work = tempfile.mkdtemp(prefix="upscaler-check-")
     try:
         src = os.path.join(work, "in")

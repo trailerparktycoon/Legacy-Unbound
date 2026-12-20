@@ -81,6 +81,8 @@ int netlog_next(NetLogReader *r, NetLogFrame *out);
 /* Whole logs to and from a file (tests, GDL_NET_LOG_OUT): "GDLL", version,
  * first frame, then the bytes. */
 int netlog_write_file(const NetLog *l, const char *path);
+/* The same bytes in memory, malloc'd (a desync report's inputs). */
+unsigned char *netlog_file_bytes(const NetLog *l, size_t *n);
 unsigned char *netlog_read_file(const char *path, size_t *n, uint32_t *first);
 
 #endif

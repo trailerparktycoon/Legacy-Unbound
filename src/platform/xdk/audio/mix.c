@@ -11,6 +11,8 @@
  * callback mixes what it asks for.
  */
 #include "audio_internal.h"
+
+void gdl_watch_check(const char *where); /* xapi/file.c, GDL_READ_WATCH */
 #include "gdl_platform.h"
 
 #include <SDL_atomic.h>
@@ -295,6 +297,7 @@ static int32_t ramp(int32_t cur, int32_t target)
 
 void gdl_ds_release(IDirectSoundBuffer *b)
 {
+    gdl_watch_check("ds_release");
     if (!b->playing)
         return;
     b->tail_l += b->last_l;
@@ -434,6 +437,7 @@ static void limit(int32_t *l, int32_t *r)
 /* Mixes `frames` stereo frames; call under the lock. */
 static void mix_frames(int16_t *out, int frames)
 {
+    gdl_watch_check("mix");
     int32_t acc[2 * 512];
     IDirectSoundBuffer *b;
 

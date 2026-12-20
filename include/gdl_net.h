@@ -11,6 +11,7 @@
 #ifndef GDL_NET_H
 #define GDL_NET_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -210,9 +211,30 @@ const char *gdl_net_movies(void);
 
 /* Set by the game layer (src/game/entry.c) to gdl_statehash_now. */
 extern uint64_t (*gdl_net_hash)(void);
+/* Set by the game layer to src/game/canon.c's (include/gdl_canon.h): the
+ * live copy's canonical images, put back, and their hash. */
+extern size_t (*gdl_net_image)(uint64_t frame, unsigned char **out);
+extern int (*gdl_net_image_put)(const void *buf, size_t len);
+extern uint64_t (*gdl_net_image_hash)(const void *p, size_t n);
+extern size_t (*gdl_net_image_digest)(const void *img, size_t len, unsigned char **out);
+extern size_t (*gdl_net_image_delta)(const void *img, size_t len, const void *digest, size_t dlen,
+                                     unsigned char **out, uint64_t *expect);
+extern size_t (*gdl_net_image_apply)(const void *own, size_t olen, const void *delta, size_t dlen,
+                                     unsigned char **out);
+/* rollback.c: the live copy's point (0 none), and its frame end there
+ * (settled: every pad up to it final and the frames up to it ran on them);
+ * 1 when this console's game is the host's now. */
+extern uint32_t gdl_net_copy_at;
+int gdl_net_copy_point(uint32_t f, int settled);
 /* Set by the game layer to gdl_statehash_write_dump: every hashed field to
  * a file, written on each console when a desync stops the session. */
 extern void (*gdl_net_dump)(const char *path, uint64_t frame);
+/* Set by the game layer to gdl_report_inputs_append (gdl_report.h): the
+ * session's inputs from frame 0 at the end of that dump, so a report
+ * lets the session be played again on any build (docs/netplay.md, "A
+ * desync report"). */
+extern int (*gdl_net_inputs)(const char *dump, const unsigned char *gdll, size_t n, uint32_t first, uint32_t last,
+                             const char *none_why, char *said, size_t saidn);
 /* Set by the game layer to gdl_audio_dry_count (audio/mix.c, gdl_platform.h):
  * the session stats count the times the sound ran dry. */
 extern unsigned long (*gdl_net_audio_dry)(void);

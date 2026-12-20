@@ -2,7 +2,7 @@
 # bundle, the proof of work and the upload over the updater's HTTP, and a
 # QR code of the issue form's link. The game builds and the launcher link
 # it.
-add_library(gdl_report STATIC report.c report_gz.c report_net.c report_qr.c sync_net.c third_party/qrcodegen.c)
+add_library(gdl_report STATIC report.c report_gz.c report_inputs.c report_net.c report_qr.c sync_net.c third_party/qrcodegen.c)
 target_include_directories(gdl_report PUBLIC "${PROJECT_SOURCE_DIR}/include")
 target_include_directories(gdl_report PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
 target_link_libraries(gdl_report PUBLIC gdl_update)
@@ -28,6 +28,13 @@ if(NOT NINTENDO_SWITCH)
     COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/check_lur.py"
             "${CMAKE_CURRENT_BINARY_DIR}/test_report_data/sample.lur")
   set_tests_properties(report_bundle_py PROPERTIES DEPENDS report_core PASS_REGULAR_EXPRESSION "check_lur: PASS")
+  # A desync dump's inputs block back out (tools/scripts/desync_replay.py
+  # extract): base64, gzip, crc32 and a log whose only event is START.
+  add_test(NAME report_inputs_py
+    COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/desync_replay.py" extract
+            "${CMAKE_CURRENT_BINARY_DIR}/test_report_data/desync-3001-host.txt")
+  set_tests_properties(report_inputs_py PROPERTIES DEPENDS report_core
+                       PASS_REGULAR_EXPRESSION "inputs: frames 0-3000, 3021 bytes")
 
   # Cross-save's codes, sync state and decision (gdl_sync.h); no network.
   add_executable(test_sync tests/test_sync.c)

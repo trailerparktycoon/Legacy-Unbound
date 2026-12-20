@@ -16,6 +16,7 @@
 #ifdef __ANDROID__
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <jni.h>
 #include <time.h>
 #endif
 
@@ -227,6 +228,16 @@ static int open_window(void)
         SDL_GL_GetDrawableSize(window, &w, &h);
         fprintf(stderr, "gdl: %s: fullscreen at %dx%d\n", whole_screen, w, h);
     }
+    {
+        /* What the pictures are drawn with, for the screen tours'
+         * settings check (tools/scripts/screentour.py, tour_settings): a
+         * tour on any platform must draw at 720 lines or more, 4:3, with
+         * the Xbox's signs, or its pictures aren't comparable. */
+        const char *aspect = gdl_setting_or_default("GDL_ASPECT"), *signs = gdl_setting_or_default("GDL_GLYPHS");
+        SDL_GL_GetDrawableSize(window, &w, &h);
+        printf("gdl: draw settings: window %dx%d, aspect %s, signs %s\n", w, h, aspect ? aspect : "?",
+               signs ? signs : "?");
+    }
     return gdl_gl_init();
 }
 
@@ -340,6 +351,15 @@ uint64_t gdl_platform_set_vsync(int on)
         return 0;
     if (on && SDL_GetWindowDisplayMode(window, &mode) == 0)
         hz = mode.refresh_rate;
+#ifdef __ANDROID__
+    {
+        /* SDL's rate can be the one from before GameActivity's 60 Hz
+         * request was taken: the display's own, for the log. */
+        char disp[160];
+        gdl_platform_display_line(disp, sizeof disp);
+        fprintf(stderr, "gdl: %s\n", disp);
+    }
+#endif
     if (hz > 0) {
         /* The vblanks closest to the game's 34 ms frame. */
         n = (34 * hz + 500) / 1000;
@@ -462,6 +482,9 @@ void gdl_platform_shutdown(void)
     if (done)
         return;
     done = 1;
+    /* First: the render thread may hold the context and still be running
+     * the last frame's uploads (rt.c). */
+    gdl_rt_stop();
 #ifdef __SWITCH__
     gdl_nx_rumble_stop();
     gdl_nx_applet_exit();
@@ -716,16 +739,19 @@ static void check_fpu(void)
 }
 
 /* GDL_SHOT_WINDOW=N[,M...]: the window as presented on frame N, letterbox
- * and all, as window-<N>.ppm in the working directory. */
+ * and all, as window-<N>.ppm in the working directory, or in GDL_SHOT_DIR
+ * (Android test runs of a release APK: the external files folder, which
+ * adb reads with no run-as). */
 static void shot_window(int w, int h, uint64_t want, const char *suffix)
 {
-    const char *list = getenv("GDL_SHOT_WINDOW");
-    char name[64];
+    const char *list = getenv("GDL_SHOT_WINDOW"), *dir = getenv("GDL_SHOT_DIR");
+    char name[1100];
 
     for (; list && *list; list = strchr(list, ',') ? strchr(list, ',') + 1 : "") {
         if ((uint64_t)strtoull(list, NULL, 10) != want)
             continue;
-        snprintf(name, sizeof name, "window-%llu%s.ppm", (unsigned long long)want, suffix);
+        snprintf(name, sizeof name, "%s%swindow-%llu%s.ppm", dir && *dir ? dir : "", dir && *dir ? "/" : "",
+                 (unsigned long long)want, suffix);
         if (gdl_gl_save_window(name, w, h) == 0)
             fprintf(stderr, "gdl: frame %llu window (%dx%d) saved to %s\n", (unsigned long long)want, w,
                     h, name);
@@ -929,6 +955,44 @@ static void present_note(char kind)
     fflush(pt_file);
 }
 
+void gdl_platform_display_line(char *out, size_t size)
+{
+    SDL_DisplayMode mode;
+
+    snprintf(out, size, "display %d Hz",
+             window && SDL_GetWindowDisplayMode(window, &mode) == 0 ? mode.refresh_rate : 0);
+#ifdef __ANDROID__
+    {
+        /* GameActivity.displayLine: the rate now, and the 60 Hz request. */
+        JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+        jobject act = env ? (jobject)SDL_AndroidGetActivity() : NULL;
+        jclass cls;
+        jmethodID m;
+        jstring js = NULL;
+
+        if (!act)
+            return;
+        cls = (*env)->GetObjectClass(env, act);
+        m = (*env)->GetMethodID(env, cls, "displayLine", "()Ljava/lang/String;");
+        if (m)
+            js = (jstring)(*env)->CallObjectMethod(env, act, m);
+        if ((*env)->ExceptionCheck(env))
+            (*env)->ExceptionClear(env);
+        else if (js) {
+            const char *c = (*env)->GetStringUTFChars(env, js, NULL);
+            if (c) {
+                snprintf(out, size, "%s", c);
+                (*env)->ReleaseStringUTFChars(env, js, c);
+            }
+        }
+        if (js)
+            (*env)->DeleteLocalRef(env, js);
+        (*env)->DeleteLocalRef(env, cls);
+        (*env)->DeleteLocalRef(env, act);
+    }
+#endif
+}
+
 unsigned gdl_platform_picture_stats(uint64_t *sum_us, uint64_t *worst_us, unsigned *over)
 {
     unsigned n = picture_n;
@@ -1111,6 +1175,7 @@ void gdl_platform_end_frame(void)
     if (gdl_platform_end_frame_polls && !gdl_platform_poll()) {
         printf("gdl: the window was closed\n");
         fflush(stdout);
+        gdl_rt_stop(); /* before any exit handler runs (rt.c) */
         exit(0);
     }
     /* Netplay: this console's pad goes out, and the frame waits for every

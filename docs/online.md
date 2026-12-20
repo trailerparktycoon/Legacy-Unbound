@@ -191,7 +191,7 @@ hostless room's 30 seconds, the moved host's duties, REINTRO between
 joiners, and version 1 consoles getting what they got before), the cookies,
 that no answer is larger than its request, and a run over real sockets;
 `FuzzHandle` runs its seeds as a test (fuzzing, below). `python
-tools/ci.py` runs gofmt, go vet and go test (step `server`; skipped when Go
+tools/ci.py` runs gofmt, go vet and go test (step `server`, on the Mac in CI; skipped when Go
 isn't installed).
 
 - **Rooms** live in memory only: a restart forgets them. A room closes

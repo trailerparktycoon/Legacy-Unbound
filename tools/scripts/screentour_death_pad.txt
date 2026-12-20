@@ -1,0 +1,54 @@
+# Pad script for the screen tour's death run (screentour.py, docs/screen-tour.md;
+# format: docs/xapi.md), with GDL_START_WAVE=0x100 and damage on: into A1 as
+# gamecheck_idle_pad.txt does, then player 1 stands still until the grunts
+# kill them (about frame 1400) and the game sends a lone player back to the
+# Tower. There START at 2000 opens the Tower menu, three DOWNs and A open the
+# inventory, A at 2480 closes it; START again, DOWN to Quit Game, A, UP to
+# Yes and A: game over, and A on to the title.
+0 0 NONE
+200 0 START
+260 0 NONE
+300 0 A
+360 0 NONE
+400 0 A
+460 0 NONE
+620 0 UP
++6 0 NONE
++20 0 RIGHT
++6 0 NONE
++20 0 A
++6 0 NONE
+758 0 A
+764 0 NONE
+824 0 A
+830 0 NONE
+2000 0 START
+2006 0 NONE
+2040 0 DOWN
+2046 0 NONE
+2060 0 DOWN
+2066 0 NONE
+2080 0 DOWN
+2086 0 NONE
+2100 0 A
+2106 0 NONE
+2480 0 A
+2486 0 NONE
+2600 0 START
+2606 0 NONE
+2640 0 DOWN
+2646 0 NONE
+2680 0 A
+2686 0 NONE
+2720 0 UP
+2726 0 NONE
+2760 0 A
+2766 0 NONE
+2900 0 A
+2906 0 NONE
+3000 0 A
+3006 0 NONE
+3100 0 A
+3106 0 NONE
+3200 0 A
+3206 0 NONE

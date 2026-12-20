@@ -20,8 +20,8 @@ version's mark) and -DGDL_DATA_AT_RUNTIME=ON, so no binary holds the game's
 data tables (docs/data-at-runtime.md). A release is one download per
 platform. Only these are ever staged: the Windows zip (legacy-unbound-
 windows-x64.zip: gdl-launcher.exe, gdl.exe (the 64-bit game build,
-GDL_GAME_C), SDL2.dll and FFmpeg's DLLs when the build made them, and the
-licence texts, in one "Legacy Unbound" folder, which the PC launcher's
+GDL_GAME_C, with gdl.canon built in), SDL2.dll and FFmpeg's DLLs when the build made them,
+and the licence texts, in one "Legacy Unbound" folder, which the PC launcher's
 update unpacks), the Switch zip (legacy-unbound-switch.zip: gdl.nro and its
 licence texts and notices under switch/gdl/) with gdl.nro beside it for
 gdl.nro's own update, the FFmpeg source tarball when a build used FFmpeg
@@ -34,9 +34,20 @@ unless --no-mac), the Android APK (tools/scripts/android.py build --release,
 signed with the release key, docs/android.md; every release has one unless
 --no-android), and a SHA256SUMS of them. Anything else in the staging folder (game data,
 texture packs, logs) stops it. gdl.nro's NACP must name Legacy Unbound at
-the version with an empty romfs, and the Mac app and the Linux folder,
+the version with nothing in its romfs but gdl.canon, and the Mac app and the Linux folder,
 which reach players on their own, must carry the licence texts (and
 FFmpeg's source beside FFmpeg's libraries).
+
+gdl.canon, the live copy's symbol table (docs/livecopy.md), ships with the
+game on every platform that has one, and an update carries it: built into
+gdl.exe and the Linux gdl (tools/scripts/canon_embed.py, after the
+program's last byte, since the 0.9.7 launcher and Linux updater install a
+fixed list of files that has no gdl.canon, and refuse a release with a file
+off it), inside gdl.nro's romfs, in the Mac app's Resources and the APK's
+assets. Each must be a canon 2 table for the very binary it ships with (its
+build id) that holds no names, only their hashes, since a release carries
+no debug symbols; one missing, stale or with names stops the release, and
+so does a loose gdl.canon in the Windows zip or the Linux tarball.
 
 --xbe (the player's default.xbe, read only) runs tools/scripts/datascan.py
 --want none over every shipped executable: the Windows zip's gdl.exe and
@@ -78,6 +89,8 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import binid  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "tools", "scripts"))
+import canon_embed  # noqa: E402
 
 DEFAULT_REPO = "trailerparktycoon/Legacy-Unbound"
 # Debug symbols go only to this private repository's draft releases.
@@ -125,6 +138,8 @@ ANDROID_LICENCES = "assets/licences/"
 LINUX_ASSET = "legacy-unbound-linux-x86_64.tar.gz"
 LINUX_TOP = "legacy-unbound-linux-x86_64"
 LINUX_EXECUTABLES = ("gdl", "gdl-launcher")
+# The live copy's symbol table (docs/livecopy.md), beside the game.
+CANON = "gdl.canon"
 LINUX_FILES = set(LINUX_EXECUTABLES) | set(LICENCES) | {SDL_LICENCE, FFMPEG_SOURCE, "README-linux.txt"}
 LINUX_LIB_RE = re.compile(r"^lib[A-Za-z0-9_+-]+\.so(\.[0-9]+)*$")
 # The PC's files in one zip (launcher/lc_update.h's LC_WIN_ASSET), all in one
@@ -231,17 +246,91 @@ def nro_info(path):
     return text(nacp[0:0x200]), text(nacp[0x3060:0x3070]), romfs_size
 
 
+def canon_build(data, label):
+    """A shipped gdl.canon's build id, after checking it is a canon 2
+    table that names nothing: every key a 16-hex-digit hash
+    (tools/scripts/canon_syms.py)."""
+    lines = data.decode("ascii", "replace").split("\n")
+    if len(lines) < 4 or lines[0] != "canon 2" or not lines[1].startswith("anchor ") or \
+            not re.fullmatch(r"build [0-9a-f]+", lines[2]):
+        raise ReleaseError("%s isn't a canon 2 symbol table: rebuild" % label)
+    for ln in lines[3:]:
+        x = ln.split()
+        if ln and (len(x) != 4 or not re.fullmatch(r"[0-9a-f]{16}", x[3])):
+            raise ReleaseError("%s names its symbols (%r): a release's holds their hashes only, as "
+                               "canon_syms.py writes gdl.canon (the names go in gdl.canon.names)" % (label, ln[:60]))
+    return lines[2][6:]
+
+
+def check_canon(data, label, binary_id, binary):
+    """gdl.canon is the table of the binary beside it: the same build id
+    (an NRO's is padded with zeros)."""
+    got = canon_build(data, label)
+    if not binary_id or not binid.nro_matches(binary_id, got):
+        raise ReleaseError("%s is for another build (%s) than %s (%s): rebuild them together" % (
+            label, got, binary, binary_id or "no build id"))
+
+
+def embedded_canon(data, label):
+    """The table built into a program's bytes (canon_embed.py)."""
+    try:
+        table = canon_embed.split(data)[1]
+    except canon_embed.EmbedError as e:
+        raise ReleaseError("%s: %s" % (label, e))
+    if table is None:
+        raise ReleaseError("%s carries no gdl.canon: the 0.9.7 updaters install it alone, so the table goes "
+                           "inside it (a RelWithDebInfo build adds it, tools/scripts/canon_embed.py)" % label)
+    return table
+
+
+def pe_build_id(path):
+    info = binid.pe_info(path)
+    return (info["guid_bytes"] + struct.pack("<I", info["age"])).hex()
+
+
+def romfs_files(romfs):
+    """{name: data} of a romfs's files (all in its root, as the NRO's)."""
+    if len(romfs) < 0x50:
+        raise ReleaseError("a romfs too short for its header")
+    h = struct.unpack_from("<10Q", romfs, 0)
+    meta = romfs[h[7]:h[7] + h[8]]
+    out, o = {}, 0
+    while o + 32 <= len(meta):
+        parent, _sib, off, size, _hs, nl = struct.unpack_from("<IIQQII", meta, o)
+        name = meta[o + 32:o + 32 + nl].decode("utf-8", "replace")
+        if parent != 0:
+            name = "?/" + name
+        out[name] = romfs[h[9] + off:h[9] + off + size]
+        o += 32 + ((nl + 3) & ~3)
+    return out
+
+
+def nro_romfs_files(path):
+    """{name: data} of an NRO's romfs (nothing when it has none)."""
+    with open(path, "rb") as f:
+        d = f.read()
+    a = d[struct.unpack_from("<I", d, 0x18)[0]:]
+    if d[0x10:0x14] != b"NRO0" or a[:4] != b"ASET":
+        return {}
+    romfs_off, romfs_size = struct.unpack_from("<QQ", a, 8 + 32)
+    return romfs_files(a[romfs_off:romfs_off + romfs_size]) if romfs_size else {}
+
+
 def check_nro(path, version):
     """The Homebrew Menu shows the NACP's title and version; the release's
-    romfs is empty (the port's own files only, never game files)."""
+    romfs holds gdl.canon alone, gdl.nro's own (the port's own files only,
+    never game files)."""
     name, ver, romfs = nro_info(path)
     if name != NRO_TITLE:
         raise ReleaseError("%s's NACP title is %r, not %r" % (path, name, NRO_TITLE))
     if ver != version:
         raise ReleaseError("%s's NACP version is %r, not %s: rebuild it with -DGDL_VERSION=%s" % (
             path, ver, version, version))
-    if romfs:
-        raise ReleaseError("%s carries a %d-byte romfs; a release's is empty" % (path, romfs))
+    got = nro_romfs_files(path)
+    if sorted(got) != [CANON]:
+        raise ReleaseError("%s's romfs holds %s, not %s alone: build it again (src/platform/switch)" % (
+            path, ", ".join(sorted(got)) or "nothing", CANON))
+    check_canon(got[CANON], path + "'s " + CANON, binid.nro_build_id(path), path)
 
 
 def appledouble_entries(names):
@@ -297,6 +386,19 @@ def check_mac_zip(path, version):
         if missing:
             raise ReleaseError("%s's app has no %s in Contents/Resources: package it again with "
                                "tools/scripts/package_macos.py" % (path, ", ".join(missing)))
+        # The live copy's table, gdl's own (its LC_UUID): in Resources, not
+        # MacOS, where codesign would take a data file for code.
+        try:
+            canon = z.read(res + CANON)
+        except KeyError:
+            raise ReleaseError("%s's app has no %s in Contents/Resources: package it again with "
+                               "tools/scripts/package_macos.py" % (path, CANON))
+        try:
+            uuids = binid.macho_uuids(z.read(MAC_APP + "/Contents/MacOS/gdl"))
+        except binid.BinError as e:
+            raise ReleaseError("%s's gdl: %s" % (path, e))
+        check_canon(canon, "%s's %s" % (path, CANON), next(iter(uuids)).replace("-", "").lower()
+                    if len(uuids) == 1 else None, "its gdl")
 
 
 def check_android_apk(path, version):
@@ -332,6 +434,16 @@ def check_android_apk(path, version):
         if missing:
             raise ReleaseError("%s has no %s in %s: build it again with android.py" % (
                 path, ", ".join(missing), ANDROID_LICENCES))
+        # The live copy's table, libmain.so's own (its GNU build id).
+        try:
+            canon = z.read("assets/" + CANON)
+        except KeyError:
+            raise ReleaseError("%s has no assets/%s: build it again with android.py" % (path, CANON))
+        try:
+            lib_id = binid.elf_build_id_bytes(lib)
+        except binid.BinError as e:
+            raise ReleaseError("%s's libmain.so: %s" % (path, e))
+        check_canon(canon, "%s's assets/%s" % (path, CANON), lib_id, "its libmain.so")
 
 
 def android_has_ffmpeg(path):
@@ -349,6 +461,7 @@ def check_linux_tarball(path, version):
     except (OSError, tarfile.TarError) as e:
         raise ReleaseError("%s isn't a .tar.gz: %s" % (path, e))
     marks, top, libav = set(), set(), False
+    gdl_id = canon = None
     with t:
         for m in t.getmembers():
             name = m.name.rstrip("/")
@@ -379,6 +492,9 @@ def check_linux_tarball(path, version):
                 data = t.extractfile(m).read()
                 if (b"GDL_VERSION=" + version.encode() + b"\0") in data:
                     marks.add(parts[1])
+                if parts[1] == "gdl":
+                    gdl_id = binid.elf_build_id_bytes(data)
+                    canon = embedded_canon(data, "%s's gdl" % path)
     for n in LINUX_EXECUTABLES:
         if n not in marks:
             raise ReleaseError("%s: its %s isn't a %s build (no GDL_VERSION=%s in it): rebuild and package it "
@@ -390,6 +506,9 @@ def check_linux_tarball(path, version):
     if missing:
         raise ReleaseError("%s has no %s: package it again with tools/scripts/package_linux.py" % (
             path, ", ".join(missing)))
+    if canon is None:
+        raise ReleaseError("%s has no gdl" % path)
+    check_canon(canon, "%s's gdl's built-in %s" % (path, CANON), gdl_id, "its gdl")
 
 
 def scan_targets(files, tmp):
@@ -528,6 +647,13 @@ def collect(version, pc_dir, switch_dir, linux_tarball=None, linux_dir=None, mac
                     raise ReleaseError("the Switch's notices %s are missing" % rel)
                 files[name] = p
         if kind == "pc":
+            try:
+                exe_id = pe_build_id(files["gdl.exe"])
+            except binid.BinError:
+                exe_id = None
+            with open(files["gdl.exe"], "rb") as f:
+                check_canon(embedded_canon(f.read(), files["gdl.exe"]), files["gdl.exe"] + "'s built-in " + CANON,
+                            exe_id, files["gdl.exe"])
             sdl = os.path.join(build, "_deps", "sdl2-src", "LICENSE.txt")
             if os.path.isfile(sdl):
                 files[SDL_LICENCE] = sdl
@@ -943,17 +1069,44 @@ def self_test():
             guids[pdb_name] = g
             return binid.fake_pe(g, 1, pdb_name, raw_mark(v))
 
+        def canon(build_hex, named=False):
+            """A gdl.canon for the build id given, keyed by hashes (or names)."""
+            key = "gdl_canon_anchor" if named else "79726c7e70f87878"
+            return ("canon 2\nanchor 1000\nbuild %s\nF 1000 0 %s\n" % (build_hex, key)).encode()
+
         mark = lambda v: b"MZ" + raw_mark(v)
+        rel_canon = os.path.join("RelWithDebInfo", CANON)
+        pc_exe = pe("1.2.0", "gdl.pdb")
+        pc_id = (guids["gdl.pdb"] + struct.pack("<I", 1)).hex()
         pc = build("pc", "v1.2.0", {"gdl-launcher.exe": pe("1.2.0", "gdl-launcher.pdb"),
-                                    os.path.join("RelWithDebInfo", "gdl.exe"): pe("1.2.0", "gdl.pdb"),
+                                    os.path.join("RelWithDebInfo", "gdl.exe"): canon_embed.join(pc_exe,
+                                                                                                canon(pc_id)),
                                     "default.xbe": b"game file, never shipped"})
+        with open(os.path.join(pc, rel_canon), "wb") as f:  # the loose one a build writes: not shipped
+            f.write(canon(pc_id))
         with open(os.path.join(pc, "gdl-launcher.pdb"), "wb") as f:
             f.write(binid.fake_pdb(guids["gdl-launcher.pdb"]))
         with open(os.path.join(pc, "RelWithDebInfo", "gdl.pdb"), "wb") as f:
             f.write(binid.fake_pdb(guids["gdl.pdb"]))
         nx_id = b"\x11" * 20
 
-        def nro(build_id, version, title=NRO_TITLE, nacp_version=None, romfs=b""):
+        def romfs(files):
+            """A romfs with files in its root, as build_romfs lays one out."""
+            meta, data = b"", b""
+            names = sorted(files)
+            for i, n in enumerate(names):
+                nb = n.encode()
+                meta += struct.pack("<IIQQII", 0, 0xFFFFFFFF if i == len(names) - 1 else len(meta) + 32 +
+                                    ((len(nb) + 3) & ~3), len(data), len(files[n]), 0xFFFFFFFF, len(nb))
+                meta += nb + b"\0" * (((len(nb) + 3) & ~3) - len(nb))
+                data += files[n] + b"\0" * (-len(files[n]) % 16)
+            off = 0x50
+            hdr = struct.pack("<10Q", 0x50, off, 0, off, 0, off, 0, off, len(meta), off + len(meta))
+            return hdr + meta + data
+
+        nx_romfs = romfs({CANON: canon(nx_id.hex())})
+
+        def nro(build_id, version, title=NRO_TITLE, nacp_version=None, romfs=nx_romfs):
             """binid's fake NRO with an asset section: icon, NACP, romfs."""
             body = bytearray(binid.fake_nro(build_id, raw_mark(version)))
             struct.pack_into("<I", body, 0x18, len(body))
@@ -996,7 +1149,10 @@ def self_test():
                         info.size = len(data)
                         t.addfile(info, io.BytesIO(data))
                 add("", kind="dir")
-                add("gdl", binid.fake_elf(b"\x22" * 20, False, raw_mark(version) + gdl_body))
+                gdl = binid.fake_elf(b"\x22" * 20, False, raw_mark(version) + gdl_body)
+                if CANON not in skip:
+                    gdl = canon_embed.join(gdl, canon("00" if CANON in dict(extra) else "22" * 20))
+                add("gdl", gdl)
                 add("gdl-launcher", binid.fake_elf(b"\x33" * 20, False, raw_mark(version)))
                 add("README-linux.txt", b"readme")
                 for n in list(LICENCES) + [FFMPEG_SOURCE]:
@@ -1006,12 +1162,16 @@ def self_test():
                 add("lib/libavutil.so.59.39.100", b"\x7fELF")
                 add("lib/libavutil.so.59", kind="link", target=link or "libavutil.so.59.39.100")
                 for rel, data in extra:
-                    add(rel, data)
+                    if rel != CANON or data:
+                        add(rel, data)
             return path
 
         lx_dir = build("lx", "1.2.0", {"gdl": binid.fake_elf(b"\x22" * 20, True, raw_mark("1.2.0")),
                                        "gdl-launcher": binid.fake_elf(b"\x33" * 20, True, raw_mark("1.2.0"))})
         lx = tarball("lx-tar", "1.2.0")
+        with tarfile.open(lx) as t:
+            assert canon_embed.split(t.extractfile(LINUX_TOP + "/gdl").read())[1] == canon("22" * 20)
+            assert LINUX_TOP + "/" + CANON not in t.getnames()
         sym = os.path.join(tmp, "symbols", "1.2.0")
         ns = argparse.Namespace(version="v1.2.0", pc_dir=pc, switch_dir=nx, out=os.path.join(tmp, "out"),
                                 no_pc=False, no_switch=False, publish=False, repo=DEFAULT_REPO,
@@ -1029,6 +1189,7 @@ def self_test():
             win = {i.filename: z.read(i) for i in infos}
         assert sorted(win) == sorted([WIN_TOP + "/"] + [WIN_TOP + "/" + n for n in
                                      ["gdl-launcher.exe", "gdl.exe"] + list(LICENCES)]), sorted(win)
+        assert canon_embed.split(win[WIN_TOP + "/gdl.exe"])[1] == canon(pc_id), "gdl.exe lost its table"
         assert all(i.compress_type == zipfile.ZIP_STORED and i.date_time == ZIP_TIME for i in infos)
         with open(os.path.join(pc, "gdl-launcher.exe"), "rb") as f:
             assert win[WIN_TOP + "/gdl-launcher.exe"] == f.read()
@@ -1126,6 +1287,8 @@ def self_test():
         # Symbols that aren't the shipped binaries', or would land in staging.
         other = build("pc-pdb", "1.2.0", {"gdl-launcher.exe": pe("1.2.0", "gdl-launcher.pdb"),
                                           os.path.join("RelWithDebInfo", "gdl.exe"): pe("1.2.0", "gdl.pdb")})
+        with open(os.path.join(other, rel_canon), "wb") as f:
+            f.write(canon((guids["gdl.pdb"] + struct.pack("<I", 1)).hex()))
         with open(os.path.join(other, "gdl-launcher.pdb"), "wb") as f:
             f.write(binid.fake_pdb(b"\x99" * 16))
         with open(os.path.join(other, "RelWithDebInfo", "gdl.pdb"), "wb") as f:
@@ -1140,8 +1303,39 @@ def self_test():
             "gdl.nro": nro(nx_id, "1.2.0", nacp_version="1.1.0"), "gdl.elf": nx_elf}))
         refused("a gdl.nro under another title", switch_dir=build("nx-title", "1.2.0", {
             "gdl.nro": nro(nx_id, "1.2.0", title="gdl-port"), "gdl.elf": nx_elf}))
-        refused("a gdl.nro with files in its romfs", switch_dir=build("nx-romfs", "1.2.0", {
-            "gdl.nro": nro(nx_id, "1.2.0", romfs=b"RomFS"), "gdl.elf": nx_elf}))
+        refused("a gdl.nro with another file in its romfs", switch_dir=build("nx-romfs", "1.2.0", {
+            "gdl.nro": nro(nx_id, "1.2.0", romfs=romfs({CANON: canon(nx_id.hex()), "x.txt": b"x"})),
+            "gdl.elf": nx_elf}))
+        refused("a gdl.nro with nothing in its romfs", switch_dir=build("nx-empty", "1.2.0", {
+            "gdl.nro": nro(nx_id, "1.2.0", romfs=b""), "gdl.elf": nx_elf}))
+        refused("a gdl.nro with another build's gdl.canon", switch_dir=build("nx-stale", "1.2.0", {
+            "gdl.nro": nro(nx_id, "1.2.0", romfs=romfs({CANON: canon("44" * 20)})), "gdl.elf": nx_elf}))
+        refused("a gdl.nro whose gdl.canon names its symbols", switch_dir=build("nx-named", "1.2.0", {
+            "gdl.nro": nro(nx_id, "1.2.0", romfs=romfs({CANON: canon(nx_id.hex(), True)})), "gdl.elf": nx_elf}))
+        no_canon = build("pc-nocanon", "1.2.0", {"gdl-launcher.exe": pe("1.2.0", "gdl-launcher.pdb"),
+                                                 os.path.join("RelWithDebInfo", "gdl.exe"): pe("1.2.0", "gdl.pdb")})
+        with open(os.path.join(no_canon, rel_canon), "wb") as f:  # beside it is not enough
+            f.write(canon((guids["gdl.pdb"] + struct.pack("<I", 1)).hex()))
+        refused("a PC build whose gdl.exe carries no gdl.canon", pc_dir=no_canon)
+        exe_path = os.path.join(no_canon, "RelWithDebInfo", "gdl.exe")
+        with open(exe_path, "rb") as f:
+            bare = f.read()
+        for why, table in (("another build's gdl.canon", canon("99" * 20)),
+                           ("a gdl.canon with names", canon((guids["gdl.pdb"] + struct.pack("<I", 1)).hex(), True)),
+                           ("an old canon 1 table", b"canon 1\nanchor 1000\n")):
+            with open(exe_path, "wb") as f:
+                f.write(canon_embed.join(bare, table))
+            refused("a PC build with " + why + " built in", pc_dir=no_canon)
+        with open(exe_path, "wb") as f:  # a damaged one
+            f.write(canon_embed.join(bare, canon((guids["gdl.pdb"] + struct.pack("<I", 1)).hex()))[:-30] +
+                    b"X" + canon_embed.join(bare, canon((guids["gdl.pdb"] + struct.pack("<I", 1)).hex()))[-29:])
+        refused("a PC build whose built-in gdl.canon is damaged", pc_dir=no_canon)
+        refused("a Linux tarball whose gdl carries no gdl.canon",
+                linux_tarball=tarball("lx-nocanon", "1.2.0", skip=(CANON,)))
+        refused("a Linux tarball whose gdl carries another build's gdl.canon",
+                linux_tarball=tarball("lx-stalecanon", "1.2.0", extra=[(CANON, b"")]))
+        refused("a Linux tarball with a loose gdl.canon (off the 0.9.7 updater's list)",
+                linux_tarball=tarball("lx-loosecanon", "1.2.0", extra=[(CANON, canon("22" * 20))]))
         refused("a gdl.nro without its NACP", switch_dir=build("nx-bare", "1.2.0", {
             "gdl.nro": binid.fake_nro(nx_id, raw_mark("1.2.0")), "gdl.elf": nx_elf}))
         refused("a Linux build folder that isn't the tarball's", linux_dir=build("lx-other", "1.2.0", {
@@ -1172,7 +1366,7 @@ def self_test():
         assert not os.path.exists(fake_gh + ".called"), "gh release create ran"
 
         # The Mac zip: staged with its SHA256SUMS line beside the rest.
-        def mac(name, version, extra=None, dirname=MAC_ZIP, uuids=None, skip=(), gdl_body=b""):
+        def mac(name, version, extra=None, dirname=MAC_ZIP, uuids=None, skip=(), gdl_body=b"", canon_id=None):
             d = os.path.join(tmp, name)
             os.makedirs(d)
             p = os.path.join(d, dirname)
@@ -1183,8 +1377,11 @@ def self_test():
                 for n in list(LICENCES) + [FFMPEG_SOURCE]:
                     if n not in skip:
                         z.writestr(MAC_APP + "/Contents/Resources/" + n, b"licence or source")
+                ids = uuids or {"gdl-launcher": b"\x11" * 16, "gdl": b"\x22" * 16}
+                if CANON not in skip:
+                    z.writestr(MAC_APP + "/Contents/Resources/" + CANON, canon((canon_id or ids["gdl"]).hex()))
                 for exe in ("gdl-launcher", "gdl"):
-                    body = (binid.fake_macho(uuids[exe], raw_mark(version)) if uuids else mark(version))
+                    body = binid.fake_macho(ids[exe], raw_mark(version))
                     z.writestr(MAC_APP + "/Contents/MacOS/" + exe, body + (gdl_body if exe == "gdl" else b""))
                 for rel, data in (extra or {}).items():
                     z.writestr(rel, data)
@@ -1216,15 +1413,21 @@ def self_test():
         refused("a Mac app without a licence text", mac_zip=mac("mac-nolic", "1.2.0", skip=("NOTICE.md",)))
         refused("a Mac app with FFmpeg's libraries but not its source",
                 mac_zip=mac("mac-nosrc", "1.2.0", skip=(FFMPEG_SOURCE,)))
+        refused("a Mac app without gdl.canon", mac_zip=mac("mac-nocanon", "1.2.0", skip=(CANON,)))
+        refused("a Mac app with another build's gdl.canon",
+                mac_zip=mac("mac-oldcanon", "1.2.0", canon_id=b"\x33" * 16))
         # The Android APK: staged as is, with FFmpeg's source beside its
         # libraries, and its libmain.so scanned.
-        def apk(name, version, extra=None, filename=ANDROID_APK, skip=(), lib_body=b"", ffmpeg=True):
+        def apk(name, version, extra=None, filename=ANDROID_APK, skip=(), lib_body=b"", ffmpeg=True, canon_id=None):
             d = os.path.join(tmp, name)
             os.makedirs(d)
             p = os.path.join(d, filename)
             with zipfile.ZipFile(p, "w") as z:
                 z.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00")
-                z.writestr(ANDROID_LIB + "libmain.so", b"\x7fELF" + raw_mark(version) + lib_body)
+                z.writestr(ANDROID_LIB + "libmain.so",
+                           binid.fake_elf(b"\x44" * 20, payload=raw_mark(version) + lib_body, machine=0xB7))
+                if CANON not in skip:
+                    z.writestr("assets/" + CANON, canon((canon_id or b"\x44" * 20).hex()))
                 if ffmpeg:
                     z.writestr(ANDROID_LIB + "libavcodec.so", b"\x7fELF")
                 for n in LICENCES:
@@ -1249,6 +1452,9 @@ def self_test():
                 android_apk=apk("apk-arm32", "1.2.0", {"lib/armeabi-v7a/libmain.so": b"\x7fELF"}))
         refused("an APK without a licence text", no_android=False,
                 android_apk=apk("apk-nolic", "1.2.0", skip=("NOTICE.md",)))
+        refused("an APK without gdl.canon", no_android=False, android_apk=apk("apk-nocanon", "1.2.0", skip=(CANON,)))
+        refused("an APK with another build's gdl.canon", no_android=False,
+                android_apk=apk("apk-oldcanon", "1.2.0", canon_id=b"\x55" * 20))
         refused("an APK under another name", no_android=False,
                 android_apk=apk("apk-name", "1.2.0", filename="app-release.apk"))
         refused("an Android libmain.so holding the game's data", no_android=False,
@@ -1263,7 +1469,8 @@ def self_test():
         refused("a PC gdl.exe holding the game's data (scanned inside the Windows zip)",
                 pc_dir=build("pc-tables", "1.2.0", {"gdl-launcher.exe": pe("1.2.0", "gdl-launcher.pdb"),
                                                     os.path.join("RelWithDebInfo", "gdl.exe"):
-                                                    pe("1.2.0", "gdl.pdb") + b"GAMEVALUES"}), **scan)
+                                                    pe("1.2.0", "gdl.pdb") + b"GAMEVALUES",
+                                                    rel_canon: canon(pc_id)}), **scan)
         # The Mac's dSYMs: each matched by LC_UUID to the zip's binary.
         uu = {"gdl": b"\x66" * 16, "gdl-launcher": b"\x77" * 16}
         mzip = mac("mac-uuid", "1.2.0", uuids=uu)
@@ -1303,6 +1510,12 @@ def self_test():
         pc_want = ({n for n, k in BINARIES.items() if k == "pc"} | set(OPTIONAL) | set(FFMPEG_DLLS) |
                    set(LICENCES) | {SDL_LICENCE})
         assert pc_names == pc_want, "the PC launcher's file list differs: %s" % sorted(pc_names ^ pc_want)
+        with open(os.path.join(ROOT, "src", "update", "update_linux.c"), encoding="utf-8") as f:
+            m = re.search(r"\bfiles\[\]\s*=\s*\{(.*?)NULL\}", f.read(), re.S)
+        assert m, "src/update/update_linux.c has no files[]"
+        lx_names = set(re.findall(r'"([^"]+)"', m.group(1)))
+        assert lx_names == LINUX_FILES | {"lib"}, "the Linux updater's file list differs: %s" % sorted(
+            lx_names ^ (LINUX_FILES | {"lib"}))
         assert not (pc_names & set(SWITCH_NOTICES)), "the PC launcher would install the Switch's notices"
         # The Switch's zip and gdl.nro ship only with a Switch build.
         pc_only = argparse.Namespace(**dict(vars(ns), no_switch=True, mac_zip=None, no_mac=True,

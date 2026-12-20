@@ -15,6 +15,11 @@ void ui_font_flush(void);
 float ui_text_width(UiCanvas *c, int face, float size, const char *s);
 float ui_text_width_tracked(UiCanvas *c, int face, float size, float track, const char *s);
 float ui_font_ascent(UiCanvas *c, int face, float size);
+/* GDL_UI_TEXTLOG=<file>: every string drawn goes to the file, a line each
+ * ("text <string>"), and ui_text_log_page marks where a page starts
+ * ("page <name>"): the screen tour's check of the start screen's pages
+ * (docs/screen-tour.md). Off unless set. */
+void ui_text_log_page(const char *name);
 /* Draws s; returns the x it ended at. */
 float ui_text(UiCanvas *c, int face, float size, float x, float y, uint32_t color, const char *s);
 float ui_text_tracked(UiCanvas *c, int face, float size, float track, float x, float y, uint32_t color,

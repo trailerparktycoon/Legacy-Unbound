@@ -521,6 +521,174 @@ static void test_qr(void)
     CHECK(size > 0 && m[0] == 1 && m[size - 1] == 1);
 }
 
+/* ---- a desync's inputs (report_inputs.c) ---- */
+
+static unsigned char *slurp(const char *path, size_t *n)
+{
+    FILE *f = fopen(path, "rb");
+    unsigned char *b;
+    long sz;
+
+    if (!f)
+        return NULL;
+    fseek(f, 0, SEEK_END);
+    sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    b = (unsigned char *)malloc((size_t)sz + 1);
+    if (b && fread(b, 1, (size_t)sz, f) != (size_t)sz) {
+        free(b);
+        b = NULL;
+    }
+    fclose(f);
+    if (b) {
+        b[sz] = 0;
+        *n = (size_t)sz;
+    }
+    return b;
+}
+
+/* The block's bytes back: base64 between the lines, then gunzip. */
+static unsigned char *block_back(const char *text, size_t *outn)
+{
+    const char *p = strstr(text, GDL_REPORT_INPUTS_BEGIN "\n"), *e = strstr(text, "\n" GDL_REPORT_INPUTS_END);
+    unsigned char *gz, *raw;
+    size_t k = 0;
+    uint32_t acc = 0;
+    int bitsn = 0;
+
+    if (!p || !e || e < p)
+        return NULL;
+    p += strlen(GDL_REPORT_INPUTS_BEGIN) + 1;
+    gz = (unsigned char *)malloc((size_t)(e - p));
+    for (; p <= e; p++) {
+        const char *at = *p ? strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", *p) : NULL;
+        if (!at)
+            continue;
+        acc = acc << 6 | (uint32_t)(at - "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+        if ((bitsn += 6) >= 8) {
+            bitsn -= 8;
+            gz[k++] = (unsigned char)(acc >> bitsn);
+        }
+    }
+    raw = gunzip(gz, k, outn);
+    free(gz);
+    return raw;
+}
+
+static void test_inputs(const char *scratch)
+{
+    char dump[1100], said[1400];
+    unsigned char log[20000], *text, *back;
+    size_t n = 0, bn = 0, rn = 0;
+    uint32_t s = 7;
+    char *red;
+    GdlReport r;
+
+    /* A GDLL file's bytes: the header, then pads that repeat a little. */
+    memcpy(log, "GDLL\1\0\0\0\0\0\0\0", 12);
+    for (size_t i = 12; i < sizeof log; i++) {
+        s = s * 1103515245u + 12345u;
+        log[i] = (unsigned char)(i % 7 ? s >> 24 & 3 : 0x31);
+    }
+    snprintf(dump, sizeof dump, "%s/desync-4521-host.txt", scratch);
+    {
+        FILE *f = fopen(dump, "w");
+        fputs("frame 4521 state dump\nuser username was here\n", f);
+        fclose(f);
+    }
+    CHECK(gdl_report_inputs_append(dump, log, sizeof log, 0, 4521, NULL, said, sizeof said) == 0);
+    text = slurp(dump, &n);
+    CHECK(text && strstr((char *)text, "inputs: gdll 1 first 0 frames 0-4521 raw 20000 gzip "));
+    back = text ? block_back((char *)text, &bn) : NULL;
+    CHECK(back && bn == sizeof log && memcmp(back, log, bn) == 0);
+    free(back);
+
+    /* Redaction leaves the block as it is, even a line that holds the
+     * user's name, and still redacts the dump above it. */
+    {
+        const char *in = "name username here\n" GDL_REPORT_INPUTS_BEGIN "\nQUJDusername+/==\n" GDL_REPORT_INPUTS_END
+                         "\nafter username\n";
+        CHECK(redacts_to(in, "/home/username", "username",
+                         "name <home> here\n" GDL_REPORT_INPUTS_BEGIN "\nQUJDusername+/==\n" GDL_REPORT_INPUTS_END
+                         "\nafter <home>\n"));
+        /* No END line: not a block, so redacted as usual. */
+        CHECK(redacts_to(GDL_REPORT_INPUTS_BEGIN "\nusername\n", "/home/username", "username",
+                         GDL_REPORT_INPUTS_BEGIN "\n<home>\n"));
+    }
+    red = text ? gdl_report_redact((char *)text, n, "/home/username", "username", &rn) : NULL;
+    CHECK(red && strstr(red, "user <home> was here"));
+    back = red ? block_back(red, &bn) : NULL;
+    CHECK(back && bn == sizeof log && memcmp(back, log, bn) == 0);
+    free(back);
+    free(red);
+
+    /* In a report the block stays whole when the dump is cut to fit. */
+    {
+        static char big[(512u << 10) + 4096];
+        size_t bl = strlen((char *)text), hl = sizeof big - bl - 1;
+        const GdlReportFile *f;
+        memset(big, 'x', hl);
+        for (size_t i = 99; i < hl; i += 100)
+            big[i] = '\n';
+        memcpy(big + hl, text, bl + 1);
+        gdl_report_init(&r, "1.4.0", "Test GPU");
+        CHECK(gdl_report_add(&r, "desync-4521-host.txt", big, hl + bl) == 0);
+        f = find(&r, "desync-4521-host.txt");
+        CHECK(f && strstr(f->data, "[later lines cut]\n"));
+        back = f ? block_back(f->data, &bn) : NULL;
+        CHECK(back && bn == sizeof log && memcmp(back, log, bn) == 0);
+        free(back);
+        gdl_report_free(&r);
+    }
+    free(text);
+
+    /* No log: a line that says why. */
+    snprintf(dump, sizeof dump, "%s/desync-9-join.txt", scratch);
+    remove(dump);
+    CHECK(gdl_report_inputs_append(dump, NULL, 0, 0, 0, "the log is full", said, sizeof said) == 0);
+    text = slurp(dump, &n);
+    CHECK(text && strstr((char *)text, "inputs: none (the log is full)"));
+    free(text);
+
+    /* Too long for a report: the log beside the dump, which no report
+     * takes. */
+    {
+        size_t bigl = 400u << 10;
+        unsigned char *big = (unsigned char *)malloc(bigl);
+        char side[1200];
+        for (size_t i = 0; i < bigl; i++) {
+            s = s * 1103515245u + 12345u;
+            big[i] = (unsigned char)(s >> 24);
+        }
+        snprintf(dump, sizeof dump, "%s/desync-77-host.txt", scratch);
+        remove(dump);
+        CHECK(gdl_report_inputs_append(dump, big, bigl, 0, 77, NULL, said, sizeof said) == 0);
+        text = slurp(dump, &n);
+        CHECK(text && strstr((char *)text, "inputs: too long for the report (") &&
+              strstr((char *)text, "full log in desync-77-host.gdll") && !strstr((char *)text, GDL_REPORT_INPUTS_BEGIN));
+        free(text);
+        snprintf(side, sizeof side, "%s/desync-77-host.gdll", scratch);
+        text = slurp(side, &n);
+        CHECK(text && n == bigl && memcmp(text, big, bigl) == 0);
+        CHECK(!gdl_report_name_allowed("desync-77-host.gdll"));
+        free(text);
+        free(big);
+    }
+
+    /* A real log's shape for report_inputs_py (desync_replay.py extract):
+     * frame 0 with the START event, then 3,000 frames of one player
+     * standing still. */
+    {
+        unsigned char v[12 + 9 + 3000];
+        memcpy(v, "GDLL\1\0\0\0\0\0\0\0", 12);
+        memcpy(v + 12, "\x21\x01\x05\x00hello", 9);
+        memset(v + 21, 0x01, 3000);
+        snprintf(dump, sizeof dump, "%s/desync-3001-host.txt", scratch);
+        remove(dump);
+        CHECK(gdl_report_inputs_append(dump, v, sizeof v, 0, 3000, NULL, said, sizeof said) == 0);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *scratch = argc > 1 ? argv[1] : ".";
@@ -528,6 +696,7 @@ int main(int argc, char **argv)
     test_gzip();
     test_names();
     test_redact();
+    test_inputs(scratch);
     test_collect_pack(scratch);
     test_crash_prompt(scratch);
     test_description();

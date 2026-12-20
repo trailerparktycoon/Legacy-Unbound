@@ -83,6 +83,9 @@ typedef struct GdlSyncState {
 /* A missing or unreadable file is revision 0. */
 void gdl_sync_state_load(const char *user, GdlSyncState *st);
 int gdl_sync_state_save(const char *user, const GdlSyncState *st);
+/* The same with ren in place of rename(), for the tests: one that won't
+ * replace an existing file, as the Switch's SD card's. */
+int gdl_sync_state_save_with(const char *user, const GdlSyncState *st, int (*ren)(const char *, const char *));
 
 /* What a sync does, from the last state, the server's revision (-1: the
  * key has no saves there) and hash, and this device's hash now. */

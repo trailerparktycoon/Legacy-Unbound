@@ -4,12 +4,18 @@
 #include "gdl_loadstats.h"
 #include "gdl_net.h"
 #include "gdl_platform.h"
+#include "gdl_rt.h"
 
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(GDL_GAME) && defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 #ifdef __ANDROID__
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -44,6 +50,50 @@ static void put_env(const char *name, const char *value)
 #endif
 }
 
+#ifdef __ANDROID__
+/* The live copy's symbol table (src/game/canon.c, docs/livecopy.md) is an
+ * asset in the APK, which canon.c can't open with fopen: copied to the
+ * files folder as canon-table.txt (not gdl.canon, which SDL would find
+ * there before the asset next time) on each start, so it is always this
+ * build's. GDL_CANON_TABLE wins. */
+static void android_canon_table(const char *dir)
+{
+    const char *e = getenv("GDL_CANON_TABLE");
+    SDL_RWops *in;
+    FILE *out;
+    static char buf[65536];
+    char path[1100];
+    size_t n;
+    int ok = 1;
+
+    if ((e && *e) || !dir)
+        return;
+    snprintf(path, sizeof path, "%s/canon-table.txt", dir);
+    remove(path);
+    in = SDL_RWFromFile("gdl.canon", "rb");
+    if (!in) {
+        printf("gdl: canon: no gdl.canon in the APK\n");
+        return;
+    }
+    out = fopen(path, "wb");
+    if (!out) {
+        printf("gdl: canon: can't write %s\n", path);
+        SDL_RWclose(in);
+        return;
+    }
+    while ((n = SDL_RWread(in, buf, 1, sizeof buf)) > 0)
+        ok &= fwrite(buf, 1, n, out) == n;
+    SDL_RWclose(in);
+    if (fclose(out) != 0 || !ok) {
+        printf("gdl: canon: can't write %s\n", path);
+        remove(path);
+        return;
+    }
+    put_env("GDL_CANON_TABLE", path);
+    printf("gdl: canon: the APK's gdl.canon in %s\n", path);
+}
+#endif
+
 /* An install keeps the game next to gdl.exe, as the Switch keeps it in
  * sdmc:/switch/gdl (src/platform/switch/nx_init.c): the files extracted
  * from the player's disc in disc/, or their disc image as gdl.iso.
@@ -68,12 +118,27 @@ static void find_disc(void)
             fprintf(stderr, "gdl: can't work in %s\n", in);
         /* Nothing reads an app's stdout: the log goes to GDL_LOG, else
          * gdl.log there (adb shell run-as <package> cat files/gdl.log).
-         * Started again after a netplay session (net_title.c), it goes on. */
-        if (freopen(log && *log ? log : "gdl.log", again && *again ? "a" : "w", stdout)) {
-            setvbuf(stdout, NULL, _IONBF, 0);
-            dup2(fileno(stdout), fileno(stderr));
-            setvbuf(stderr, NULL, _IONBF, 0);
+         * Started again after a netplay session (net_title.c), it goes on.
+         * Opened apart and put over fds 1 and 2 with dup2, which swaps
+         * each in one step: freopen closes fd 1 first, and Android's own
+         * threads, already running, now and then took the free fd 1 for a
+         * unique_fd, and freopen's dup3 over it then aborted ("fdsan:
+         * failed to exchange ownership of file descriptor: fd 1 is owned
+         * by unique_fd"), about one start in 40. */
+        {
+            int fd = open(log && *log ? log : "gdl.log",
+                          O_WRONLY | O_CREAT | O_CLOEXEC | (again && *again ? O_APPEND : O_TRUNC), 0666);
+            if (fd >= 0) {
+                fflush(stdout);
+                fflush(stderr);
+                dup2(fd, STDOUT_FILENO);
+                dup2(fd, STDERR_FILENO);
+                close(fd);
+                setvbuf(stdout, NULL, _IONBF, 0);
+                setvbuf(stderr, NULL, _IONBF, 0);
+            }
         }
+        android_canon_table(in);
         if ((dir && *dir) || (img && *img) || !ext)
             return;
         snprintf(image, sizeof image, "%s/", ext);
@@ -139,8 +204,64 @@ void __wrap_exit(int code);
 void __wrap_exit(int code)
 {
     (void)code;
+    gdl_rt_stop(); /* before any exit handler (rt.c) */
     __cxa_finalize(&__dso_handle);
     android_quick_exit();
+}
+#endif
+
+#if defined(GDL_GAME) && defined(__APPLE__)
+/* The Mac keeps the game's memory above 1 TB, as Linux and Windows do
+ * (src/game/canon.c, local_heap): the program is linked there
+ * (CMakeLists.txt), and here every free range between 4 GB and 1 TB is
+ * taken, inaccessible, before the game allocates anything, so the pool
+ * and every later heap or mapping lands above it. Below that, a pair of
+ * small ints side by side reads as an address in the game's memory, and
+ * which pairs did would change from run to run with where things loaded,
+ * so two Macs' images of the same game would differ. */
+static void mac_memory_high(void)
+{
+    mach_vm_address_t at = 1ull << 32, end = 1ull << 40;
+    unsigned taken = 0;
+
+    while (at < end) {
+        mach_vm_address_t r = at;
+        mach_vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj = MACH_PORT_NULL;
+        mach_vm_address_t hole_end;
+
+        if (mach_vm_region(mach_task_self(), &r, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n,
+                           &obj) != KERN_SUCCESS)
+            r = end, size = 0;
+        hole_end = r < end ? r : end;
+        if (hole_end > at &&
+            mach_vm_map(mach_task_self(), &at, hole_end - at, 0, VM_FLAGS_FIXED, MACH_PORT_NULL, 0, FALSE,
+                        VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_NONE) == KERN_SUCCESS)
+            taken++;
+        if (!size)
+            break;
+        at = r + size;
+    }
+    (void)taken;
+}
+#endif
+
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__)
+/* The Switch and Linux: every exit in the program (-Wl,--wrap=exit,
+ * CMakeLists.txt) stops the render thread before exit runs any exit
+ * handler. Mesa's, newer than the render thread's own, freed what an
+ * upload still queued then used (rt.c). Android's __wrap_exit above does
+ * the same; the Mac and Windows stop it at the frame limit, a closed
+ * window and the game's Quit before exit, and in its exit handler. */
+void __real_exit(int code);
+void __wrap_exit(int code);
+
+void __wrap_exit(int code)
+{
+    gdl_rt_stop();
+    __real_exit(code);
 }
 #endif
 
@@ -150,6 +271,9 @@ int main(int argc, char **argv)
 
     (void)argc;
     (void)argv;
+#if defined(GDL_GAME) && defined(__APPLE__)
+    mac_memory_high();
+#endif
 #ifdef GDL_GAME
     gdl_main_argc = argc;
     gdl_main_argv = argv;

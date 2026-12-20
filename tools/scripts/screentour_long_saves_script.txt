@@ -1,0 +1,50 @@
+# GDL_START_SCREEN_SCRIPT for the long screen tour's in-game Saves pages
+# (screentour_long.py's startsaves run; src/game/net_screen.c says the
+# format): milliseconds since the start screen opened. The menu, DOWN six
+# times to Saves, OK; then Export, Import (DOWN), its file, the question,
+# Replace, Done, Restore a backup (DOWN), back, Download saves (two DOWNs),
+# back, Sync (DOWN), back. Each page is marked in GDL_UI_TEXTLOG once it
+# shows, and saved as window-<n>.ppm.
+400 page menu
+500 shot window-1.ppm
+600 DOWN
+700 DOWN
+800 DOWN
+900 DOWN
+1000 DOWN
+1100 DOWN
+1200 OK
+1800 page saves
+1900 shot window-2.ppm
+2000 OK
+2800 page exported
+2900 shot window-3.ppm
+3000 OK
+3500 DOWN
+3600 OK
+4300 page import
+4400 shot window-4.ppm
+4500 OK
+5200 page question
+5300 shot window-5.ppm
+5400 OK
+6300 page replaced
+6400 shot window-6.ppm
+6500 OK
+7000 DOWN
+7100 OK
+7800 page restore
+7900 shot window-7.ppm
+8000 BACK
+8500 DOWN
+8600 DOWN
+8700 OK
+9400 page download
+9500 shot window-8.ppm
+9600 BACK
+10100 DOWN
+10200 OK
+10900 page sync
+11000 shot window-9.ppm
+11100 BACK
+11600 end

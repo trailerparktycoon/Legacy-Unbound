@@ -32,6 +32,8 @@ import tarfile
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "tools", "scripts"))
+import canon_embed  # noqa: E402
 ASSET = "legacy-unbound-linux-x86_64.tar.gz"
 TOP = "legacy-unbound-linux-x86_64"
 
@@ -109,7 +111,9 @@ def stand_in_tarball(path):
         d.type = tarfile.DIRTYPE
         d.mode = 0o755
         t.addfile(d)
-        add(t, "gdl", b"#!/bin/sh\necho gdl 0.9.0\n", 0o755)
+        # gdl.canon inside gdl, as package_linux.py builds it in.
+        add(t, "gdl", canon_embed.join(b"#!/bin/sh\necho gdl 0.9.0\nexit 0\n",
+                                       b"canon 2\nanchor 1000\nbuild 0900\n"), 0o755)
         add(t, "gdl-launcher", b"#!/bin/sh\necho launcher 0.9.0\n", 0o755)
         add(t, "README-linux.txt", b"readme 0.9.0\n")
         add(t, "LICENSE.txt", b"licence\n")
@@ -155,7 +159,9 @@ def main():
         os.rename(os.path.join(work, TOP), inst)
         lib = sorted(n for n in os.listdir(os.path.join(inst, "lib"))
                      if not os.path.islink(os.path.join(inst, "lib", n)))[0]
-        for n in ("gdl", "gdl-launcher", os.path.join("lib", lib)):
+        # gdl.canon beside gdl: an older install's own, which the update
+        # leaves (the game skips a table for another build).
+        for n in ("gdl", "gdl-launcher", "gdl.canon", os.path.join("lib", lib)):
             write(os.path.join(inst, n), b"#!/bin/sh\necho old " + n.encode() + b"\n")
             os.chmod(os.path.join(inst, n), 0o755)
         planted = {"disc/Default.xbe": b"stand-in, not game data", "gdl.iso": b"stand-in image",
@@ -198,6 +204,11 @@ def main():
         check(all(after.get(n) == h for n, h in want.items()),
               "  gdl, gdl-launcher, lib/ and the licence texts are the release's")
         check(os.access(os.path.join(inst, "gdl"), os.X_OK), "  gdl is executable")
+        check(canon_embed.table_of(os.path.join(inst, "gdl")) is not None and
+              canon_embed.table_of(os.path.join(inst, "gdl")) == canon_embed.table_of(os.path.join(fresh, TOP, "gdl")),
+              "  gdl carries the release's gdl.canon (the live copy's table)")
+        check("gdl.canon" not in want and after.get("gdl.canon") == before.get("gdl.canon"),
+              "  no loose gdl.canon in the release; the old install's is left as it was")
         check({n: after.get(n) for n in planted} == mine, "  disc/, gdl.iso, gdl.ini, the save and the player's "
               "own file are untouched")
         check(set(after) == set(want) | set(before), "  nothing else added or removed")

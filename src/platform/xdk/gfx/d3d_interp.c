@@ -28,7 +28,9 @@
  * every frame, so their draws don't pair like that; their vertices are
  * found one by one instead, by texture coordinates within the same mesh
  * (vlookup). Nothing blends that moved a fifth of the screen or more, so
- * new draws and camera cuts show the newer frame. If most of a frame
+ * new draws and camera cuts show the newer frame; nor, where the game draws
+ * the same model more than once (a crowd of grunts), what would be drawn
+ * across to the copy beside it (blend_by_vertex, pair_check_whole). If most of a frame
  * doesn't pair (a cut, a new screen), no in-between frame is made and the
  * frame is shown as without the setting.
  *
@@ -540,6 +542,30 @@ static float dist2(const float *a, const float *b);
  * to it: the same piece, unless it moved further than to the next one. */
 #define NEAREST_SCAN 64 /* older draws with one signature looked at */
 
+/* How far older draw r is from newer draw b: with as many vertices, the
+ * mean of the squared distances of up to PAIR_SAMPLE of them, one for one;
+ * else between their centres. The rings of the Forsaken Province's vortex
+ * sky around the camera all have about the same centre, and paired by it
+ * one ring took the next one's place (LU #6, the green band at the gate). */
+#define PAIR_SAMPLE 8
+
+static float pair_dist(const Frame *older, const IDraw *r, const Frame *newer, const IDraw *b)
+{
+    int k, n, step;
+    float d = 0.0f;
+
+    if (r->nverts != b->nverts || b->nverts <= 0 || r->layout.stride != b->layout.stride)
+        return dist2(r->c, b->c);
+    n = b->nverts < PAIR_SAMPLE ? b->nverts : PAIR_SAMPLE;
+    step = b->nverts / n;
+    for (k = 0; k < n; k++) {
+        size_t v = (size_t)(k * step);
+        d += dist2((const float *)(older->v.a + r->voff + v * (size_t)r->layout.stride + r->layout.pos_off),
+                   (const float *)(newer->v.a + b->voff + v * (size_t)b->layout.stride + b->layout.pos_off));
+    }
+    return d / (float)n;
+}
+
 static void pair_nearest(const Frame *older, const Frame *newer)
 {
     size_t i;
@@ -555,13 +581,13 @@ static void pair_nearest(const Frame *older, const Frame *newer)
         if (k->head[0] == a && older->draw.a[a].next < 0)
             continue; /* the only one */
         best = a;
-        bd = dist2(older->draw.a[a].c, b->c);
+        bd = pair_dist(older, &older->draw.a[a], newer, b);
         for (c = k->head[0]; c >= 0 && n < NEAREST_SCAN; c = older->draw.a[c].next, n++) {
             const IDraw *r = &older->draw.a[c];
             float d;
             if (c == a || r->nverts != b->nverts)
                 continue;
-            d = dist2(r->c, b->c);
+            d = pair_dist(older, r, newer, b);
             if (d < bd)
                 best = c, bd = d;
         }
@@ -627,7 +653,7 @@ static size_t pair_rest(const Frame *older, const Frame *newer)
             if (taken[rest[k]])
                 continue;
             scanned++;
-            d = dist2(older->draw.a[rest[k]].c, b->c);
+            d = pair_dist(older, &older->draw.a[rest[k]], newer, b);
             if (best < 0 || d < bd)
                 best = rest[k], bd = d;
         }
@@ -819,22 +845,217 @@ static int vclose(const GdlUniforms *u, const float *a, const float *b)
     return (ax - bx) * (ax - bx) + (ay - by) * (ay - by) < 0.4f * 0.4f;
 }
 
+/* Vertex by vertex, a vertex the older frame's strips didn't have (its
+ * triangle faced away then) found the vertex with its texture coordinates
+ * on the model beside it: the grunt next to it, the next plank of a broken
+ * barrel. Blended, it was drawn stretched half way across to it for one
+ * picture (LU #6, an AYN Thor's video). So a vertex takes its match only
+ * when that moves it under a twentieth of the screen (VMATCH, clip units
+ * span 2), and one whose match would move it far off the way its draw
+ * moves (the median over the draw's vertices, the unmatched ones still:
+ * more than half again that, and VSTRAY at least) moves with the draw
+ * instead. GDL_INTERP_VGUARD=0: the fifth of the screen and no check, to
+ * compare. */
+#define VMATCH 0.1f
+#define VSTRAY (8.0f / 240.0f) /* 8 of the game's 480 lines */
+
+static int vguard(void)
+{
+    static int on = -1;
+
+    if (on < 0)
+        on = !getenv("GDL_INTERP_VGUARD") || atoi(getenv("GDL_INTERP_VGUARD")) != 0;
+    return on;
+}
+
+/* The median of n floats (n > 0), reordering them. */
+static float median(float *x, int n)
+{
+    int lo = 0, hi = n - 1, k = n / 2;
+
+    while (lo < hi) {
+        float p = x[(lo + hi) / 2];
+        int i = lo, j = hi;
+        while (i <= j) {
+            while (x[i] < p)
+                i++;
+            while (x[j] > p)
+                j--;
+            if (i <= j) {
+                float s = x[i];
+                x[i++] = x[j];
+                x[j--] = s;
+            }
+        }
+        if (k <= j)
+            hi = j;
+        else if (k >= i)
+            lo = i;
+        else
+            break;
+    }
+    return x[k];
+}
+
+/* blend's by-vertex part: out holds b's own vertices; returns how many
+ * moved. Only the thread that blends calls it (the helper's, or the render
+ * thread's), so its buffers are its own. */
+static int blend_by_vertex(const Frame *older, const Frame *newer, const IDraw *b, float t, uint8_t *out)
+{
+    static const uint8_t **match;
+    static float *d, *tmp;
+    static size_t match_cap, d_cap, tmp_cap;
+    const GdlFvfLayout *l = &b->layout;
+    const GdlUniforms *u = &newer->u.a[b->u];
+    size_t stride = (size_t)l->stride;
+    int i, c, n = 0, nv = b->nverts;
+    float med[5], lim;
+
+    if (!vguard()) {
+        for (i = 0; i < nv; i++) {
+            uint8_t *v = out + (size_t)i * stride;
+            const uint8_t *q = vlookup(older, b->mesh, l, v);
+            if (q && vclose(u, (const float *)(q + l->pos_off), (const float *)(v + l->pos_off))) {
+                lerp_vertex(v, q, l, t);
+                n++;
+            }
+        }
+        return n;
+    }
+    if (nv <= 0 || !grow((void **)&match, &match_cap, (size_t)nv, sizeof(*match)) ||
+        !grow((void **)&d, &d_cap, (size_t)nv * 5, sizeof(float)) ||
+        !grow((void **)&tmp, &tmp_cap, (size_t)nv, sizeof(float)))
+        return 0;
+    /* Each vertex's move from its match: x, y, z, and on the screen x, y. */
+    for (i = 0; i < nv; i++) {
+        const uint8_t *v = out + (size_t)i * stride;
+        const uint8_t *q = vlookup(older, b->mesh, l, v);
+        const float *p = (const float *)(v + l->pos_off), *o;
+        float *e = d + 5 * i, ax, ay, bx, by;
+        match[i] = NULL;
+        e[0] = e[1] = e[2] = e[3] = e[4] = 0.0f;
+        if (!q)
+            continue;
+        o = (const float *)(q + l->pos_off);
+        if (!project(u, o, &ax, &ay) || !project(u, p, &bx, &by))
+            continue;
+        if ((ax - bx) * (ax - bx) + (ay - by) * (ay - by) >= VMATCH * VMATCH)
+            continue;
+        match[i] = q;
+        e[0] = o[0] - p[0], e[1] = o[1] - p[1], e[2] = o[2] - p[2];
+        e[3] = ax - bx, e[4] = ay - by;
+        n++;
+    }
+    if (!n)
+        return 0;
+    for (c = 0; c < 5; c++) {
+        for (i = 0; i < nv; i++)
+            tmp[i] = d[5 * i + c];
+        med[c] = median(tmp, nv);
+    }
+    lim = (med[3] * med[3] + med[4] * med[4]) * 0.25f;
+    if (lim < VSTRAY * VSTRAY)
+        lim = VSTRAY * VSTRAY;
+    for (i = 0; i < nv; i++) {
+        uint8_t *v = out + (size_t)i * stride;
+        const float *e = d + 5 * i;
+        if (!match[i])
+            continue;
+        if ((e[3] - med[3]) * (e[3] - med[3]) + (e[4] - med[4]) * (e[4] - med[4]) > lim) {
+            float *p = (float *)(v + l->pos_off);
+            p[0] += (1.0f - t) * med[0];
+            p[1] += (1.0f - t) * med[1];
+            p[2] += (1.0f - t) * med[2];
+        } else {
+            lerp_vertex(v, match[i], l, t);
+        }
+    }
+    return n;
+}
+
+/* Scrolled pairs. The Forsaken Province's vortex sky is two tunnels of
+ * 22-vertex ring sheets, half a unit apart, the rings of each welded edge
+ * to edge; one tunnel scrolls its texture every frame. A pair blends as a
+ * whole only with the same texture coordinates, so that tunnel was drawn
+ * where the newer frame has it while the other was blended half way: the
+ * two swapped places in the depth test and the one behind showed through,
+ * a green band on the left for a picture as the camera swung round at the
+ * gate (LU #6, an AYN Thor's video). A pair in order with other texture
+ * coordinates is the same piece scrolled when it has its shape (each edge
+ * the same length, within 2%, as the camera only moves it) and each vertex
+ * moves under a fifth of the screen and turns under SWING as seen from the
+ * eye; it blends its positions, its texture coordinates the newer
+ * frame's. Only where every piece welded to it (a vertex at the same place
+ * in the newer frame, to a 64th of a unit) blends too (scroll_check): a
+ * welded piece blended beside one that isn't tore a stone ball open, or
+ * cracked the sky along a seam. GDL_INTERP_VGUARD=0 turns it off. */
+#define SWING 0.7071f /* the cosine of 45 degrees */
+
+static unsigned char *scroll_ok; /* per newer draw: scroll_check */
+static size_t scroll_cap;
+
+/* Whether a vertex turned more than SWING as seen from the eye (the origin:
+ * the game transforms its vertices itself). */
+static int swung(const float *a, const float *b)
+{
+    float ab = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    float aa = a[0] * a[0] + a[1] * a[1] + a[2] * a[2], bb = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
+
+    return ab < 0.0f || ab * ab < SWING * SWING * aa * bb;
+}
+
+static int scrolled_pair(const Frame *older, const IDraw *a, const Frame *newer, const IDraw *b)
+{
+    const GdlFvfLayout *l = &b->layout;
+    const GdlUniforms *u = &newer->u.a[b->u];
+    size_t stride = (size_t)l->stride;
+    int i;
+
+    if (a->nverts != b->nverts || b->nverts <= 0 || l->rhw || a->layout.stride != l->stride)
+        return 0;
+    for (i = 0; i < b->nverts; i++) {
+        const float *o = (const float *)(older->v.a + a->voff + (size_t)i * stride + l->pos_off);
+        const float *p = (const float *)(newer->v.a + b->voff + (size_t)i * stride + l->pos_off);
+        float ax, ay, bx, by;
+        if (swung(o, p))
+            return 0;
+        if (i > 0) {
+            const float *o0 = (const float *)(older->v.a + a->voff + (size_t)(i - 1) * stride + l->pos_off);
+            const float *p0 = (const float *)(newer->v.a + b->voff + (size_t)(i - 1) * stride + l->pos_off);
+            float eo = sqrtf(dist2(o0, o)), ep = sqrtf(dist2(p0, p));
+            if (fabsf(eo - ep) > 0.02f * (eo > ep ? eo : ep) + 1e-3f)
+                return 0;
+        }
+        if (project(u, o, &ax, &ay) && project(u, p, &bx, &by) &&
+            (ax - bx) * (ax - bx) + (ay - by) * (ay - by) >= 0.4f * 0.4f)
+            return 0;
+    }
+    return 1;
+}
+
 /* The vertices to draw for the newer draw b: blended with its pair a (an
  * older draw, or -1) when they are the same vertices, else vertex by
- * vertex through vlookup, else b's own. *how: 0, 1 (whole) or 2 (by
- * vertex). */
+ * vertex through vlookup (blend_by_vertex), else b's own. *how: 0, 1
+ * (whole) or 2 (by vertex). */
 static const uint8_t *vertices_between(const Frame *older, int a, const Frame *newer, const IDraw *b, float t,
                                        int *how, uint8_t *out)
 {
     const GdlFvfLayout *l = &b->layout;
     size_t stride = (size_t)l->stride;
     const uint8_t *own = newer->v.a + b->voff;
-    int i, n = 0;
+    int i;
 
     *how = 0;
-    if (!out)
+    if (!out || a == -2) /* pair_check_flat */
         return own;
     if (a >= 0 && close_enough(newer, &older->draw.a[a], b) && same_uv(older, &older->draw.a[a], newer, b)) {
+        memcpy(out, own, b->vbytes);
+        for (i = 0; i < b->nverts; i++)
+            lerp_vertex(out + (size_t)i * stride, older->v.a + older->draw.a[a].voff + (size_t)i * stride, l, t);
+        *how = 1;
+        return out;
+    }
+    if (a >= 0 && scroll_ok && scroll_ok[b - newer->draw.a]) {
         memcpy(out, own, b->vbytes);
         for (i = 0; i < b->nverts; i++)
             lerp_vertex(out + (size_t)i * stride, older->v.a + older->draw.a[a].voff + (size_t)i * stride, l, t);
@@ -844,15 +1065,7 @@ static const uint8_t *vertices_between(const Frame *older, int a, const Frame *n
     if (!l->ntex || l->rhw || !vtable_ok)
         return own;
     memcpy(out, own, b->vbytes);
-    for (i = 0; i < b->nverts; i++) {
-        uint8_t *v = out + (size_t)i * stride;
-        const uint8_t *q = vlookup(older, b->mesh, l, v);
-        if (q && vclose(&newer->u.a[b->u], (const float *)(q + l->pos_off), (const float *)(v + l->pos_off))) {
-            lerp_vertex(v, q, l, t);
-            n++;
-        }
-    }
-    if (!n)
+    if (!blend_by_vertex(older, newer, b, t, out))
         return own;
     *how = 2;
     return out;
@@ -946,6 +1159,18 @@ static void helper_run(int job)
 {
     H.job = job;
     SDL_SemPost(H.go);
+}
+
+/* At the end, once the render thread that used it is joined (rt.c's
+ * gdl_rt_stop): job 0 ends the helper, which is joined. */
+void gdl_interp_stop(void)
+{
+    if (H.state <= 0)
+        return;
+    helper_run(0);
+    SDL_WaitThread(H.th, NULL);
+    H.th = NULL;
+    H.state = -1;
 }
 
 static void helper_wait(void)
@@ -1046,6 +1271,308 @@ static const uint8_t *helper_take(size_t i, int *how)
  * in-between frame t of the way (0: the older frame's positions, 1: the
  * newer's), to check the pairing. */
 static int debug = -1;
+
+/* Flat draws that moved: the menus' text comes a glyph a draw, all with
+ * the font's texture, state and counts, under a flat projection. When the
+ * highlight moves to another line, the glyphs of one line found the same
+ * letters of the other (the same texture coordinates, as a pair or vertex
+ * by vertex) and the in-between picture showed them half way between the
+ * two lines, others missing (LU #6). A glyph moves with its word: a flat
+ * draw (pretransformed, or a projection without perspective) that would
+ * move FLAT_JUMP pixels or more keeps its blend only when the nearest flat
+ * draw with its texture and key before or after it (the next letter)
+ * would move about the same way (within a quarter, as a title growing
+ * moves its letters apart), or when it has no such neighbour (a piece on
+ * its own: a cursor). The others are drawn as the newer frame has them
+ * (pair_of -2). Smaller moves blend as they are: half of a few pixels
+ * shows nothing wrong. */
+#define RUN_SCAN 8    /* draws looked at on each side for a neighbour */
+#define FLAT_JUMP 4.0f /* pixels of the game's 480 lines */
+
+static int flat(const Frame *f, const IDraw *b)
+{
+    const float *m = f->u.a[b->u].mvp;
+
+    return b->layout.rhw || (m[3] == 0.0f && m[7] == 0.0f && m[11] == 0.0f);
+}
+
+/* How far draw i of newer would move in the in-between picture (from the
+ * older frame's place to its own; pixels when pretransformed, else clip
+ * units): 0 when it wouldn't blend. */
+static int motion(const Frame *older, const Frame *newer, size_t i, float *dx, float *dy)
+{
+    const IDraw *b = &newer->draw.a[i];
+    const GdlFvfLayout *l = &b->layout;
+    const GdlUniforms *u = &newer->u.a[b->u];
+    float sx = 0.0f, sy = 0.0f, ax, ay, bx, by;
+    int v, n = 0;
+
+    if (pair_of[i] >= 0) {
+        const IDraw *a = &older->draw.a[pair_of[i]];
+        if (close_enough(newer, a, b) && same_uv(older, a, newer, b)) {
+            if (l->rhw) {
+                *dx = b->c[0] - a->c[0], *dy = b->c[1] - a->c[1];
+                return 1;
+            }
+            if (!project(u, a->c, &ax, &ay) || !project(u, b->c, &bx, &by))
+                return 0;
+            *dx = bx - ax, *dy = by - ay;
+            return 1;
+        }
+    }
+    if (!l->ntex || l->rhw || !vtable_ok)
+        return 0;
+    for (v = 0; v < b->nverts; v++) {
+        const uint8_t *p = newer->v.a + b->voff + (size_t)v * l->stride;
+        const uint8_t *q = vlookup(older, b->mesh, l, p);
+        const float *pp = (const float *)(p + l->pos_off), *qp;
+        if (!q)
+            continue;
+        qp = (const float *)(q + l->pos_off);
+        if (!vclose(u, qp, pp) || !project(u, qp, &ax, &ay) || !project(u, pp, &bx, &by))
+            continue;
+        sx += bx - ax, sy += by - ay, n++;
+    }
+    if (!n)
+        return 0;
+    *dx = sx / (float)n, *dy = sy / (float)n;
+    return 1;
+}
+
+static void pair_check_flat(const Frame *older, const Frame *newer)
+{
+    static int *drop, on = -1;
+    static size_t drop_cap;
+    size_t i, n = 0;
+
+    if (on < 0) /* GDL_INTERP_FLAT=0: off, to compare */
+        on = !getenv("GDL_INTERP_FLAT") || atoi(getenv("GDL_INTERP_FLAT")) != 0;
+    if (!on || !grow((void **)&drop, &drop_cap, newer->draw.n + 1, sizeof(int)))
+        return;
+    for (i = 0; i < newer->draw.n; i++) {
+        const IDraw *b = &newer->draw.a[i];
+        /* A pixel: 1 when pretransformed, else 2/480 clip units. */
+        float px = b->layout.rhw ? 1.0f : 2.0f / 480.0f, dx, dy;
+        int side, found = 0, agree = 0;
+        float d2;
+        if (!flat(newer, b) || !motion(older, newer, i, &dx, &dy) ||
+            (d2 = dx * dx + dy * dy) < FLAT_JUMP * FLAT_JUMP * px * px)
+            continue;
+        for (side = -1; side <= 1 && !agree; side += 2) {
+            size_t k = i;
+            int step;
+            for (step = 1; step <= RUN_SCAN; step++) {
+                const IDraw *r;
+                float ex, ey;
+                if ((side < 0 && k == 0) || (side > 0 && k + 1 >= newer->draw.n))
+                    break;
+                k += (size_t)side;
+                r = &newer->draw.a[k];
+                if (r->tex[0] != b->tex[0] || r->key != b->key || r->layout.rhw != b->layout.rhw || !flat(newer, r))
+                    continue;
+                found = 1;
+                if (motion(older, newer, k, &ex, &ey) &&
+                    (ex - dx) * (ex - dx) + (ey - dy) * (ey - dy) < SDL_max(px * px, d2 / 16.0f))
+                    agree = 1;
+                break;
+            }
+        }
+        if (found && !agree)
+            drop[n++] = (int)i;
+        if (debug >= 4)
+            fprintf(stderr, "gdl: interp flat %u: moves %.1f,%.1f px: %s\n", (unsigned)i, dx / px, dy / px,
+                    !found ? "alone" : agree ? "with its neighbour" : "drawn as the newer frame has it");
+    }
+    while (n)
+        pair_of[drop[--n]] = -2;
+}
+
+/* Whether the older frame drew more than one piece with signature sig. */
+static int several(const Frame *older, uint64_t sig)
+{
+    const Bucket *k = bucket_find(sig);
+
+    return k->head[0] >= 0 && older->draw.a[k->head[0]].next >= 0;
+}
+
+/* Whole pairs that moved: where the game draws the same piece more than
+ * once (a grunt's shoulder plate on each grunt), a piece whose own older
+ * draw had another signature (the grunt in its hit flash) or wasn't drawn
+ * (its strip faced away) paired with the same piece of the grunt beside
+ * it, the same texture coordinates vertex for vertex, and was drawn half
+ * way across to it (LU #6). A piece that would move VMATCH or more is
+ * drawn as the newer frame has it when
+ *  - the older frame drew its piece more than once and it moves VMATCH or
+ *    more off the way the scene moves (the median of the whole pairs': a
+ *    camera pan moves them all alike), or
+ *  - like pair_check_flat, the nearest draw with its texture and key
+ *    before or after it (the same model's next piece) would move another
+ *    way (by more than a quarter of its move, and VSTRAY).
+ * With blend_by_vertex's checks, GDL_INTERP_VGUARD=0 turns it off. */
+static void pair_check_whole(const Frame *older, const Frame *newer)
+{
+    static int *drop;
+    static float *mx, *my;
+    static size_t drop_cap, mx_cap, my_cap;
+    size_t i, n = 0, m = 0;
+    float sx = 0.0f, sy = 0.0f;
+
+    if (!vguard() || !grow((void **)&drop, &drop_cap, newer->draw.n + 1, sizeof(int)) ||
+        !grow((void **)&mx, &mx_cap, newer->draw.n + 1, sizeof(float)) ||
+        !grow((void **)&my, &my_cap, newer->draw.n + 1, sizeof(float)))
+        return;
+    /* The scene's move: the median of the whole pairs' (a camera pan). */
+    for (i = 0; i < newer->draw.n; i++) {
+        const IDraw *b = &newer->draw.a[i], *a;
+        float dx, dy;
+        if (pair_of[i] < 0 || flat(newer, b))
+            continue;
+        a = &older->draw.a[pair_of[i]];
+        if (close_enough(newer, a, b) && same_uv(older, a, newer, b) && motion(older, newer, i, &dx, &dy))
+            mx[m] = dx, my[m++] = dy;
+    }
+    if (m) {
+        sx = median(mx, (int)m);
+        sy = median(my, (int)m);
+    }
+    for (i = 0; i < newer->draw.n; i++) {
+        const IDraw *b = &newer->draw.a[i], *a;
+        int side, found = 0, agree = 0;
+        float dx, dy, d2;
+        if (pair_of[i] < 0 || flat(newer, b))
+            continue;
+        a = &older->draw.a[pair_of[i]];
+        if (!close_enough(newer, a, b) || !same_uv(older, a, newer, b) || !motion(older, newer, i, &dx, &dy) ||
+            (d2 = dx * dx + dy * dy) < VMATCH * VMATCH)
+            continue;
+        if ((dx - sx) * (dx - sx) + (dy - sy) * (dy - sy) >= VMATCH * VMATCH && several(older, b->sig)) {
+            drop[n++] = (int)i;
+            if (debug >= 4)
+                fprintf(stderr, "gdl: interp whole %u: moves %.3f,%.3f, the scene %.3f,%.3f: drawn as the newer "
+                        "frame has it\n", (unsigned)i, dx, dy, sx, sy);
+            continue;
+        }
+        for (side = -1; side <= 1 && !agree; side += 2) {
+            size_t k = i;
+            int step;
+            for (step = 1; step <= RUN_SCAN; step++) {
+                const IDraw *r;
+                float ex, ey;
+                if ((side < 0 && k == 0) || (side > 0 && k + 1 >= newer->draw.n))
+                    break;
+                k += (size_t)side;
+                r = &newer->draw.a[k];
+                if (r->tex[0] != b->tex[0] || r->key != b->key || flat(newer, r))
+                    continue;
+                found = 1;
+                if (motion(older, newer, k, &ex, &ey) &&
+                    (ex - dx) * (ex - dx) + (ey - dy) * (ey - dy) < SDL_max(VSTRAY * VSTRAY, d2 / 16.0f))
+                    agree = 1;
+                break;
+            }
+        }
+        if (found && !agree)
+            drop[n++] = (int)i;
+        if (debug >= 4)
+            fprintf(stderr, "gdl: interp whole %u: moves %.3f,%.3f: %s\n", (unsigned)i, dx, dy,
+                    !found ? "alone" : agree ? "with its neighbour" : "drawn as the newer frame has it");
+    }
+    while (n)
+        pair_of[drop[--n]] = -2;
+}
+/* scroll_ok: which newer draws blend as scrolled pairs (scrolled_pair):
+ * each one whose welded pieces (union-find over the vertices at the same
+ * place, to a 64th of a unit) all blend, as a whole pair or a scrolled
+ * one. Draws that blend otherwise are left as they are. */
+static int *weld_set;
+static size_t weld_set_cap;
+static struct WeldEnt {
+    uint64_t k;
+    int draw;
+} *weld;
+static size_t weld_cap;
+
+static int weld_find(int x)
+{
+    while (weld_set[x] != x)
+        x = weld_set[x] = weld_set[weld_set[x]];
+    return x;
+}
+
+static int weld_cmp(const void *a, const void *b)
+{
+    uint64_t x = ((const struct WeldEnt *)a)->k, y = ((const struct WeldEnt *)b)->k;
+    return x < y ? -1 : x > y;
+}
+
+/* 0: the draw doesn't blend as a whole; 1: a whole pair; 2: a scrolled pair. */
+static int whole_kind(const Frame *older, const Frame *newer, size_t i)
+{
+    const IDraw *b = &newer->draw.a[i], *a;
+
+    if (pair_of[i] < 0 || b->layout.rhw || flat(newer, b))
+        return 0;
+    a = &older->draw.a[pair_of[i]];
+    if (close_enough(newer, a, b) && same_uv(older, a, newer, b))
+        return 1;
+    return scrolled_pair(older, a, newer, b) ? 2 : 0;
+}
+
+static void scroll_check(const Frame *older, const Frame *newer)
+{
+    static unsigned char *kind, *bad;
+    static size_t kind_cap, bad_cap;
+    size_t i, j, n = newer->draw.n, nw = 0, total = 0;
+    int any = 0;
+
+    if (scroll_ok)
+        memset(scroll_ok, 0, scroll_cap);
+    if (!vguard() || !grow((void **)&scroll_ok, &scroll_cap, n + 1, 1) ||
+        !grow((void **)&weld_set, &weld_set_cap, n + 1, sizeof(int)) || !grow((void **)&kind, &kind_cap, n + 1, 1) ||
+        !grow((void **)&bad, &bad_cap, n + 1, 1))
+        return;
+    memset(scroll_ok, 0, n + 1);
+    for (i = 0; i < n; i++) {
+        const IDraw *b = &newer->draw.a[i];
+        weld_set[i] = (int)i;
+        kind[i] = (unsigned char)whole_kind(older, newer, i);
+        any |= kind[i] == 2;
+        if (!b->layout.rhw && !flat(newer, b))
+            total += (size_t)b->nverts;
+    }
+    if (!any || !grow((void **)&weld, &weld_cap, total + 1, sizeof(*weld)))
+        return;
+    for (i = 0; i < n; i++) {
+        const IDraw *b = &newer->draw.a[i];
+        int v;
+        if (b->layout.rhw || flat(newer, b))
+            continue;
+        for (v = 0; v < b->nverts; v++) {
+            const float *f = (const float *)(newer->v.a + b->voff + (size_t)v * (size_t)b->layout.stride +
+                                             b->layout.pos_off);
+            int32_t q[3];
+            q[0] = (int32_t)floorf(f[0] * 64.0f + 0.5f);
+            q[1] = (int32_t)floorf(f[1] * 64.0f + 0.5f);
+            q[2] = (int32_t)floorf(f[2] * 64.0f + 0.5f);
+            weld[nw].k = hash_bytes(q, sizeof q, 0x9e3779b97f4a7c15ull);
+            weld[nw++].draw = (int)i;
+        }
+    }
+    qsort(weld, nw, sizeof(*weld), weld_cmp);
+    for (j = 1; j < nw; j++)
+        if (weld[j].k == weld[j - 1].k && weld[j].draw != weld[j - 1].draw) {
+            int x = weld_find(weld[j].draw), y = weld_find(weld[j - 1].draw);
+            if (x != y)
+                weld_set[x] = y;
+        }
+    memset(bad, 0, n + 1);
+    for (i = 0; i < n; i++)
+        if (!kind[i])
+            bad[weld_find((int)i)] = 1;
+    for (i = 0; i < n; i++)
+        scroll_ok[i] = kind[i] == 2 && !bad[weld_find((int)i)];
+}
+
 static unsigned dbg_unblended;
 
 /* Draws the in-between frame into the current target (gl_d3d.c sets it):
@@ -1103,6 +1630,9 @@ static int render_between(float t, const D3DVIEWPORT8 *now_vp)
         }
         if (!helper)
             vtable_build(older);
+        pair_check_flat(older, newer);
+        pair_check_whole(older, newer);
+        scroll_check(older, newer);
         stats.t_vtable += SDL_GetPerformanceCounter() - t0;
     }
     if (helper) {

@@ -19,7 +19,9 @@ body:
   - type: dropdown
     id: platform
     attributes:
-      label: Platform
+      label: Platforms
+      description: Every platform it happened on.
+      multiple: true
       options:
         - Windows
         - Switch
@@ -32,8 +34,9 @@ body:
   - type: dropdown
     id: device
     attributes:
-      label: Android device
-      description: Only for Android. Which device were you playing on? Name the model in "What happened?" too.
+      label: Android devices
+      description: Only for Android. Pick every device it happened on, and name the models in "What happened?" too.
+      multiple: true
       options:
         - AYN Odin (Odin 2 / 2 Mini / 2 Portal / 3)
         - AYN Thor

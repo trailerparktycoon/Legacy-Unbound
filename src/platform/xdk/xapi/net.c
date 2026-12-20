@@ -102,7 +102,16 @@ typedef NetBuf Buf;
 #define gpad netw_gpad
 
 uint64_t (*gdl_net_hash)(void);
+size_t (*gdl_net_image)(uint64_t frame, unsigned char **out);
+int (*gdl_net_image_put)(const void *buf, size_t len);
+uint64_t (*gdl_net_image_hash)(const void *p, size_t n);
+size_t (*gdl_net_image_digest)(const void *img, size_t len, unsigned char **out);
+size_t (*gdl_net_image_delta)(const void *img, size_t len, const void *digest, size_t dlen, unsigned char **out,
+                              uint64_t *expect);
+size_t (*gdl_net_image_apply)(const void *own, size_t olen, const void *delta, size_t dlen, unsigned char **out);
 void (*gdl_net_dump)(const char *path, uint64_t frame);
+int (*gdl_net_inputs)(const char *dump, const unsigned char *gdll, size_t n, uint32_t first, uint32_t last,
+                      const char *none_why, char *said, size_t saidn);
 void (*gdl_net_desync_hook)(unsigned frame, const char *report);
 void (*gdl_net_notice_hook)(const char *text, const char *line);
 void (*gdl_net_end_hook)(const char *title, const char *line);
@@ -2061,6 +2070,8 @@ static const char *bye_reason(unsigned why)
         return "the host removed it";
     case NETW_BYE_HANDOVER:
         return "the host left the game to the others";
+    case NETW_BYE_REGROUP:
+        return "the games came apart; back to the host's lobby";
     }
     return "no reason given";
 }
@@ -2155,6 +2166,26 @@ static unsigned resyncs_ok;
 static int host_rs_tried, host_rs_failed;
 static uint32_t host_hash_last; /* the host: its newest hash frame */
 
+/* The live copy (below, "The live copy"): where it stands on this console. */
+uint32_t gdl_net_copy_at; /* rollback.c: the copy point's frame (0 none) */
+static int copy_on = 1;   /* GDL_NET_COPY=0 (tests): none; a desync a resync didn't mend ends the session */
+static int copy_fail_test; /* GDL_NET_COPY_FAIL=1 (tests): a copy to this console fails, so the session regroups */
+static struct {
+    unsigned serial;      /* the copy's (1-255), 0 none yet */
+    uint32_t at;          /* its frame */
+    unsigned targets;     /* the ports copied to */
+    int open;             /* the host: decided, not ended yet */
+    unsigned ended;       /* the host: the serial of the last copy ended (a late waiter hears it) */
+    uint32_t done[3];     /* the host: the frames of the last copies (COPY_MAX) */
+    unsigned seen;        /* a joiner: the last serial heard */
+    int resumed;          /* a joiner: the host's end of `seen` heard */
+} cp;
+static int copy_wanted(int port, uint32_t frame);
+static void copy_heard(unsigned serial, uint32_t at, unsigned targets);
+static int copy_host_packet(int i, Buf *in, const NetHeader *h);
+static int copy_join_packet(Buf *in, const NetHeader *h);
+static void regroup(const char *why);
+
 /* rollback.c: the resync asked for is done (ok 0: no checkpoint to go back to). */
 void gdl_net_resync_result(int ok)
 {
@@ -2173,6 +2204,8 @@ void gdl_net_resync_result(int ok)
 
 static NetLog sess_log;
 static int log_on;
+static const char *log_off_why; /* why log_on went 0, for a desync's dump */
+static int inputs_written;      /* desync dumps given the inputs this session (desync_inputs) */
 static unsigned sess_start_delay; /* the delay the session began with (begin_session's final frames) */
 int gdl_net_catching_up; /* netstate.c: gameplay frames skip their draw */
 static struct {
@@ -2206,11 +2239,13 @@ static void log_finals(void)
             say("the session's log lost frame %u; no late joins or resyncs from this console",
                 (unsigned)sess_log.next);
             log_on = 0;
+            log_off_why = "the log lost a frame";
             return;
         }
         if (!netlog_add(&sess_log, m->frame, m->mask, m->pad)) {
             say("the session's log is full at frame %u", (unsigned)sess_log.next);
             log_on = 0;
+            log_off_why = "the log is full";
             return;
         }
     }
@@ -2781,6 +2816,8 @@ int gdl_net_own_pad(uint32_t f, GdlNetPad *st)
 
 static void tell_desync(uint32_t frame, int port, uint64_t mine_h, uint64_t theirs)
 {
+    if (mode == 1 && copy_wanted(port, frame))
+        return; /* the host puts its game into that console (or every console regroups) */
     if (desync_frame == UINT32_MAX || frame < desync_frame)
         desync_frame = frame;
     say("DESYNC at frame %u: player %d's game differs (host %016llX, player %d %016llX)", (unsigned)frame,
@@ -2838,6 +2875,12 @@ static void host_send(Peer *p, int port)
     /* Resyncing: the ask's serial (0 none) and the frame to go back to. */
     p8(&o, p->rs_state == RS_ASKED ? p->rs_serial : 0);
     p32(&o, p->rs_from);
+    /* The live copy's point (protocol 7): in every T_MERGED from the copy's
+     * decision to its end, so no frame past it is final anywhere before
+     * the console knows of it. */
+    p8(&o, cp.open ? cp.serial : 0);
+    p32(&o, cp.at);
+    p8(&o, cp.targets);
     send_to(&p->addr, &o);
 }
 
@@ -3152,6 +3195,8 @@ static void host_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *f
         chat_from_joiner(i, in);
         return;
     }
+    if (copy_host_packet(i, in, h))
+        return;
     if (h->type != T_INPUT)
         return;
     {
@@ -4480,6 +4525,8 @@ static void join_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *f
         host_addr = *from;
     }
     host_heard_us = now_us();
+    if (copy_join_packet(in, h))
+        return;
     /* The host heard again before anyone took its place: a false alarm (a
      * slow start, a short cut). The takeover is called off here, so a later
      * one (or a handover) finds every player still in. Also this console's
@@ -4516,6 +4563,8 @@ static void join_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *f
             join_end(0, "You were removed by the host", "The host took this console out of the game.");
         } else if (why == NETW_BYE_DROPPED) {
             join_end(3, "Connection lost", "The host stopped hearing from this console and went on without it.");
+        } else if (why == NETW_BYE_REGROUP) {
+            regroup("the host regroups");
         } else if (why == NETW_BYE_LOBBY) {
             static char line[160];
             if (online)
@@ -4589,6 +4638,13 @@ static void join_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *f
                 gdl_net_resync_want = 1;
                 say("the host says this console's game differs: resyncing from frame %u", (unsigned)from);
             }
+        }
+        if (in->left >= NETW_MERGED_COPY_BYTES) {
+            unsigned serial = g8(in);
+            uint32_t at = g32(in);
+            unsigned targets = g8(in);
+            if (!in->bad && serial)
+                copy_heard(serial, at, targets);
         }
     }
 }
@@ -4728,17 +4784,59 @@ static void join_frame(uint32_t n)
 
 #define DESYNC_GRACE 90u
 
+/* The session's inputs at the end of a desync's dump (docs/netplay.md, "A
+ * desync report"): its log from frame 0, which runs past the split by
+ * DESYNC_GRACE frames by now. Once a desync, at most INPUTS_MAX_WRITES a
+ * session, timed: it is the frame's end, so play waits for it. */
+#define INPUTS_MAX_WRITES 3
+static void desync_inputs(const char *path)
+{
+    char said[1400];
+    uint64_t t0 = now_us();
+    unsigned char *b = NULL;
+    size_t n = 0;
+
+    if (!gdl_net_inputs || inputs_written >= INPUTS_MAX_WRITES)
+        return;
+    inputs_written++;
+    if (log_on && !cu.on)
+        b = netlog_file_bytes(&sess_log, &n);
+    if (gdl_net_inputs(path, b, n, sess_log.first, sess_log.next ? sess_log.next - 1 : 0,
+                       cu.on ? "a console catching up keeps no log of its own"
+                             : log_off_why ? log_off_why : !log_on ? "no session log" : "out of memory",
+                       said, sizeof said) == 0)
+        say("%s (%.1f ms)", said, (now_us() - t0) / 1000.0);
+    else
+        say("can't add the session's inputs to %s", path);
+    free(b);
+}
+
+/* Every hashed field and the session's inputs, as desync-<n>-<host|join>.txt
+ * (once a frame). A split the live copy or a regroup mends writes it too,
+ * before the host's game replaces this one's: at most INPUTS_MAX_WRITES a
+ * session unless the session ends on it (last). */
+static uint32_t dumped_at = UINT32_MAX;
+static unsigned dumps_written;
+static void desync_write(uint32_t n, int last, char *path, size_t pathsz)
+{
+    path[0] = 0;
+    if (!gdl_net_dump || dumped_at == n || (!last && dumps_written >= INPUTS_MAX_WRITES))
+        return;
+    dumped_at = n;
+    dumps_written++;
+    log_finals();
+    snprintf(path, pathsz, "%s/desync-%u-%s.txt", report_dir[0] ? report_dir : ".", (unsigned)n,
+             mode == 1 ? "host" : "join");
+    gdl_net_dump(path, n);
+    say("the game state at frame %u is in %s; compare it with the other console's", (unsigned)n, path);
+    desync_inputs(path);
+}
+
 static void desync_stop_now(uint32_t n)
 {
     char path[1200];
 
-    path[0] = 0;
-    if (gdl_net_dump) {
-        snprintf(path, sizeof(path), "%s/desync-%u-%s.txt", report_dir[0] ? report_dir : ".", (unsigned)n,
-                 mode == 1 ? "host" : "join");
-        gdl_net_dump(path, n);
-        say("the game state at frame %u is in %s; compare it with the other console's", (unsigned)n, path);
-    }
+    desync_write(n, 1, path, sizeof path);
     if (!desync_stop)
         return;
     say("the games came apart at frame %u (GDL_NET_DESYNC=stop); the session is over", (unsigned)desync_frame);
@@ -4749,6 +4847,559 @@ static void desync_stop_now(uint32_t n)
         gdl_net_desync_hook(desync_frame, path); /* the screen, until the player leaves */
     active = 0;
     exit(4);
+}
+
+/* The live copy (docs/rollback.md, "Live copy") ------------------------------
+ *
+ * A resync puts a console's game back to a checkpoint of its own. When
+ * that can't mend it (no checkpoint, or the game still differs after), the
+ * host puts its own game into that console instead:
+ *
+ * - The host picks a frame no console can have run past yet (its own
+ *   frame, the delay, the window and COPY_MARGIN on top) and names it in
+ *   every T_MERGED until the copy ends: the copy point. A console can't run
+ *   past the final frames, and the frames past the point only come with it.
+ * - Every console stops at that frame's end once its pads are final and
+ *   the frames up to it ran on them (rollback.c, copy_settle), and pumps
+ *   the network until the host ends the copy.
+ * - The console copied to makes its canonical image (src/game/canon.c)
+ *   and sends its digest (T_PAGEHASH): each global's name and the hash of
+ *   its bytes, and the hash of each 4 KB page of the pool and the host
+ *   blocks. The host makes its own image and answers with what the other
+ *   lacks (T_PAGES, gdl_canon_delta): the globals that differ, by name, and
+ *   for each page of its pool one of the other's with the same hash or the
+ *   page itself. Two builds (pc64 and Linux) name the same globals, so a
+ *   copy between them sends only the ones that really differ; a dead static
+ *   only one build kept is left out. Both go in NETW_CHUNK chunks,
+ *   acknowledged (T_PAGEACK).
+ * - The console copied to builds the host's image, checks its hash, puts it
+ *   in (gdl_canon_restore; rollback.c drops its slots and checkpoints and
+ *   saves the new state) and says so (T_COPYDONE, with the hash of its new
+ *   image). The host ends the copy (T_COPYDONE RESUME) and every console
+ *   plays on from the copy point. The copied console's next state hashes
+ *   decide, as after a resync.
+ * - A copy that fails or doesn't end within COPY_TIMEOUT_US, a console that
+ *   heard of it too late, or a fourth copy within COPY_SPAN frames: every
+ *   console regroups (NETW_BYE_REGROUP). The host goes back to its lobby
+ *   with the room kept, each joiner joins it again by itself, and nothing
+ *   is saved: everyone keeps their own last save. */
+#define COPY_MAX 3                   /* copies within ... */
+#define COPY_SPAN 18000u             /* ... these frames (10 minutes) before a regroup instead */
+#define COPY_MARGIN 45u              /* frames on top of the host's frame, the delay and the window */
+#define COPY_TIMEOUT_US 60000000ull  /* the host's copy point, at most */
+
+typedef struct {
+    unsigned char *b;
+    uint32_t len, n, next; /* bytes, chunks, the first chunk not acknowledged */
+    uint64_t *sent;        /* when each chunk last went */
+    uint64_t last_us;      /* the last chunk sent (a relayed link's pace) */
+} CopyOut;
+
+typedef struct {
+    unsigned char *b;
+    uint32_t len, n, next; /* bytes, chunks, the first chunk missing */
+    uint8_t *have;
+    int known;             /* a chunk came: len and n are set */
+    uint64_t ack_us;
+} CopyIn;
+
+static struct {
+    CopyIn hashes; /* the host: a copied console's page hashes */
+    CopyOut pages; /* ... what it sends back */
+    int result;    /* NETW_COPY_OK or _FAILED, once said */
+    uint64_t hash;   /* the image hash it said */
+    uint64_t expect; /* the one it should say (canon.c, gdl_canon_delta) */
+} cph[PORTS];
+static CopyOut cp_out; /* a copied console: its page hashes */
+static CopyIn cp_in;   /* ... the host's pages */
+
+static void copy_out_free(CopyOut *o)
+{
+    free(o->b);
+    free(o->sent);
+    memset(o, 0, sizeof(*o));
+}
+
+static void copy_in_free(CopyIn *c)
+{
+    free(c->b);
+    free(c->have);
+    memset(c, 0, sizeof(*c));
+}
+
+static void copy_out_set(CopyOut *o, unsigned char *b, uint32_t len)
+{
+    copy_out_free(o);
+    o->b = b;
+    o->len = len;
+    o->n = (len + NETW_CHUNK - 1) / NETW_CHUNK;
+    o->sent = (uint64_t *)calloc(o->n ? o->n : 1, sizeof(uint64_t));
+}
+
+/* The chunks due: up to a window past the first not acknowledged, each
+ * again after a while; through the server one every 10 ms (its packet
+ * rate per address). */
+static void copy_send(CopyOut *o, int type, const struct sockaddr_in *to, int relayed, uint64_t t)
+{
+    uint32_t end = o->next + (relayed ? 8u : 64u);
+    int budget = relayed ? 1 : 32;
+
+    if (!o->b || (relayed && t - o->last_us < 10000u))
+        return;
+    if (end > o->n)
+        end = o->n;
+    for (uint32_t k = o->next; k < end && budget > 0; k++) {
+        Buf b;
+        uint32_t at = k * NETW_CHUNK, l = o->len - at < NETW_CHUNK ? o->len - at : NETW_CHUNK;
+        if (o->sent[k] && t - o->sent[k] < (relayed ? 300000u : 60000u))
+            continue;
+        header(&b, type);
+        p8(&b, cp.serial);
+        p32(&b, o->len);
+        p32(&b, k);
+        pbytes(&b, o->b + at, l);
+        send_to(to, &b);
+        o->sent[k] = t;
+        o->last_us = t;
+        budget--;
+    }
+}
+
+static void copy_ack(CopyOut *o, Buf *in, int type)
+{
+    unsigned serial = g8(in), what = g8(in);
+    uint32_t next = g32(in);
+    if (!in->bad && serial == cp.serial && (int)what == type && next > o->next && next <= o->n)
+        o->next = next;
+}
+
+/* A chunk in, acknowledged; 1 once the whole stream is here. */
+static int copy_take(CopyIn *c, Buf *in, int type, const struct sockaddr_in *to)
+{
+    uint32_t len = g32(in), k = g32(in), at, l;
+    uint64_t t = now_us();
+
+    if (in->bad || len > (256u << 20))
+        return 0;
+    if (!c->known) {
+        c->len = len;
+        c->n = (len + NETW_CHUNK - 1) / NETW_CHUNK;
+        c->b = (unsigned char *)malloc(len ? len : 1);
+        c->have = (uint8_t *)calloc(c->n ? c->n : 1, 1);
+        c->known = 1;
+        if (!c->b || !c->have) {
+            copy_in_free(c);
+            return 0;
+        }
+    }
+    if (len != c->len || k >= c->n)
+        return 0;
+    at = k * NETW_CHUNK;
+    l = len - at < NETW_CHUNK ? len - at : NETW_CHUNK;
+    if (in->left < l)
+        return 0;
+    if (!c->have[k]) {
+        memcpy(c->b + at, in->r, l);
+        c->have[k] = 1;
+        while (c->next < c->n && c->have[c->next])
+            c->next++;
+    }
+    if (c->next == c->n || t - c->ack_us >= 15000u) {
+        Buf o;
+        header(&o, T_PAGEACK);
+        p8(&o, cp.serial);
+        p8(&o, (unsigned)type);
+        p32(&o, c->next);
+        send_to(to, &o);
+        c->ack_us = t;
+    }
+    return c->next == c->n;
+}
+
+static void copy_done_send(const struct sockaddr_in *to, unsigned serial, unsigned what, uint64_t hash)
+{
+    Buf o;
+    header(&o, T_COPYDONE);
+    p8(&o, serial);
+    p8(&o, what);
+    p64(&o, hash);
+    send_to(to, &o);
+}
+
+static void copy_note(uint64_t t, const char *line)
+{
+    static uint64_t last;
+    if (gdl_net_notice_hook && t - last >= 100000u) {
+        last = t;
+        gdl_net_notice_hook("Putting the games back together", line);
+    }
+}
+
+/* The host: a console's game differs and a resync didn't mend it. 1 when
+ * that's taken care of (a copy, or a regroup), 0 to end the session as
+ * before (no copy in this session). */
+static int copy_wanted(int port, uint32_t frame)
+{
+    uint32_t n = (uint32_t)gdl_clock_frame();
+    unsigned recent = 0;
+    Peer *p;
+
+    if (!copy_on || !gdl_net_image || !gdl_net_image_put || !gdl_net_image_hash || !gdl_net_image_digest ||
+        !gdl_net_image_delta || !gdl_net_image_apply || gdl_net_rollback_window <= 0 ||
+        port < 1 || port >= PORTS || cu.on || mig.on || hand.on)
+        return 0;
+    p = &peers[port];
+    if (cp.open) {
+        /* A copy already coming: this one too, while its point is far
+         * enough ahead; else the hashes after it decide. */
+        if (!(cp.targets & (1u << port)) && n + delay + (uint32_t)gdl_net_rollback_window + 5u < cp.at) {
+            cp.targets |= 1u << port;
+            say("DESYNC at frame %u: player %d's game differs too; the copy at frame %u goes to it as well",
+                (unsigned)frame, port + 1, (unsigned)cp.at);
+        }
+        if (cp.targets & (1u << port)) {
+            p->rs_state = RS_DONE;
+            p->rs_from = p->rs_after = cp.at;
+            p->rs_deadline = cp.at + RESYNC_WAIT;
+        }
+        return 1;
+    }
+    for (int k = 0; k < COPY_MAX; k++)
+        recent += cp.done[k] && n - cp.done[k] < COPY_SPAN;
+    if (recent >= COPY_MAX) {
+        say("DESYNC at frame %u: player %d's game differs again after %u copies in ten minutes", (unsigned)frame,
+            port + 1, recent);
+        regroup("the games keep coming apart");
+        return 1;
+    }
+    cp.serial = cp.serial % 255u + 1u;
+    cp.at = n + delay + (uint32_t)gdl_net_rollback_window + COPY_MARGIN;
+    cp.targets = 1u << port;
+    cp.open = 1;
+    for (int i = 0; i < PORTS; i++) {
+        copy_in_free(&cph[i].hashes);
+        copy_out_free(&cph[i].pages);
+        cph[i].result = 0;
+    }
+    p->rs_state = RS_DONE;
+    p->rs_from = p->rs_after = cp.at;
+    p->rs_deadline = cp.at + RESYNC_WAIT;
+    gdl_net_copy_at = cp.at;
+    say("DESYNC at frame %u: player %d's game differs and a resync didn't mend it: the host copies its game to it "
+        "at frame %u", (unsigned)frame, port + 1, (unsigned)cp.at);
+    return 1;
+}
+
+/* A joiner: T_MERGED names a copy point. */
+static void copy_heard(unsigned serial, uint32_t at, unsigned targets)
+{
+    uint32_t n = (uint32_t)gdl_clock_frame();
+
+    if (serial == cp.seen)
+        return;
+    cp.seen = cp.serial = serial;
+    cp.at = at;
+    cp.targets = targets;
+    cp.resumed = 0;
+    copy_in_free(&cp_in);
+    copy_out_free(&cp_out);
+    if (n > at) {
+        say("the host copies its game at frame %u, but this console is at %u already", (unsigned)at, (unsigned)n);
+        for (int r = 0; r < 3; r++)
+            copy_done_send(&host_addr, serial, NETW_COPY_LATE, 0);
+        return;
+    }
+    gdl_net_copy_at = at;
+    say("the host copies its game %s at frame %u", targets & (1u << local_port) ? "to this console" : "to another",
+        (unsigned)at);
+}
+
+/* The host's side of the copy's packets from joiner i; 1 when it was one. */
+static int copy_host_packet(int i, Buf *in, const NetHeader *h)
+{
+    if (h->type == T_PAGEHASH) {
+        unsigned serial = g8(in);
+        if (!in->bad && cp.open && serial == cp.serial && (cp.targets & (1u << i)))
+            copy_take(&cph[i].hashes, in, T_PAGEHASH, &peers[i].addr);
+        return 1;
+    }
+    if (h->type == T_PAGEACK) {
+        copy_ack(&cph[i].pages, in, T_PAGES);
+        return 1;
+    }
+    if (h->type == T_COPYDONE) {
+        unsigned serial = g8(in), what = g8(in);
+        uint64_t hash = g64(in);
+        if (in->bad)
+            return 1;
+        if (cp.open && serial == cp.serial && what == NETW_COPY_LATE) {
+            say("player %d heard of the copy at frame %u too late", i + 1, (unsigned)cp.at);
+            regroup("a console heard of the copy too late");
+        }
+        if (cp.open && serial == cp.serial && (cp.targets & (1u << i)) && !cph[i].result &&
+            (what == NETW_COPY_OK || what == NETW_COPY_FAILED)) {
+            cph[i].result = (int)what;
+            cph[i].hash = hash;
+        }
+        if (!cp.open && serial == cp.ended)
+            copy_done_send(&peers[i].addr, serial, NETW_COPY_RESUME, 0); /* it missed the end */
+        return 1;
+    }
+    return 0;
+}
+
+/* A joiner's side of them, from the host; 1 when it was one. */
+static int copy_join_packet(Buf *in, const NetHeader *h)
+{
+    if (h->type == T_PAGES) {
+        unsigned serial = g8(in);
+        if (!in->bad && serial == cp.seen && (cp.targets & (1u << local_port)))
+            copy_take(&cp_in, in, T_PAGES, &host_addr);
+        return 1;
+    }
+    if (h->type == T_PAGEACK) {
+        copy_ack(&cp_out, in, T_PAGEHASH);
+        return 1;
+    }
+    if (h->type == T_COPYDONE) {
+        unsigned serial = g8(in), what = g8(in);
+        if (!in->bad && serial == cp.seen && what == NETW_COPY_RESUME)
+            cp.resumed = 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* The host: what joiner i lacks to make the host's image from its own
+ * (canon.c's delta of the host's image against the joiner's digest). */
+static void copy_build(int i, const unsigned char *img, uint32_t len)
+{
+    unsigned char *d = NULL;
+    size_t n = gdl_net_image_delta(img, len, cph[i].hashes.b, cph[i].hashes.len, &d, &cph[i].expect);
+
+    if (!n || n > 0xFFFFFFFFu) {
+        free(d);
+        d = NULL;
+        n = 0;
+        cph[i].result = NETW_COPY_FAILED;
+        say("player %d: its image's digest doesn't fit the host's image", i + 1);
+        return;
+    }
+    copy_out_set(&cph[i].pages, d, (uint32_t)n);
+    say("player %d: %u KB of the host's %u KB image to send", i + 1, (unsigned)(n / 1024), (unsigned)(len / 1024));
+}
+
+static void copy_host(uint32_t f, int settled)
+{
+    unsigned char *img = NULL;
+    size_t len = settled ? gdl_net_image(f, &img) : 0;
+    uint64_t hash = len ? gdl_net_image_hash(img, len) : 0, t0 = now_us(), merged_us = 0;
+    unsigned left = cp.targets;
+    int ok = len != 0;
+    char line[96];
+
+    if (!settled)
+        say("frame %u: the copy point, but the pads up to it didn't all come", (unsigned)f);
+    else if (!len)
+        say("frame %u: the copy point, but this build can't make an image of its game (no gdl.canon?)", (unsigned)f);
+    else
+        say("frame %u: the copy point; the host's game is a %u KB image (%016llX)", (unsigned)f,
+            (unsigned)(len / 1024), (unsigned long long)hash);
+    snprintf(line, sizeof(line), "The host's game goes to the console that came apart from it.");
+    while (ok && left) {
+        Buf in;
+        NetHeader h;
+        struct sockaddr_in from;
+        uint64_t t;
+        int r, first = 1;
+        while ((r = recv_one(&in, &h, &from, first ? 1000u : 0u)) != 0) {
+            first = 0;
+            if (r == 1)
+                host_packet(&in, &h, &from);
+            else if (r == -1)
+                host_other(&h, &from);
+        }
+        t = now_us();
+        if (t - merged_us >= 8000u) {
+            host_send_paced(1, t, 0); /* the frames up to the point, and keepalives */
+            merged_us = t;
+        }
+        for (int i = 1; i < PORTS && ok; i++) {
+            Peer *p = &peers[i];
+            if (!(left & (1u << i)))
+                continue;
+            if (!p->used || p->dropped) {
+                say("player %d is gone: the copy can't end", i + 1);
+                ok = 0;
+            } else if (cph[i].result == NETW_COPY_FAILED) {
+                say("player %d couldn't put the host's game in", i + 1);
+                ok = 0;
+            } else if (cph[i].result == NETW_COPY_OK) {
+                left &= ~(1u << i);
+                say("player %d has the host's game (%.1f s; its image %s)", i + 1, (t - t0) / 1e6,
+                    cph[i].hash == cph[i].expect ? "the same" : "differs: the state hashes decide");
+            } else {
+                if (cph[i].hashes.known && cph[i].hashes.next == cph[i].hashes.n && !cph[i].pages.b)
+                    copy_build(i, img, (uint32_t)len);
+                if (cph[i].result == NETW_COPY_FAILED) {
+                    ok = 0;
+                    continue;
+                }
+                copy_send(&cph[i].pages, T_PAGES, &p->addr, link_relayed(i), t);
+            }
+        }
+        if (ok && t - t0 > COPY_TIMEOUT_US) {
+            say("the copy didn't end within %u s", (unsigned)(COPY_TIMEOUT_US / 1000000u));
+            ok = 0;
+        }
+        copy_note(t, line);
+        pump_events();
+    }
+    free(img);
+    cp.open = 0;
+    if (!ok)
+        regroup("the host's game couldn't be put into the console that came apart");
+    cp.ended = cp.serial;
+    for (int k = COPY_MAX - 1; k > 0; k--)
+        cp.done[k] = cp.done[k - 1];
+    cp.done[0] = f;
+    for (int r = 0; r < 3; r++) {
+        if (r)
+            SDL_Delay(4);
+        for (int i = 1; i < PORTS; i++)
+            if (peers[i].used && !peers[i].dropped)
+                copy_done_send(&peers[i].addr, cp.serial, NETW_COPY_RESUME, 0);
+    }
+    say("frame %u: the copy is done (%.1f s); every console plays on", (unsigned)f, (now_us() - t0) / 1e6);
+}
+
+static int copy_join(uint32_t f, int settled)
+{
+    unsigned char *mine = NULL;
+    size_t mlen = 0;
+    uint64_t t0 = now_us(), done_us = 0, input_us = 0, newhash = 0;
+    int here = (cp.targets & (1u << local_port)) != 0, restored = 0;
+    unsigned result = here ? 0 : NETW_COPY_WAITING;
+
+    if (here) {
+        mlen = settled ? gdl_net_image(f, &mine) : 0;
+        if (!mlen) {
+            say("frame %u: the copy point, but %s", (unsigned)f,
+                settled ? "this build can't make an image of its game (no gdl.canon?)" : "its pads didn't all come");
+            result = NETW_COPY_FAILED;
+        } else {
+            unsigned char *dg = NULL;
+            size_t dn = gdl_net_image_digest(mine, mlen, &dg);
+            if (!dn) {
+                free(dg);
+                say("frame %u: the copy point, but this console's image has no digest", (unsigned)f);
+                result = NETW_COPY_FAILED;
+            } else {
+                copy_out_set(&cp_out, dg, (uint32_t)dn);
+                say("frame %u: the copy point; this console's game is a %u KB image (digest %u KB)", (unsigned)f,
+                    (unsigned)(mlen / 1024), (unsigned)(dn / 1024));
+            }
+        }
+    }
+    while (!cp.resumed) {
+        Buf in;
+        NetHeader h;
+        struct sockaddr_in from;
+        uint64_t t;
+        int r, first = 1;
+        while ((r = recv_one(&in, &h, &from, first ? 1000u : 0u)) != 0) {
+            first = 0;
+            if (r == 1)
+                join_packet(&in, &h, &from); /* a regroup's bye leaves from in there */
+        }
+        t = now_us();
+        if (t - input_us >= 8000u) {
+            join_send_paced(1, t);
+            input_us = t;
+        }
+        if (here && !result) {
+            copy_send(&cp_out, T_PAGEHASH, &host_addr, link_relayed((int)host_port), t);
+            if (cp_in.known && cp_in.next == cp_in.n) {
+                unsigned char *img = NULL, *again = NULL;
+                size_t len = gdl_net_image_apply(mine, mlen, cp_in.b, cp_in.len, &img);
+                int rc = len && !copy_fail_test ? gdl_net_image_put(img, len) : -1;
+                restored = rc == 0;
+                result = restored ? NETW_COPY_OK : NETW_COPY_FAILED;
+                if (restored) {
+                    size_t n2 = gdl_net_image(f, &again);
+                    newhash = n2 ? gdl_net_image_hash(again, n2) : 0;
+                    free(again);
+                    say("the host's game is in (%.1f s from the copy point; %u KB came)", (t - t0) / 1e6,
+                        (unsigned)(cp_in.len / 1024));
+                } else {
+                    say("the host's game couldn't be put in (%d)", rc);
+                }
+                free(img);
+            }
+        }
+        if (result && t - done_us >= 100000u) {
+            copy_done_send(&host_addr, cp.seen, result, newhash);
+            done_us = t;
+        }
+        if (t - t0 > COPY_TIMEOUT_US + 10000000u)
+            join_end(3, "Connection lost", "The host didn't finish putting the games back together.");
+        copy_note(t, here ? "The host's game is coming to this console." : "The host's game goes to another console.");
+        pump_events();
+    }
+    free(mine);
+    copy_in_free(&cp_in);
+    copy_out_free(&cp_out);
+    say("frame %u: the host ended the copy; playing on", (unsigned)f);
+    return restored;
+}
+
+/* rollback.c, at the copy point's frame end (settled: every pad up to it
+ * final and the frames up to it ran on them): 1 when this console's game
+ * is the host's now (rollback.c starts its slots and checkpoints again). */
+int gdl_net_copy_point(uint32_t f, int settled)
+{
+    int restored = 0;
+    char path[1200];
+
+    gdl_net_copy_at = 0;
+    if (!active || f != cp.at)
+        return 0;
+    desync_write(f, 0, path, sizeof path); /* the game that came apart, before the host's replaces it */
+    if (mode == 1)
+        copy_host(f, settled);
+    else
+        restored = copy_join(f, settled);
+    deadline_us = now_us(); /* the pace from now: the wait wasn't a frame's */
+    return restored;
+}
+
+/* Every console back to the host's lobby, no save written (the owner's
+ * pick: everyone keeps their own last save). */
+static void regroup(const char *why)
+{
+    static char next[160];
+    char path[1200];
+
+    desync_write((uint32_t)gdl_clock_frame(), 0, path, sizeof path);
+    say("%s: every console goes back to the host's lobby to start again (no save written)", why);
+    stats_end();
+    say_sizes();
+    gdl_net_copy_at = 0;
+    if (mode == 1) {
+        send_bye(NETW_BYE_REGROUP);
+        active = 0;
+        to_title(0, rejoin_handoff());
+    }
+    if (online) {
+        snprintf(next, sizeof(next), "join-online;GDL_NET_ROOM=%s", room_code);
+    } else {
+        const struct sockaddr_in *a = first_host_addr.sin_addr.s_addr ? &first_host_addr : &host_addr;
+        uint32_t ip = ntohl(a->sin_addr.s_addr);
+        snprintf(next, sizeof(next), "join;GDL_NET_ADDRESS=%u.%u.%u.%u:%u", ip >> 24, (ip >> 16) & 255,
+                 (ip >> 8) & 255, ip & 255, (unsigned)ntohs(a->sin_port));
+    }
+    active = 0;
+    to_title(0, next);
 }
 
 /* Leaving mid-game (docs/netplay.md, "Leaving"): BACK and START held
@@ -6631,6 +7282,10 @@ static void begin_session(void)
     netlog_free(&sess_log);
     netlog_init(&sess_log, 0);
     log_on = 1;
+    log_off_why = NULL;
+    inputs_written = 0;
+    dumped_at = UINT32_MAX;
+    dumps_written = 0;
     {
         /* Frame 0 carries what a console catching up needs before it: the
          * session's sim settings and its difficulty and multiplayer mode. */
@@ -8015,6 +8670,8 @@ int gdl_net_start(void)
     }
     desync_stop = SDL_strcasecmp(setting("GDL_NET_DESYNC", "stop"), "log") != 0;
     resync_on = atoi(setting("GDL_NET_RESYNC", "1")) != 0;
+    copy_on = atoi(setting("GDL_NET_COPY", "1")) != 0;
+    copy_fail_test = atoi(setting("GDL_NET_COPY_FAIL", "0")) != 0;
     late_allowed = atoi(setting("GDL_NET_LATE", "1")) != 0;
     snprintf(report_dir, sizeof(report_dir), "%s", gdl_xapi_user_dir());
     {

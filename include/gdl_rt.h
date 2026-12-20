@@ -26,6 +26,11 @@ void gdl_rt_engage(void *sdl_window, void *gl_context);
 /* Waits for the queue to empty and takes the context back to this thread.
  * Code outside the GL backend calls it before using GL itself. */
 void gdl_rt_release(void);
+/* At the end, before the GL context and the window go: drains the queue
+ * (from the producer; from another thread what is left is dropped), takes
+ * the context back and joins the render thread and its helpers. GL then
+ * runs on the calling thread, and the render thread doesn't start again. */
+void gdl_rt_stop(void);
 /* Waits until the render thread has run everything posted. */
 void gdl_rt_sync(void);
 

@@ -1,0 +1,58 @@
+# Pad script for the long screen tour's boss run (screentour_long.py,
+# docs/screen-tour.md "The long tour"; format: docs/xapi.md), with
+# GDL_START_WAVE=0x105 (A6, the castle's boss), GDL_BOT=0 from frame 900 and
+# GDL_NO_DAMAGE=1: into A6 as gamecheck_idle_pad.txt goes into A1, then the
+# bot fights the boss (dead by about frame 5820; the bot drives in play
+# only). A every 66 frames through the stats and the level page into the
+# shop (6299); DOWN to the Key, bought twice, UP to EXIT; A through the
+# level page, the inventory and the select screen's Done, to the Tower,
+# where the world-complete story plays (to about 7850) with no input.
+0 0 NONE
+200 0 START
+260 0 NONE
+300 0 A
+360 0 NONE
+400 0 A
+460 0 NONE
+620 0 UP
++6 0 NONE
++20 0 RIGHT
++6 0 NONE
++20 0 A
++6 0 NONE
+758 0 A
+764 0 NONE
+824 0 A
+830 0 NONE
+890 0 A
+896 0 NONE
+5900 0 A
+5906 0 NONE
+5966 0 A
+5972 0 NONE
+6032 0 A
+6038 0 NONE
+6098 0 A
+6104 0 NONE
+6164 0 A
+6170 0 NONE
+6230 0 A
+6236 0 NONE
+6296 0 A
+6302 0 NONE
+6360 0 DOWN
+6366 0 NONE
+6400 0 A
+6406 0 NONE
+6460 0 A
+6466 0 NONE
+6520 0 UP
+6526 0 NONE
+6560 0 A
+6566 0 NONE
+6640 0 A
+6646 0 NONE
+6706 0 A
+6712 0 NONE
+6772 0 A
+6778 0 NONE

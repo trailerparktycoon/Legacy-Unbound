@@ -100,6 +100,18 @@ GDL_XDK_SIZE(RECT, 16);
  * and free. */
 void *gdl_xdk_calloc(size_t count, size_t size);
 void gdl_xdk_free(void *p);
+/* The same for an object's bulk data (texture pixels, vertices, samples):
+ * not a host target, so it widens no word's chance to read as a pointer. */
+void *gdl_xdk_calloc_data(size_t count, size_t size);
+
+/* Host targets (docs/livecopy.md, "Host pointers"): the port's own blocks
+ * game memory may point at. gdl_xdk_calloc's blocks are added by itself;
+ * other host copies of the game's data (model_expand.c, the world data's
+ * host copy) add theirs. gdl_host_targets gives the live ones as sorted
+ * (start, end) pairs, malloc'd, and their count. */
+void gdl_host_target_add(const void *p, size_t n);
+void gdl_host_target_remove(const void *p);
+int gdl_host_targets(uintptr_t **out);
 
 #ifdef __cplusplus
 }

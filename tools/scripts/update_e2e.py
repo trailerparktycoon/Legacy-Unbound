@@ -20,6 +20,12 @@ in its Windows zip (tools/release.py's write_zip). Then:
   - `update apply` swaps in exactly the zip's PC files, leaves the
     running launcher as gdl-launcher.exe.old and the planted files alone;
   - the new launcher's next start removes the .old;
+  - gdl.canon comes inside gdl.exe (tools/scripts/canon_embed.py), so the
+    swap carries the new table; a gdl.canon the old install had beside it
+    stays as it was (the game skips one for another build);
+  - with --old-launcher (a released launcher, e.g. 0.9.7's from
+    C:/repos/gdl-symbols), the same release applied by that launcher's
+    own file list installs the new gdl.exe and its table;
   - a token set in the environment never reaches the mock (it is not
     https://api.github.com), on any hop.
 
@@ -32,12 +38,14 @@ import json
 import os
 import shutil
 import subprocess
+import struct
 import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import release  # noqa: E402
+import canon_embed  # noqa: E402
 NOWINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 
 
@@ -62,11 +70,26 @@ def check(cond, what):
     print("ok      " + what, flush=True)
 
 
+def nro_with_canon(body, canon):
+    """A stand-in gdl.nro: an NRO header, then an asset section whose romfs
+    holds gdl.canon alone, as release.py's check_nro wants."""
+    name = b"gdl.canon"
+    meta = struct.pack("<IIQQII", 0, 0xFFFFFFFF, 0, len(canon), 0xFFFFFFFF, len(name)) + name + b"\0" * 3
+    romfs = struct.pack("<10Q", 0x50, 0x50, 0, 0x50, 0, 0x50, 0, 0x50, len(meta), 0x50 + len(meta)) + meta + canon
+    head = bytearray(0x80)
+    head[0x10:0x14] = b"NRO0"
+    image = bytearray(bytes(head) + body)
+    struct.pack_into("<I", image, 0x18, len(image))
+    aset = b"ASET" + struct.pack("<I", 0) + struct.pack("<6Q", 0x38, 0, 0x38, 0, 0x38, len(romfs))
+    return bytes(image) + aset + romfs
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--launcher", required=True)
     ap.add_argument("--work", required=True)
     ap.add_argument("--switch-apply", help="test_update, which runs gdl.nro's update steps (src/update/tests)")
+    ap.add_argument("--old-launcher", help="a released gdl-launcher.exe (e.g. 0.9.7's) to apply the release with too")
     args = ap.parse_args()
     work = os.path.abspath(args.work)
     shutil.rmtree(work, ignore_errors=True)
@@ -79,6 +102,7 @@ def main():
     write(os.path.join(install, "gdl-launcher.exe"), launcher)
     write(os.path.join(install, "gdl.exe"), b"game 1.0.0\n")
     write(os.path.join(install, "LICENSE.txt"), b"licence 1.0.0\n")
+    write(os.path.join(install, "gdl.canon"), b"canon 2\nanchor 1000\nbuild 0100\n")
     planted = {os.path.join(user, "gdl.ini"): b"[video]\nfullscreen = 1\n",
                os.path.join(user, "xbox", "u", "slot0.sav"): b"\x01save\x02",
                os.path.join(install, "gdl.ini"): b"[video]\nvsync = 1\n",
@@ -97,12 +121,13 @@ def main():
     # makes it, and the Switch's file, which the PC must not install.
     pcsrc = os.path.join(work, "pc-1.1.0")
     write(os.path.join(pcsrc, "gdl-launcher.exe"), launcher + b"\n#gdl-port update test 1.1.0\n")
-    write(os.path.join(pcsrc, "gdl.exe"), b"game 1.1.0\n")
+    new_table = b"canon 2\nanchor 1000\nbuild 0110\n"
+    write(os.path.join(pcsrc, "gdl.exe"), canon_embed.join(b"game 1.1.0\n", new_table))
     write(os.path.join(pcsrc, "LICENSE.txt"), b"licence 1.1.0\n")
     os.makedirs(rel)
     release.write_zip(os.path.join(rel, release.WIN_ZIP), release.WIN_TOP,
                       {n: os.path.join(pcsrc, n) for n in os.listdir(pcsrc)}, deflate=False)
-    write(os.path.join(rel, "gdl.nro"), b"switch 1.1.0\n")
+    write(os.path.join(rel, "gdl.nro"), nro_with_canon(b"switch 1.1.0\n", b"canon 2\nanchor 1000\nbuild 1100\n"))
     # Releases whose zip holds more than the launcher installs.
     evil = {}
     for kind, extra in (("extra", release.WIN_TOP + "/evil.dll"), ("climb", release.WIN_TOP + "/../evil.exe")):
@@ -113,7 +138,8 @@ def main():
             z.writestr(zipfile.ZipInfo(extra, release.ZIP_TIME), b"not a release file\n")
         evil[kind] = d
     before = {p: sha(p) for p in planted}
-    old_install = {n: sha(os.path.join(install, n)) for n in ("gdl-launcher.exe", "gdl.exe", "LICENSE.txt")}
+    old_install = {n: sha(os.path.join(install, n)) for n in ("gdl-launcher.exe", "gdl.exe", "gdl.canon",
+                                                              "LICENSE.txt")}
 
     def start_mock(assets, logfile):
         m = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "update_mock_server.py"),
@@ -197,6 +223,12 @@ def main():
         check(p.returncode == 0 and "updated to v1.1.0" in p.stdout, "apply: updated to v1.1.0")
         for n in ("gdl-launcher.exe", "gdl.exe", "LICENSE.txt"):
             check(sha(os.path.join(install, n)) == sha(os.path.join(pcsrc, n)), "apply: %s is the release's" % n)
+        # The live copy's table comes with gdl.exe; the old one beside it
+        # is left, and the game skips it (another build's).
+        check(canon_embed.table_of(os.path.join(install, "gdl.exe")) == new_table,
+              "apply: the new gdl.exe carries the new build's gdl.canon")
+        check(sha(os.path.join(install, "gdl.canon")) == old_install["gdl.canon"],
+              "apply: the old install's loose gdl.canon is left as it was")
         check(not os.path.exists(os.path.join(install, "gdl.nro")), "apply: the Switch's gdl.nro isn't installed")
         check(not os.path.exists(os.path.join(install, release.WIN_ZIP)), "apply: the zip itself isn't left")
         check(os.path.exists(os.path.join(install, "gdl-launcher.exe.old")),
@@ -208,9 +240,26 @@ def main():
         p = run(exe, ["version"])
         check(p.returncode == 0 and not os.path.exists(os.path.join(install, "gdl-launcher.exe.old")),
               "the new launcher's start removes gdl-launcher.exe.old")
-        check(sorted(os.listdir(install)) == sorted(["gdl-launcher.exe", "gdl.exe", "LICENSE.txt", "gdl.ini",
+        check(sorted(os.listdir(install)) == sorted(["gdl-launcher.exe", "gdl.exe", "gdl.canon", "LICENSE.txt",
+                                                     "gdl.ini",
                                                      "saves", "data", "gdl-launcher.exe.keep"]),
               "the install holds only its files: " + ", ".join(sorted(os.listdir(install))))
+
+        if args.old_launcher:
+            # The same release, applied by a released launcher with its own
+            # (older) file list, as a player's 0.9.7 install updates.
+            old = os.path.join(work, "install-old")
+            write(os.path.join(old, "gdl-launcher.exe"), open(args.old_launcher, "rb").read())
+            write(os.path.join(old, "gdl.exe"), b"game 1.0.0\n")
+            write(os.path.join(old, "LICENSE.txt"), b"licence 1.0.0\n")
+            oexe = os.path.join(old, "gdl-launcher.exe")
+            p = run(oexe, ["update", "apply"], GDL_UPDATE_CURRENT="1.0.0", GDL_UPDATE_MODE="apply")
+            check(p.returncode == 0 and "updated to v1.1.0" in p.stdout,
+                  "old launcher: applies the release (no file off its list)")
+            check(sha(os.path.join(old, "gdl.exe")) == sha(os.path.join(pcsrc, "gdl.exe")) and
+                  canon_embed.table_of(os.path.join(old, "gdl.exe")) == new_table,
+                  "old launcher: installs the new gdl.exe with its gdl.canon inside")
+            check(not os.path.exists(os.path.join(old, "update")), "old launcher: the update folder is gone")
 
         if args.switch_apply:
             # gdl.nro's steps on a copy of the SD card's layout, the NRO
@@ -245,6 +294,8 @@ def main():
             check(p.returncode == 0 and "updated to v1.1.0" in p.stdout and
                   sha(nro) == sha(os.path.join(rel, "gdl.nro")), "Switch: gdl.nro replaced by the release's")
             check(sorted(os.listdir(sd)) == sd_names, "Switch: no .new, .old or .part left beside gdl.nro")
+            check(release.nro_romfs_files(nro).get(release.CANON) == b"canon 2\nanchor 1000\nbuild 1100\n",
+                  "Switch: the new gdl.nro carries its own gdl.canon in its romfs")
             check({p: sha(p) for p in sd_planted} == sd_before,
                   "Switch: env.txt, gdl.ini, saves, first-run data, disc and texture pack untouched")
 

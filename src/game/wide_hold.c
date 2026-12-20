@@ -14,8 +14,11 @@
  *
  * Particle systems keep the game's planes (MBDrawPsysTest decides whether
  * one emits, and emitting draws on the game's rand). The alpha this file
- * gives a fading enemy's nodes is put back after the frame is drawn, so
- * nothing the game reads changes. At 4:3 none of it runs. */
+ * gives a fading enemy's nodes is put back after the frame is drawn, and
+ * so is the distance fade the draw (MBSetupObject) works out for a faded
+ * node (flags 0x100400) that only the wide picture shows: the game reads
+ * node alpha (MBTreeGetAlpha), and a 4:3 console never works out that
+ * node's, so nothing the game reads changes (#14). At 4:3 none of it runs. */
 #include <math.h>
 #include <stdlib.h>
 
@@ -36,6 +39,7 @@ extern int frame_main;
 #define FADE_STEP 32    /* opacity per game frame: about 8 frames */
 #define NODE_ALPHA 0x200 /* the node flag MBTreeSetAlpha sets */
 #define AI_BARREL 0x12  /* move_logic18, the barrel carriers */
+#define DIST_FADE 0x100400 /* the node flags MBSetupObject fades by distance */
 
 static int drawing;              /* inside pbTreeTraverse with the wide planes */
 static float draw_s, draw_c;     /* the picture's side planes */
@@ -185,5 +189,15 @@ int gdl_wide_draw_visible(struct mbnode *node, float *center_w, float radius)
         return MBWorldSphereVisible(center_w, radius);
     if (nhidden && bsearch(&node, hidden, nhidden, sizeof hidden[0], cmp_ptr))
         return 0;
-    return gdl_sphere_clip_planes(center_w, radius, draw_s, draw_c) == 0;
+    if (gdl_sphere_clip_planes(center_w, radius, draw_s, draw_c) != 0)
+        return 0;
+    /* Drawn only because the picture is wide: MBSetupObject's distance
+     * fade for it is the draw's alone, put back after the frame. */
+    if ((node->flags & DIST_FADE) && nsaved < MAX_NODES && !MBWorldSphereVisible(center_w, radius)) {
+        saved[nsaved].node = node;
+        saved[nsaved].alpha = node->alpha;
+        saved[nsaved].flags = node->flags;
+        nsaved++;
+    }
+    return 1;
 }

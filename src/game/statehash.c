@@ -341,6 +341,15 @@ void gdl_statehash_spoil(void)
     players[0].atts.armor += 0.25f;
 }
 
+/* GDL_CANON_SPOIL (tests, canon.c): a change that lasts, where the armour
+ * above can be put back by the game the next frame: gold and health too. */
+void gdl_statehash_spoil_lasting(void)
+{
+    players[0].atts.armor += 0.25f;
+    players[0].gold += 7;
+    players[0].health -= 3.0f;
+}
+
 /* Each player's state, for netstate.c's bench report. */
 int gdl_statehash_player_states(int out[4])
 {

@@ -236,6 +236,33 @@ int main(int argc, char **argv)
     CHECK_EQ(gdl_vsync_next_vblank(100000, 133334, 16667), 116667);
     CHECK_EQ(gdl_vsync_next_vblank(100000, 105000, 16667), 105000);
     CHECK_EQ(gdl_vsync_next_vblank(100000, 90000, 0), 100000);
+    /* The next frame's start at 60 Hz (33.3 ms a frame). A frame end in
+     * the wait's lead, nothing having waited for the vblank (Android's
+     * render thread): a period after this frame's start, not now, so each
+     * frame is a whole period and not 30.3 ms (LU #6). */
+    CHECK_EQ(gdl_vsync_next_start_us(100000, 130333, 33333, 0), 133333);
+    CHECK_EQ(gdl_vsync_next_start_us(100000, 130333, 33333, 1), 133333);
+    /* A frame on time or up to a period late with GDL_INTERPOLATE: a
+     * period on; without it, from now (the swap waited for the vblank). */
+    CHECK_EQ(gdl_vsync_next_start_us(100000, 133400, 33333, 1), 133333);
+    CHECK_EQ(gdl_vsync_next_start_us(100000, 150000, 33333, 1), 133333);
+    CHECK_EQ(gdl_vsync_next_start_us(100000, 133400, 33333, 0), 133400);
+    /* Before the lead (a frame cut short), over two periods late, or no
+     * start yet: from now. */
+    CHECK_EQ(gdl_vsync_next_start_us(100000, 120000, 33333, 1), 120000);
+    CHECK_EQ(gdl_vsync_next_start_us(100000, 170000, 33333, 1), 170000);
+    CHECK_EQ(gdl_vsync_next_start_us(0, 130333, 33333, 1), 130333);
+    /* Frames that end in the lead, one after another, keep the period:
+     * 30 starts 33.3 ms apart, not 30.3. */
+    {
+        uint64_t start = 100000, end;
+        int k;
+        for (k = 0; k < 30; k++) {
+            end = start + 30333; /* the game's 34 ms wait, then no swap wait */
+            start = gdl_vsync_next_start_us(start, end > start ? end : start, 33333, 1);
+        }
+        CHECK_EQ(start, 100000 + 30 * 33333);
+    }
     /* Never back: monotonic over a frame and a long stall. */
     {
         uint64_t e, last = 0;

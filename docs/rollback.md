@@ -213,8 +213,9 @@ that went wrong runs its frames again from a state it knows was right.
 - **Giving up.** A hash that differs after that, a console with no
   checkpoint to go back to (one from before a load can't be restored, and
   one more than 200 frames back has no final pads left in the ring), or no
-  matching hash within 600 frames ends the session as before, with the
-  desync reports.
+  matching hash within 600 frames: the host copies its own game into that
+  console (docs/livecopy.md), and if that fails, every console goes back
+  to the host's lobby to start again.
 
 Two pc64 consoles on a LAN, the joiner's state spoiled at frame 3000
 (`GDL_NET_SPOIL`): resynced at 3061 from the checkpoint of 2954 (107

@@ -185,6 +185,38 @@ uint64_t gdl_vsync_game_us(uint64_t elapsed_us, uint64_t period_us)
     return gdl_vsync_game_lead_us(elapsed_us, period_us, VSYNC_LEAD_US);
 }
 
+/* When the next frame starts, this one ending now_us, started at
+ * start_us, under vsync with this period but no vblanks known.
+ *
+ * A frame end that came early, in the lead the game's wait leaves before
+ * the vblank (gdl_vsync_game_us), starts the next frame one period after
+ * this one: where the swap waits for that vblank (the PC) it ends there
+ * anyway, but where nothing waits for it (Android's render thread, whose
+ * swaps queue) every frame was the lead short: 30.3 ms, 33 game frames a
+ * second on a 60 Hz screen, and with GDL_INTERPOLATE two of every eleven
+ * frames' held pictures never shown, a jump three steps long three times a
+ * second (LU #6, an AYN Thor and a Galaxy S23, from 0.9.7). The next frame
+ * then starts in the lead's future; the tick count holds until then.
+ *
+ * With keep_period (GDL_INTERPOLATE, or the Switch's swaps that don't wait
+ * for the vblank), a frame end up to a period late does too: the
+ * in-between frame is drawn after the game's wait and before the frame-end
+ * swap, and on the Switch a swap doesn't wait for the vblank, so timing
+ * the next wait from now ran every frame that much long (36.5 ms in A1);
+ * and a frame of one to two periods counts as 34 ticks whatever its
+ * length, so a frame end that drifts late (A1 at 38.5 ms after a load)
+ * would stay late, with no swap there to pull it back. Anything else
+ * (over two periods late, no start yet) starts the next frame now. */
+uint64_t gdl_vsync_next_start_us(uint64_t start_us, uint64_t now_us, uint64_t period_us, int keep_period)
+{
+    uint64_t elapsed = now_us > start_us ? now_us - start_us : 0;
+
+    if (start_us && period_us && elapsed < 2 * period_us && elapsed + VSYNC_LEAD_US >= period_us &&
+        (keep_period || elapsed < period_us))
+        return start_us + period_us;
+    return now_us;
+}
+
 uint64_t gdl_vsync_next_vblank(uint64_t now_us, uint64_t vblank_us, uint64_t interval_us)
 {
     if (!interval_us)
@@ -352,21 +384,8 @@ void gdl_timer_frame(void)
             vblank_paced = 0;
             elapsed = now > vsync_start_us ? now - vsync_start_us : 0;
             vsync_game_us += gdl_vsync_game_us(elapsed, period);
-            /* GDL_INTERPOLATE: the in-between frame is drawn after the
-             * game's wait and before the frame-end swap, and on the Switch
-             * a swap doesn't wait for the vblank, so timing the next wait
-             * from now ran every frame that much long (36.5 ms in A1). The
-             * next frame starts one period after this one was due instead,
-             * unless it came over two periods late. The same on the Switch
-             * without it, should the vblanks go unseen: a frame of one to
-             * two periods counts as 34 ticks whatever its length, so a
-             * frame end that drifts late (A1 at 38.5 ms after a load) would
-             * stay late, with no swap there to pull it back. */
-            if ((gdl_config.interpolate || SWAP_NO_VBLANK) && vsync_start_us && elapsed < 2 * period &&
-                elapsed >= period)
-                vsync_start_us += period; /* never into the future: elapsed >= period */
-            else
-                vsync_start_us = now;
+            vsync_start_us = gdl_vsync_next_start_us(vsync_start_us, now, period,
+                                                     gdl_config.interpolate || SWAP_NO_VBLANK);
         }
         return;
     }

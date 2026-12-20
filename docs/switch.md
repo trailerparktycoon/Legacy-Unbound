@@ -51,8 +51,24 @@ cmake --build ~/repos/gdl-port/build/switch --parallel 4
 - On Linux or macOS drop that flag and the Python path; Ninja works too.
 - `python tools/ci.py` runs the same build (step `switch`, in
   `build/ci-switch`) whenever it finds devkitPro, and checks both NROs
-  have an NRO header and an AArch64 ELF. Without devkitPro the step says
-  `skipped`; `--no-switch` skips it on purpose.
+  have an NRO header and an AArch64 ELF. Without devkitPro it builds in
+  devkitPro's own Docker image (`devkitpro/devkita64`, pinned by digest
+  in ci.py's `SWITCH_IMAGE` and pulled the first time; arm64 and amd64), with the tree and its git folder mounted at the
+  same paths and the build run as your user, so it leaves no root-owned
+  files. That is how the Mac checks it in CI (`STEP_HOSTS`, with colima
+  as the Docker engine: `brew install colima docker`, `colima start`).
+  With neither the step says `skipped`; `--no-switch` skips it on purpose.
+  The PC still builds it with `python tools/ci.py --all-hosts`.
+- By hand in Docker, from the checkout:
+
+  ```sh
+  docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" \
+    devkitpro/devkita64 sh -c 'cmake -S . -B build/switch -G "Unix Makefiles" \
+    -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build build/switch --parallel 4'
+  ```
+
+  In a worktree also mount the main checkout's `.git` folder at its path.
 
 ## How it fits the platform layer
 

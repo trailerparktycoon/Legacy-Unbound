@@ -85,10 +85,15 @@ def read_report(path):
 
 
 def settings(name, pad, frames):
-    """The run's settings, the same on every platform."""
+    """The run's settings, the same on every platform. The picture too: the
+    original 4:3 (a Switch draws widescreen by default, a desktop window
+    as wide as it is) and the Xbox's button signs (the Switch's default is
+    its own), so a device's pictures compare with this machine's. No
+    crash-report prompt: a device keeps its crash files between runs, and
+    the prompt would take a start-screen script's presses (startsaves)."""
     return dict(GDL_FIXED_CLOCK="1", GDL_WATCHDOG="30", GDL_HEADLESS="1", SDL_AUDIODRIVER="dummy", GDL_MOVIES="0",
                 GDL_START_SCREEN="0", GDL_START_WAVE="0x100", GDL_WAITS_FREE="1", GDL_INTERPOLATE="0",
-                GDL_FRAMES=str(frames))
+                GDL_ASPECT="4:3", GDL_GLYPHS="xbox", GDL_REPORT_PROMPT="0", GDL_FRAMES=str(frames))
 
 
 def run_here(exe, disc, d, pad, frames, extra=None, log="gdl.log", report="gamecheck.txt"):
@@ -109,6 +114,8 @@ def run_here(exe, disc, d, pad, frames, extra=None, log="gdl.log", report="gamec
     for k in ("GDL_NO_DAMAGE", "GDL_DATA_VERIFY", "GDL_STATEHASH"):
         env.pop(k, None)
     env.update(extra or {})
+    for k in [k for k, v in env.items() if v is None]:  # extra's None: not set
+        del env[k]
     try:
         return subprocess.run([exe], cwd=d, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               timeout=300).returncode
@@ -116,17 +123,44 @@ def run_here(exe, disc, d, pad, frames, extra=None, log="gdl.log", report="gamec
         return None
 
 
-def run_android(d, pad, frames, extra=None):
+# android.py run --ext for every Android run: the game works in its external
+# files folder, read back with no run-as (a release APK; screentour_long.py
+# --ext, rc_check.py's long tour on the staged APK).
+ANDROID_EXT = False
+# A device runner (tools/scripts/devices.py, --device): every run that
+# would go to Android goes to it instead (the Switch, the Deck, an RG552).
+DEVICE = None
+
+
+def push(path):
+    """A file the game reads (a start-screen script) onto the device: the
+    path the game reads it by."""
+    if DEVICE is not None:
+        return DEVICE.push(path)
+    import android
+    android.adb("push", path, android.EXT + "/", capture=False)
+    return android.EXT + "/" + os.path.basename(path)
+
+
+def run_android(d, pad, frames, extra=None, fetch=()):
     """On the attached Android device or emulator (ANDROID_SERIAL), through
     android.py run with the APK installed and the disc pushed: 0 when the
     game ended at its frame limit (gdl.log's "stop: frame limit"), None
     when it hung. extra: more settings (a file one names by a bare name
-    comes back into d)."""
+    comes back into d). fetch: more files the run leaves to bring back
+    (the window's pictures)."""
+    if DEVICE is not None:  # the game's rules report too, as below
+        return DEVICE.run(d, pad, frames, dict({"GDL_GAMECHECK": "gamecheck.txt"}, **(extra or {})), fetch)
     cmd = [sys.executable, os.path.join(SCR, "android.py"), "run", "--out", d, "--timeout", "600",
            "--push", os.path.join(SCR, pad), "--env", "GDL_PAD_SCRIPT=$EXT/" + pad,
            "--env", "GDL_GAMECHECK=gamecheck.txt"]
     for k, v in dict(settings(None, pad, frames), **(extra or {})).items():
-        cmd += ["--env", "%s=%s" % (k, v)]
+        if v is not None:  # None: not set
+            cmd += ["--env", "%s=%s" % (k, v)]
+    for n in fetch:
+        cmd += ["--fetch", n]
+    if ANDROID_EXT:
+        cmd.append("--ext")
     out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
     with open(os.path.join(d, "android-run.txt"), "w") as f:
         f.write(out)
@@ -260,7 +294,14 @@ def main():
     ap.add_argument("--only", choices=[r[0] for r in RUNS])
     ap.add_argument("--no-damage", action="store_true",
                     help="the check's own check: idle and fight with GDL_NO_DAMAGE=1 must fail on player 1's damage")
+    ap.add_argument("--device", help="on another device instead (tools/scripts/devices.py: android:<serial>, "
+                    "android-ext, ssh:<host>, switch:<console>)")
     a = ap.parse_args()
+    if a.device:
+        import devices
+        global DEVICE
+        DEVICE = devices.use(a.device)  # this file runs as __main__: its own copy too
+        a.android = True  # every run through gamecheck.run_android, which hands it to the device
     a.work = os.path.abspath(a.work)  # the games run in their own folders
     if not a.android and not (a.exe and a.disc):
         ap.error("--exe and --disc, or --android")

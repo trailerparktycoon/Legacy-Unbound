@@ -1,0 +1,11 @@
+# Pad script for interp_pictures.py's menu run (format: docs/xapi.md): the
+# title menu opened with START at frame 200, the cursor down to Options at
+# 230 and back up to Start at 245 (in-between pictures 232 and 247 hold
+# the move), on the fixed clock.
+0 0 NONE
+200 0 START
++4 0 NONE
+230 0 DOWN
++4 0 NONE
+245 0 UP
++4 0 NONE

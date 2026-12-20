@@ -142,13 +142,41 @@ float ui_font_ascent(UiCanvas *c, int face, float size)
     return asc * px_scale(face, size);
 }
 
+static FILE *text_log(void)
+{
+    static FILE *f;
+    static int tried;
+
+    if (!tried) {
+        const char *path = getenv("GDL_UI_TEXTLOG");
+        tried = 1;
+        f = path && *path ? fopen(path, "wb") : NULL;
+    }
+    return f;
+}
+
+void ui_text_log_page(const char *name)
+{
+    FILE *f = text_log();
+
+    if (f) {
+        fprintf(f, "page %s\n", name);
+        fflush(f);
+    }
+}
+
 float ui_text_tracked(UiCanvas *c, int face, float size, float track, float x, float y, uint32_t color,
                       const char *s)
 {
     float px = size * c->scale;
     float pen = (x + c->ox) * c->scale;
     int base = (int)floorf((y + c->oy) * c->scale + 0.5f);
+    FILE *log = text_log();
 
+    if (log && *s) {
+        fprintf(log, "text %s\n", s);
+        fflush(log);
+    }
     while (*s) {
         const Glyph *g = glyph(face, next_cp(&s), px);
         if (g->mask)

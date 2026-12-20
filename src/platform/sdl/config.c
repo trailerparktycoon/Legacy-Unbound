@@ -10,6 +10,7 @@
 #include "gdl_platform.h"
 #include "gdl_portable.h"
 #include "gdl_server.h"
+#include "gdl_replace.h"
 
 #include <SDL.h>
 #include <ctype.h>
@@ -464,14 +465,8 @@ static int write_file(const char *path)
         fprintf(f, "%s = %s\n", s->key, values[i] ? values[i] : s->def);
     }
     ok = fclose(f) == 0;
-#ifdef _WIN32
-    ok = ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
-#else
-    /* POSIX rename replaces the old file; the Switch's SD card (newlib
-     * over FAT) refuses with EEXIST, so there the old one goes first. */
-    if (ok && rename(tmp, path) != 0)
-        ok = errno == EEXIST && remove(path) == 0 && rename(tmp, path) == 0;
-#endif
+    /* Over the old one, also on the Switch's SD card (gdl_replace.h). */
+    ok = ok && gdl_replace_file(tmp, path) == 0;
     if (!ok) {
         fprintf(stderr, "gdl: can't write settings to %s (%s)\n", path, strerror(errno));
         remove(tmp);

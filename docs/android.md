@@ -214,6 +214,17 @@ python3 tools/scripts/android.py push-disc          # assets/disc, or --disc <fo
 adb shell run-as org.legacyunbound.game cat files/gdl.log
 ```
 
+push-disc sends the disc as one tar stream (gzip over a real device's
+link, none to an emulator) that the device's own tar unpacks, instead of
+some 2,500 adb pushes; it writes the disc's digest beside it
+(`disc.manifest`), and `--sync` skips a device that already has this disc.
+`android.py uninstall` removes the app with its data and disc (the tools
+that replace a build signed another way: rc_check, the CI emulator). An
+emulator takes the whole disc in a few seconds. Moving the disc out of the
+app's folder and back across an uninstall was tried and dropped: on
+Android 11 and later that move is a copy, which stopped half way on the
+emulator and left the game with no disc.
+
 ## Test runs
 
 The intent's `env` extra sets the game's settings before it starts, as
@@ -428,6 +439,16 @@ touched, and it is shut down at the end, pass or fail. About 3 minutes
 warm (the boot about 15 to 50 s, the APK about a minute when little
 changed). On it:
 
+- **Cold starts** (`android_launch_loop.py -n 5`, about 15 s; the release
+  gate, `rc_check.py` step h, starts the staged release APK 25 times): the app
+  stopped (`am force-stop`) and started 5 times, logcat read 2.5 s after
+  each; any fdsan abort or fatal signal fails it, that start's logcat kept
+  in `build/android-ci/launch-loop/`. About one start in 40 once aborted
+  in main.c, where `freopen` over stdout left fd 1 free for a moment and
+  one of Android's threads took it ("fdsan: failed to exchange ownership
+  of file descriptor: fd 1 is owned by unique_fd"); the log now goes over
+  fds 1 and 2 with `dup2`, which never leaves them free. On its own,
+  `android_launch_loop.py --boot -n 100` boots the same emulator.
 - **Online features** (`netcheck.py --android`, docs/report.md "Tests"):
   the installed APK with `GDL_NETCHECK` sends a report, makes and redeems
   a one-off code, pushes, pulls, pairs and forgets a sync key, and checks

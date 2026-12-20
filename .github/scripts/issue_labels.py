@@ -13,8 +13,9 @@ Labels are only added, never taken away.
 - Platform: Windows to "platform: pc", Mac to "platform: mac", Linux and
   Steam Deck to "platform: linux-deck", Switch to "platform: switch",
   Android to "platform: android".
-- The Android device (bug form) or devices (online form) to
-  "device: <family>", such as "device: ayn-odin".
+- The Android devices (both forms pick several) to "device: <family>",
+  such as "device: ayn-odin"; the bug form's "Android device" and
+  "Platform" headings from before it picked several still count.
 - The bug form's area to "area: <area>" (not "other"); the online form's
   "LAN or online" to "area: lan" or "area: online".
 - "type: crash-report" when the game filled in source = crash-prompt.
@@ -87,12 +88,12 @@ def labels_for(body):
         if label not in want:
             want.append(label)
 
-    # The bug form's platform, or the online form's platforms (a list).
+    # The bug form's platforms, or the online form's (lists).
     for part in re.split(r"[,\n]", find(answers, "platform", "every player's platform", "platforms")):
         p = part.strip().strip("-* ").lower()
         if p in PLATFORMS:
             add(PLATFORMS[p])
-    # One device, or a list from the online form (choices have no commas).
+    # A list of devices (choices have no commas), or one from an older bug form.
     for part in re.split(r"[,\n]", find(answers, "android device")):
         p = part.strip().strip("-* ").lower()
         for start, label in DEVICES:
@@ -230,6 +231,10 @@ BUG_DEVICE = BUG_BARE.replace("Windows", "Android").replace(
 ONLINE_DEVICES = ONLINE.replace("Windows, Switch", "Android, Switch").replace(
     "### Every player's version", "### Android devices\n\nAYN Thor, Android TV or Google TV box, Nokia\n\n### Every player's version")
 
+BUG_DEVICES = BUG_BARE.replace("### Platform\n\nWindows", "### Platforms\n\nAndroid, Switch").replace(
+    "### Area", "### Android devices\n\nAYN Odin (Odin 2 / 2 Mini / 2 Portal / 3), AYN Thor, "
+    "Samsung Galaxy phone or tablet\n\n### Area")
+
 IDEA = """### The idea
 
 Let me pick the character's colour.
@@ -250,6 +255,9 @@ def self_test():
     check("bug, device", labels_for(BUG_DEVICE), ["platform: android", "device: ayn-odin", "needs-logs"])
     check("bug, no device", labels_for(BUG_DEVICE.replace("AYN Odin (Odin 2 / 2 Mini / 2 Portal / 3)", "_No response_")),
           ["platform: android", "needs-logs"])
+    check("bug, several devices", labels_for(BUG_DEVICES),
+          ["platform: android", "platform: switch", "device: ayn-odin", "device: ayn-thor", "device: samsung-galaxy",
+           "needs-logs"])
     check("online, devices", labels_for(ONLINE_DEVICES),
           ["platform: android", "platform: switch", "device: ayn-thor", "device: android-tv", "area: online"])
     check("online", labels_for(ONLINE), ["platform: pc", "platform: switch", "area: online"])

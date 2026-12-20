@@ -547,7 +547,9 @@ static int bot_pad(int port, unsigned long long frame, uint16_t *buttons, uint8_
     for (i = 0; i < NP; i++)
         if (players[i].index == port && players[i].state != 0)
             pp = &players[i];
-    if (!pp || pp->state != 1)
+    /* In play only: the shop, the menus and the select screen are the pad
+     * script's (a tour goes on through them after the bot's fight). */
+    if (!pp || pp->state != 1 || game_mode != 0x4010)
         return 0;
     if (b->frame == frame && frame != 0)
         goto out;

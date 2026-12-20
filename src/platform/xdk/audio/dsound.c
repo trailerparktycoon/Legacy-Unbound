@@ -3,6 +3,8 @@
  * reads takes the mixer lock. */
 #include "audio_internal.h"
 
+void gdl_watch_check(const char *where); /* xapi/file.c, GDL_READ_WATCH */
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -398,6 +400,7 @@ static void set_mix_bins(IDirectSoundBuffer *b, LPCDSMIXBINS bins, int volumes_o
 
 HRESULT WINAPI DirectSoundCreateBuffer(LPCDSBUFFERDESC pdsbd, LPDIRECTSOUNDBUFFER *ppBuffer)
 {
+    gdl_watch_check("DirectSoundCreateBuffer");
     IDirectSoundBuffer *b;
 
     if (!pdsbd || !ppBuffer)
@@ -412,7 +415,7 @@ HRESULT WINAPI DirectSoundCreateBuffer(LPCDSBUFFERDESC pdsbd, LPDIRECTSOUNDBUFFE
         return E_INVALIDARG;
     }
     if (pdsbd->dwBufferBytes) {
-        b->owned = (uint8_t *)gdl_xdk_calloc(1, pdsbd->dwBufferBytes);
+        b->owned = (uint8_t *)gdl_xdk_calloc_data(1, pdsbd->dwBufferBytes);
         if (!b->owned) {
             gdl_xdk_free(b);
             return E_OUTOFMEMORY;
@@ -446,11 +449,13 @@ HRESULT WINAPI IDirectSound_CreateSoundBuffer(LPDIRECTSOUND pDirectSound, LPCDSB
 
 ULONG WINAPI IDirectSoundBuffer_AddRef(LPDIRECTSOUNDBUFFER b)
 {
+    gdl_watch_check("IDirectSoundBuffer_AddRef");
     return b ? (ULONG)++b->refs : 0;
 }
 
 ULONG WINAPI IDirectSoundBuffer_Release(LPDIRECTSOUNDBUFFER b)
 {
+    gdl_watch_check("IDirectSoundBuffer_Release");
     LONG left;
 
     if (!b || b->refs <= 0)
@@ -486,6 +491,7 @@ static uint32_t bytes_to_frame(const IDirectSoundBuffer *b, DWORD bytes)
 
 HRESULT WINAPI IDirectSoundBuffer_GetStatus(LPDIRECTSOUNDBUFFER b, LPDWORD pdwStatus)
 {
+    gdl_watch_check("IDirectSoundBuffer_GetStatus");
     DWORD s = 0;
 
     if (!b || !pdwStatus)
@@ -501,6 +507,7 @@ HRESULT WINAPI IDirectSoundBuffer_GetStatus(LPDIRECTSOUNDBUFFER b, LPDWORD pdwSt
 HRESULT WINAPI IDirectSoundBuffer_GetCurrentPosition(LPDIRECTSOUNDBUFFER b, LPDWORD pdwPlayCursor,
                                                      LPDWORD pdwWriteCursor)
 {
+    gdl_watch_check("IDirectSoundBuffer_GetCurrentPosition");
     DWORD play, write;
 
     if (!b)
@@ -526,6 +533,7 @@ HRESULT WINAPI IDirectSoundBuffer_GetCurrentPosition(LPDIRECTSOUNDBUFFER b, LPDW
 HRESULT WINAPI IDirectSoundBuffer_Play(LPDIRECTSOUNDBUFFER b, DWORD dwReserved1, DWORD dwReserved2,
                                        DWORD dwFlags)
 {
+    gdl_watch_check("IDirectSoundBuffer_Play");
     (void)dwReserved1;
     (void)dwReserved2;
     if (!b)
@@ -591,6 +599,7 @@ HRESULT WINAPI IDirectSoundBuffer_Play(LPDIRECTSOUNDBUFFER b, DWORD dwReserved1,
 
 HRESULT WINAPI IDirectSoundBuffer_Stop(LPDIRECTSOUNDBUFFER b)
 {
+    gdl_watch_check("IDirectSoundBuffer_Stop");
     if (!b)
         return E_INVALIDARG;
     gdl_ds_lock();
@@ -617,6 +626,7 @@ HRESULT WINAPI IDirectSoundBuffer_Lock(LPDIRECTSOUNDBUFFER b, DWORD dwOffset, DW
                                        LPVOID *ppvAudioPtr1, LPDWORD pdwAudioBytes1, LPVOID *ppvAudioPtr2,
                                        LPDWORD pdwAudioBytes2, DWORD dwFlags)
 {
+    gdl_watch_check("IDirectSoundBuffer_Lock");
     DWORD first;
 
     if (!b || !ppvAudioPtr1 || !pdwAudioBytes1 || !b->data || !b->bytes)
@@ -642,6 +652,7 @@ HRESULT WINAPI IDirectSoundBuffer_Lock(LPDIRECTSOUNDBUFFER b, DWORD dwOffset, DW
 HRESULT WINAPI IDirectSoundBuffer_Unlock(LPDIRECTSOUNDBUFFER b, LPVOID pvAudioPtr1, DWORD dwAudioBytes1,
                                          LPVOID pvAudioPtr2, DWORD dwAudioBytes2)
 {
+    gdl_watch_check("IDirectSoundBuffer_Unlock");
     (void)pvAudioPtr1;
     (void)dwAudioBytes1;
     (void)pvAudioPtr2;
@@ -657,6 +668,7 @@ HRESULT WINAPI IDirectSoundBuffer_Unlock(LPDIRECTSOUNDBUFFER b, LPVOID pvAudioPt
 
 HRESULT WINAPI IDirectSoundBuffer_SetBufferData(LPDIRECTSOUNDBUFFER b, LPVOID pvBufferData, DWORD dwBufferBytes)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetBufferData");
     if (!b || (!pvBufferData && dwBufferBytes))
         return E_INVALIDARG;
     gdl_ds_lock();
@@ -696,6 +708,7 @@ static void apply_data(IDirectSoundBuffer *b, uint8_t *data, DWORD bytes)
 
 HRESULT WINAPI IDirectSoundBuffer_SetFormat(LPDIRECTSOUNDBUFFER b, LPCWAVEFORMATEX pwfxFormat)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetFormat");
     HRESULT hr = S_OK;
 
     if (!b)
@@ -711,6 +724,7 @@ HRESULT WINAPI IDirectSoundBuffer_SetFormat(LPDIRECTSOUNDBUFFER b, LPCWAVEFORMAT
 
 HRESULT WINAPI IDirectSoundBuffer_SetCurrentPosition(LPDIRECTSOUNDBUFFER b, DWORD dwPlayCursor)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetCurrentPosition");
     if (!b)
         return E_INVALIDARG;
     gdl_ds_lock();
@@ -748,6 +762,7 @@ static void apply_pos(IDirectSoundBuffer *b, DWORD bytes_pos)
 
 HRESULT WINAPI IDirectSoundBuffer_SetLoopRegion(LPDIRECTSOUNDBUFFER b, DWORD dwLoopStart, DWORD dwLoopLength)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetLoopRegion");
     if (!b)
         return E_INVALIDARG;
     gdl_ds_lock();
@@ -760,6 +775,7 @@ HRESULT WINAPI IDirectSoundBuffer_SetLoopRegion(LPDIRECTSOUNDBUFFER b, DWORD dwL
 
 HRESULT WINAPI IDirectSoundBuffer_SetVolume(LPDIRECTSOUNDBUFFER b, LONG lVolume)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetVolume");
     if (!b)
         return E_INVALIDARG;
     gdl_ds_lock();
@@ -771,6 +787,7 @@ HRESULT WINAPI IDirectSoundBuffer_SetVolume(LPDIRECTSOUNDBUFFER b, LONG lVolume)
 
 HRESULT WINAPI IDirectSoundBuffer_SetFrequency(LPDIRECTSOUNDBUFFER b, DWORD dwFrequency)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetFrequency");
     if (!b)
         return E_INVALIDARG;
     gdl_ds_lock();
@@ -782,6 +799,7 @@ HRESULT WINAPI IDirectSoundBuffer_SetFrequency(LPDIRECTSOUNDBUFFER b, DWORD dwFr
 
 HRESULT WINAPI IDirectSoundBuffer_SetPitch(LPDIRECTSOUNDBUFFER b, LONG lPitch)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetPitch");
     double f;
 
     if (!b)
@@ -799,6 +817,7 @@ HRESULT WINAPI IDirectSoundBuffer_SetPitch(LPDIRECTSOUNDBUFFER b, LONG lPitch)
 
 HRESULT WINAPI IDirectSoundBuffer_SetHeadroom(LPDIRECTSOUNDBUFFER b, DWORD dwHeadroom)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetHeadroom");
     if (!b)
         return E_INVALIDARG;
     gdl_ds_lock();
@@ -810,6 +829,7 @@ HRESULT WINAPI IDirectSoundBuffer_SetHeadroom(LPDIRECTSOUNDBUFFER b, DWORD dwHea
 
 HRESULT WINAPI IDirectSoundBuffer_SetMixBins(LPDIRECTSOUNDBUFFER b, LPCDSMIXBINS pMixBins)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetMixBins");
     if (!b)
         return E_INVALIDARG;
     gdl_ds_lock();
@@ -821,6 +841,7 @@ HRESULT WINAPI IDirectSoundBuffer_SetMixBins(LPDIRECTSOUNDBUFFER b, LPCDSMIXBINS
 
 HRESULT WINAPI IDirectSoundBuffer_SetMixBinVolumes(LPDIRECTSOUNDBUFFER b, LPCDSMIXBINS pMixBins)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetMixBinVolumes");
     if (!b)
         return E_INVALIDARG;
     gdl_ds_lock();
@@ -833,6 +854,7 @@ HRESULT WINAPI IDirectSoundBuffer_SetMixBinVolumes(LPDIRECTSOUNDBUFFER b, LPCDSM
 /* 3D: accepted and ignored until something needs it. */
 HRESULT WINAPI IDirectSoundBuffer_SetPosition(LPDIRECTSOUNDBUFFER b, FLOAT x, FLOAT y, FLOAT z, DWORD dwApply)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetPosition");
     (void)x;
     (void)y;
     (void)z;
@@ -842,6 +864,7 @@ HRESULT WINAPI IDirectSoundBuffer_SetPosition(LPDIRECTSOUNDBUFFER b, FLOAT x, FL
 
 HRESULT WINAPI IDirectSoundBuffer_SetVelocity(LPDIRECTSOUNDBUFFER b, FLOAT x, FLOAT y, FLOAT z, DWORD dwApply)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetVelocity");
     (void)x;
     (void)y;
     (void)z;
@@ -851,6 +874,7 @@ HRESULT WINAPI IDirectSoundBuffer_SetVelocity(LPDIRECTSOUNDBUFFER b, FLOAT x, FL
 
 HRESULT WINAPI IDirectSoundBuffer_SetAllParameters(LPDIRECTSOUNDBUFFER b, LPCDS3DBUFFER pds3db, DWORD dwApply)
 {
+    gdl_watch_check("IDirectSoundBuffer_SetAllParameters");
     (void)pds3db;
     (void)dwApply;
     return b ? S_OK : E_INVALIDARG;

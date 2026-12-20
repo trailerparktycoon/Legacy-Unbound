@@ -152,10 +152,71 @@ void gdl_gl_swap_end(unsigned was)
         GLF(BindFramebuffer)(GL_DRAW_FRAMEBUFFER, (GLuint)was);
 }
 
+/* GDL_SHOT_CELLS=1: the window saved as the screen tour's 80x60 cells
+ * (tools/scripts/screentour.py: interp_pictures' reduce to 320x240, from
+ * the game's 4:3 picture, then 4x4 averages), a PPM of 14 KB in place of
+ * the whole window: what a device's slow link (a Switch's sys-ftpd) brings
+ * back. The same integer sums as the Python, so its cells of this file and
+ * of the whole window are the same. px: RGB, rows bottom to top as GL
+ * reads them (bottom_up) or top to bottom. */
+void gdl_shot_cells(void *file, const unsigned char *px, int w, int h, int bottom_up)
+{
+    FILE *f = (FILE *)file;
+    enum { RW = 320, RH = 240, GW = 80, GH = 60 };
+    static unsigned char red[RW * RH * 3], cell[GW * GH * 3];
+    int cw, ch, x0, y0, cx, cy, i, j, c;
+
+    if (w * 3 > h * 4) {
+        cw = h * 4 / 3;
+        ch = h;
+    } else {
+        cw = w;
+        ch = w * 3 / 4;
+    }
+    x0 = (w - cw) / 2;
+    y0 = (h - ch) / 2;
+    for (cy = 0; cy < RH; cy++) {
+        int rows[2];
+        rows[0] = (int)((cy + 0.25) * ch / RH);
+        rows[1] = (int)((cy + 0.75) * ch / RH);
+        for (i = 0; i < 2; i++)
+            rows[i] = y0 + (rows[i] < ch - 1 ? rows[i] : ch - 1);
+        for (cx = 0; cx < RW; cx++) {
+            int cols[2], sum[3] = {0, 0, 0};
+            cols[0] = (int)((cx + 0.25) * cw / RW);
+            cols[1] = (int)((cx + 0.75) * cw / RW);
+            for (i = 0; i < 2; i++)
+                cols[i] = x0 + (cols[i] < cw - 1 ? cols[i] : cw - 1);
+            for (i = 0; i < 2; i++)
+                for (j = 0; j < 2; j++) {
+                    int row = bottom_up ? h - 1 - rows[i] : rows[i];
+                    const unsigned char *p = px + ((size_t)row * w + cols[j]) * 3;
+                    for (c = 0; c < 3; c++)
+                        sum[c] += p[c];
+                }
+            for (c = 0; c < 3; c++)
+                red[(cy * RW + cx) * 3 + c] = (unsigned char)(sum[c] >> 2);
+        }
+    }
+    for (cy = 0; cy < GH; cy++)
+        for (cx = 0; cx < GW; cx++) {
+            int sum[3] = {0, 0, 0};
+            for (i = 0; i < 4; i++)
+                for (j = 0; j < 4; j++)
+                    for (c = 0; c < 3; c++)
+                        sum[c] += red[((cy * 4 + i) * RW + cx * 4 + j) * 3 + c];
+            for (c = 0; c < 3; c++)
+                cell[(cy * GW + cx) * 3 + c] = (unsigned char)(sum[c] / 16);
+        }
+    fprintf(f, "P6\n%d %d\n255\n", GW, GH);
+    fwrite(cell, 1, sizeof cell, f);
+}
+
 int gdl_gl_save_window(const char *path, int width, int height)
 {
     unsigned char *px;
     FILE *f = NULL;
+    const char *cells = getenv("GDL_SHOT_CELLS");
     int y;
 
     if (!ready || width <= 0 || height <= 0)
@@ -165,7 +226,10 @@ int gdl_gl_save_window(const char *path, int width, int height)
         return -1;
     if (gdl_gl_read_window(px, width, height) == 0)
         f = fopen(path, "wb");
-    if (f) {
+    if (f && cells && *cells && *cells != '0') {
+        gdl_shot_cells(f, px, width, height, 1);
+        fclose(f);
+    } else if (f) {
         fprintf(f, "P6\n%d %d\n255\n", width, height);
         for (y = height - 1; y >= 0; y--)
             fwrite(px + (size_t)y * width * 3, 1, (size_t)width * 3, f);

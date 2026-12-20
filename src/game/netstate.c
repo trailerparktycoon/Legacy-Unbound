@@ -325,7 +325,9 @@ extern int nBlit; /* the draw's blit count (mb_blit_draw, pb_objregs; pb_tree re
 extern unsigned char lbl_00130498[]; /* g3dmain's render device: its render state flags first */
 int gdl_model_texbits(int i, unsigned char **p, unsigned *n); /* model_expand.c */
 void *gdl_model_texinfo_at(int i);                             /* model_expand.c */
-#define MAX_HOLES 64
+#define MAX_HOLES (64 + 256) /* the fixed ones, then the help text's words */
+
+int gdl_word_holes(uintptr_t *p, size_t *n, int max);
 
 static int holes(Hole *h)
 {
@@ -364,6 +366,13 @@ sound:
         h[n++] = (Hole){(uintptr_t)gBuf, 0x3F000};
     if (gdl_sound_blocks)
         h[n++] = (Hole){(uintptr_t)gdl_sound_blocks, (size_t)gdl_sound_blocks_len};
+    { /* the help text's swappable words (xapi/file.c): each console's own */
+        uintptr_t wa[256];
+        size_t wn[256];
+        int k = gdl_word_holes(wa, wn, MAX_HOLES - n < 256 ? MAX_HOLES - n : 256);
+        for (int i = 0; i < k; i++)
+            h[n++] = (Hole){wa[i], wn[i]};
+    }
     return n;
 }
 
@@ -481,6 +490,88 @@ static int in_hole(uintptr_t a)
         if (a >= (uintptr_t)keep.f[i] && a < (uintptr_t)keep.f[i] + sizeof(short))
             return 1;
     return unread(a);
+}
+
+/* canon.c (docs/livecopy.md): zeroes the bytes of buf, a copy of the
+ * game's [at, at + len), that a snapshot leaves out or the tests don't
+ * compare: the holes, the sound side's handles in the items (keep_take)
+ * and each loaded sound's lastplay. */
+void gdl_netstate_mask(unsigned char *buf, uintptr_t at, size_t len)
+{
+    Hole hs[MAX_HOLES];
+    int n = holes(hs);
+    uintptr_t end = at + len;
+
+    for (int i = 0; i < n; i++) {
+        uintptr_t s = hs[i].addr > at ? hs[i].addr : at;
+        uintptr_t e = hs[i].addr + hs[i].len < end ? hs[i].addr + hs[i].len : end;
+        if (s < e)
+            memset(buf + (s - at), 0, e - s);
+    }
+    keep_take();
+    for (int i = 0; i < keep.n; i++) {
+        uintptr_t a = (uintptr_t)keep.f[i];
+        if (a >= at && a + sizeof(short) <= end)
+            memset(buf + (a - at), 0, sizeof(short));
+    }
+    if (AudioData && AudioData->sounds) {
+        uintptr_t lo = (uintptr_t)AudioData->sounds;
+        for (uintptr_t a = lo + 0x18; unread(a) && a < end; a += 0x1C)
+            if (a >= at && a + 4 <= end)
+                memset(buf + (a - at), 0, 4);
+    }
+}
+
+/* canon.c: the holes now, as (address, length) pairs into a and n, for
+ * gdl_netstate_put_at: a restore that writes the game's memory piece by
+ * piece takes them first, since working them out reads that memory. */
+int gdl_netstate_hole_list(uintptr_t *a, size_t *n, int max)
+{
+    Hole hs[MAX_HOLES];
+    int k = holes(hs);
+    if (k > max)
+        k = max;
+    for (int i = 0; i < k; i++) {
+        a[i] = hs[i].addr;
+        n[i] = hs[i].len;
+    }
+    return k;
+}
+
+/* canon.c: puts len bytes back at dst, skipping the listed holes. */
+void gdl_netstate_put_at(void *dst, const void *src, size_t len, const uintptr_t *ha, const size_t *hn, int nh)
+{
+    uintptr_t at = (uintptr_t)dst;
+    size_t off = 0;
+
+    while (off < len) {
+        size_t next = len, skip_to = off;
+        for (int i = 0; i < nh; i++) {
+            uintptr_t s = ha[i], e = ha[i] + hn[i];
+            if (e <= at + off || s >= at + len)
+                continue;
+            if (s <= at + off) {
+                if (e - at > skip_to)
+                    skip_to = e - at;
+            } else if (s - at < next) {
+                next = s - at;
+            }
+        }
+        if (skip_to > off) {
+            off = skip_to;
+            continue;
+        }
+        memcpy((char *)dst + off, (const char *)src + off, next - off);
+        off = next;
+    }
+}
+
+void gdl_netstate_keep(int put)
+{
+    if (put)
+        keep_put();
+    else
+        keep_take();
 }
 
 int gdl_netstate_restore(const void *buf, size_t len)

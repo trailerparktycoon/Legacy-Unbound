@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NETW_PROTO 6
+#define NETW_PROTO 7
 #define NETW_MAX 1200    /* bytes a datagram may have: fits any path's MTU, tunnels and all */
 #define NETW_HEADER 15   /* "GDLN", proto, type, peer, key */
 #define NETW_PAD_BYTES 18
@@ -82,8 +82,32 @@ enum {
      * the host passes it on to the rest. Outside the game: it touches no
      * pad, frame or state. A build without it drops it as any type it
      * doesn't know. */
-    T_CHAT
+    T_CHAT,
+    /* The live copy (protocol 7; docs/rollback.md, "Live copy"): the host
+     * puts its game into a console whose game came apart from it. T_MERGED
+     * names the copy point (NETW_MERGED_COPY_BYTES at its end), so no
+     * console can run past it before it knows. At that frame's end the
+     * console being copied to sends the 8-byte hash of each 4 KB page of
+     * its canonical image (src/game/canon.c), the host sends what it needs
+     * to make the host's image (T_PAGES: a map of the host's pages, each
+     * the copied console's page with the same hash or one that follows,
+     * then those pages), both in NETW_CHUNK chunks that T_PAGEACK
+     * acknowledges (NETW_COPY_HEAD, then the bytes; the ack: the serial,
+     * the type acknowledged, the first chunk still wanted). T_COPYDONE:
+     * NETW_COPYDONE_BYTES, from a copied console its result, from any other
+     * that it waits at the copy point, and from the host the end, after
+     * which every console plays on. */
+    T_PAGEHASH, T_PAGES, T_PAGEACK, T_COPYDONE
 };
+/* T_MERGED's copy point: the copy's serial (0 none), the frame, the ports
+ * copied to (mask). */
+#define NETW_MERGED_COPY_BYTES (1 + 4 + 1)
+/* T_PAGEHASH and T_PAGES: the serial, the whole length, the chunk, then up
+ * to NETW_CHUNK bytes. */
+#define NETW_COPY_HEAD (1 + 4 + 4)
+/* The serial, what (NETW_COPY_*), the image's hash. */
+#define NETW_COPYDONE_BYTES (1 + 1 + 8)
+enum { NETW_COPY_OK = 1, NETW_COPY_FAILED, NETW_COPY_WAITING, NETW_COPY_LATE, NETW_COPY_RESUME };
 /* T_LATE: the session's first delay, its first players (mask), the start
  * saves' hash, rollback and its window, difficulty and multiplayer mode,
  * then the start saves' length within the saves sent. */
@@ -155,9 +179,11 @@ enum { NETW_REJECT_BUILD = 1, NETW_REJECT_FULL = 2, NETW_REJECT_PROTO = 3, NETW_
 #define NETW_NAME_WORDS 32
 void netw_room_name(unsigned a, unsigned b, unsigned n, char *out, size_t cap);
 /* T_BYE's reasons. LOBBY: the host ended the game and is back in its lobby
- * (the room kept), so the others can join again. */
+ * (the room kept), so the others can join again. REGROUP: the games came
+ * apart and no live copy brought them back: the host goes back to its
+ * lobby and every joiner joins it again by itself, no save written. */
 enum { NETW_BYE_LEFT = 1, NETW_BYE_HOST_ENDED, NETW_BYE_DESYNC, NETW_BYE_DROPPED, NETW_BYE_CANCEL, NETW_BYE_LOBBY,
-       NETW_BYE_REMOVED, NETW_BYE_HANDOVER };
+       NETW_BYE_REMOVED, NETW_BYE_HANDOVER, NETW_BYE_REGROUP };
 
 /* What comes after the header, at most. */
 /* ack, desync frame, lead, raise delay (low 4 bits; the high 4: the term,

@@ -318,7 +318,7 @@ add_dependencies(gdl_game_models gdl_gen)
 # through the decomp's headers, so it needs the generated include tree. The
 # bot (trailer_bot.c, GDL_BOT) and CI's game rules report (gamecheck.c,
 # GDL_GAMECHECK) read the same state.
-add_library(gdl_game_statehash STATIC statehash.c gamecheck.c trailer_bot.c netstate.c netstate_track.c netstate_wp.c rollback.c rollback_smooth.c)
+add_library(gdl_game_statehash STATIC statehash.c canon.c alpha_dump.c gamecheck.c screenlog.c trailer_bot.c netstate.c netstate_track.c netstate_wp.c rollback.c rollback_smooth.c)
 # The tracker also needs the port's code that writes the game's memory for
 # it: the pads and files it fills in (fakelib, g3d_pads, xapi), the model
 # setup.
@@ -614,6 +614,7 @@ if(TARGET gdl)
       set_source_files_properties(linux_crash.c DIRECTORY "${PROJECT_SOURCE_DIR}"
         PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE)
       set_source_files_properties(netstate_wp.c PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE)
+      set_source_files_properties(canon.c PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE) # dl_iterate_phdr
       target_link_libraries(gdl PRIVATE ${CMAKE_DL_LIBS} pthread)
     endif()
     set_source_files_properties("${GDL_STUBS_DIR}/datafill_table.c" PROPERTIES

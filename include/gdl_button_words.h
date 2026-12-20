@@ -46,6 +46,11 @@ int gdl_button_words_xbe(uint8_t *(*at)(void *ctx, uint32_t va, uint32_t n), voi
  * setting: the machine is what it is. Same checks and return as above. */
 int gdl_platform_words_xbe(uint8_t *(*at)(void *ctx, uint32_t va, uint32_t n), void *ctx);
 
+/* The i-th string slot the two calls above may rewrite (its game address
+ * and bytes), changed or not: 0 past the last. Machines with other words
+ * differ there, so a live copy (canon.c) keeps each machine's own. */
+int gdl_words_slot(unsigned i, uint32_t *va, uint32_t *len);
+
 #ifdef __cplusplus
 }
 #endif

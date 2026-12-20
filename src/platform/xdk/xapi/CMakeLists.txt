@@ -107,7 +107,11 @@ set_tests_properties(xapi_pad_remap PROPERTIES ENVIRONMENT
   "GDL_HEADLESS=1;SDL_AUDIODRIVER=dummy;GDL_PAD_SCRIPT_RAW=1;GDL_PAD2_BUTTONS=a=y;GDL_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/test_remap.ini")
 # Face buttons by position, through the game's own start-up and live pads: a
 # virtual Switch Pro Controller and an Xbox pad (tests/test_pad_position.c).
-# Pads plugged into the machine are left out.
+# Pads plugged into the machine are left out: every backend that reads a
+# real pad is off (XInput, DirectInput, Raw Input and WGI on Windows, IOKit
+# and MFi on the Mac, HIDAPI), so only SDL's virtual driver is left, and the
+# list of game controllers lets only the two test ids through. A real Xbox
+# One pad (the same 045e:02ea) plugged into the PC became player 1 before.
 if(NOT NINTENDO_SWITCH AND NOT ANDROID)
   add_executable(xapi_pad_position tests/test_pad_position.c)
   gdl_target_defaults(xapi_pad_position)
@@ -116,7 +120,7 @@ if(NOT NINTENDO_SWITCH AND NOT ANDROID)
   foreach(kind switch xbox)
     add_test(NAME xapi_pad_position_${kind} COMMAND xapi_pad_position ${kind})
     set_tests_properties(xapi_pad_position_${kind} PROPERTIES ENVIRONMENT
-      "GDL_HEADLESS=1;SDL_AUDIODRIVER=dummy;SDL_VIDEODRIVER=dummy;GDL_GLYPHS=auto;GDL_VPAD=${CMAKE_CURRENT_SOURCE_DIR}/tests/vpad_none.txt;SDL_JOYSTICK_HIDAPI=0;SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x057e/0x2009,0x045e/0x02ea")
+      "GDL_HEADLESS=1;SDL_AUDIODRIVER=dummy;SDL_VIDEODRIVER=dummy;GDL_GLYPHS=auto;GDL_VPAD=${CMAKE_CURRENT_SOURCE_DIR}/tests/vpad_none.txt;SDL_JOYSTICK_HIDAPI=0;SDL_XINPUT_ENABLED=0;SDL_DIRECTINPUT_ENABLED=0;SDL_JOYSTICK_RAWINPUT=0;SDL_JOYSTICK_WGI=0;SDL_JOYSTICK_IOKIT=0;SDL_JOYSTICK_MFI=0;SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x057e/0x2009,0x045e/0x02ea")
   endforeach()
 endif()
 add_executable(xapi_file tests/test_file.c)

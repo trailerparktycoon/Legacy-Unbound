@@ -894,6 +894,48 @@ def aliased_stubs(data, defined, by_c):
     return out
 
 
+# A C++ global variable's name as cl mangles it: ?name@@3 and its type.
+MSVC_CXX_VAR = re.compile(r"^\?([A-Za-z_][A-Za-z_0-9]*)@@3")
+
+
+def mangled_c_splits(game):
+    """MSVC only: variables a C++ unit defines with C++ linkage (cl mangles
+    them, ?HILITE_FRAC@@3MA) while another unit reads them by their plain C
+    name (extern "C"), which no game object defines. GCC and clang don't
+    mangle variables, so there the two meet; under cl the C name would get
+    a zero-filled stub here, and the reader would see 0 forever (gdl-decomp
+    mb_blit.6.cpp's HILITE_ statics: the menu frames' sweep was off on
+    Windows only). [(name, mangled, readers)]."""
+    defined, mangled, used = set(), {}, {}
+    for member, (d, u) in game.items():
+        defined |= d
+        for n in d:
+            m = MSVC_CXX_VAR.match(n)
+            if m:
+                mangled.setdefault(m.group(1), n)
+        for n in u:
+            used.setdefault(n, set()).add(member)
+    return sorted((n, mangled[n], sorted(used[n])) for n in used
+                  if n in mangled and n not in defined and "_" + n not in defined)
+
+
+def self_test():
+    fails = []
+    game = {"mb_blit.6.obj": ({"?HILITE_FRAC@@3MA", "?k@@3HA", "BlitInstanceList", "?Draw@@YAXXZ"}, set()),
+            "mb_blit_draw.obj": ({"DrawBlit"}, {"HILITE_FRAC", "BlitInstanceList", "Draw"}),
+            "other.obj": ({"k"}, {"k"})}
+    got = mangled_c_splits(game)
+    if got != [("HILITE_FRAC", "?HILITE_FRAC@@3MA", ["mb_blit_draw.obj"])]:
+        fails.append("split: %s" % got)
+    game["mb_blit.6.obj"][0].add("HILITE_FRAC")   # extern "C": both names meet
+    if mangled_c_splits(game):
+        fails.append("a C-linkage definition still counted as a split")
+    for f in fails:
+        print("FAIL " + f)
+    print("switch_stubs self-test: " + ("FAIL" if fails else "PASS"))
+    return 1 if fails else 0
+
+
 def cmd_link(a):
     os.makedirs(a.out, exist_ok=True)
     syms = load_symbols(SYMBOLS)
@@ -919,6 +961,14 @@ def cmd_link(a):
     # such as gdl-decomp #207's src/common/lbl_00BEB238.c, unguarded), the
     # game's copy takes the name, the stub and its size check are skipped
     # silently, and the code overruns it on 64-bit.
+    if msvc:
+        split = mangled_c_splits(game)
+        for n, mangled, readers in split:
+            print(f"switch_stubs: {n} is defined only as C++ {mangled} but read by its C name in "
+                  f"{', '.join(readers)}", file=sys.stderr)
+        if split:
+            fail(f"{len(split)} variables defined with C++ linkage and read by their C name; under cl "
+                 "the readers would get a stub, not the variable: put the definitions in extern \"C\"")
     owned = set(read_data_overrides())
     clash = sorted((n, m) for m, (d, _) in game.items() for n in owned
                    if n in d or "_" + n in d)
@@ -1458,6 +1508,8 @@ def summary(entries, have_boot, have_refs, lifted):
 
 
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        sys.exit(self_test())
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     lk = sub.add_parser("link")

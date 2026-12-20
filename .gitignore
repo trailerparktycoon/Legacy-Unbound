@@ -41,6 +41,7 @@ tools/**
 !tools/ci.py
 !tools/ci_status.py
 !tools/ci_runner.py
+!tools/heavy_lock.py
 !tools/ci_contexts.txt
 !tools/publish/
 !tools/publish/**
@@ -89,3 +90,6 @@ android/local.properties
 *.apk
 *.aab
 *.so
+
+# tools/scripts/devices.py: the LAN devices' addresses and keys (never committed)
+tools/scripts/devices.env

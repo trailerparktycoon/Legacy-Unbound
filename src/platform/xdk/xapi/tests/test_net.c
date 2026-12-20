@@ -13,7 +13,7 @@ static void header_bytes(void)
 {
     NetBuf o, i;
     NetHeader h;
-    static const unsigned char want[NETW_HEADER] = {'G', 'D', 'L', 'N', 6, T_MERGED, 3,
+    static const unsigned char want[NETW_HEADER] = {'G', 'D', 'L', 'N', 7, T_MERGED, 3,
                                                     0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01};
 
     memset(&o, 0, sizeof(o));
@@ -22,7 +22,7 @@ static void header_bytes(void)
     CHECK(memcmp(o.b, want, sizeof(want)) == 0);
     netw_p32(&o, 0xDEADBEEFu);
     CHECK_EQ(netw_parse(&i, o.b, o.n, &h), 1);
-    CHECK_EQ(h.proto, 6);
+    CHECK_EQ(h.proto, 7);
     CHECK_EQ(h.type, T_MERGED);
     CHECK_EQ(h.peer, 3);
     CHECK(h.key == 0x0102030405060708ull);
@@ -47,13 +47,14 @@ static void not_ours(void)
     unsigned char p2[20] = {'G', 'D', 'L', 'N', 2, T_FIND};
     unsigned char p4[20] = {'G', 'D', 'L', 'N', 4, T_FIND};
     unsigned char p5[20] = {'G', 'D', 'L', 'N', 5, T_FIND};
-    unsigned char p7[20] = {'G', 'D', 'L', 'N', 7, T_FIND};
-    unsigned char junk[20] = {'X', 'D', 'L', 'N', 6, T_FIND};
-    unsigned char shortp[14] = {'G', 'D', 'L', 'N', 6, T_FIND};
+    unsigned char p6[20] = {'G', 'D', 'L', 'N', 6, T_FIND};
+    unsigned char p8[20] = {'G', 'D', 'L', 'N', 8, T_FIND};
+    unsigned char junk[20] = {'X', 'D', 'L', 'N', 7, T_FIND};
+    unsigned char shortp[14] = {'G', 'D', 'L', 'N', 7, T_FIND};
 
     /* Protocol 1 (the 32-bit session, no peer), 2 (before rollback's
      * window was agreed), 4 (before host migration), 5 (before joining
-     * mid-game) and a newer one: -1, with the
+     * mid-game), 6 (before the live copy) and a newer one: -1, with the
      * protocol and type to answer by. */
     CHECK_EQ(netw_parse(&i, p1, sizeof(p1), &h), -1);
     CHECK_EQ(h.proto, 1);
@@ -64,8 +65,10 @@ static void not_ours(void)
     CHECK_EQ(h.proto, 4);
     CHECK_EQ(netw_parse(&i, p5, sizeof(p5), &h), -1);
     CHECK_EQ(h.proto, 5);
-    CHECK_EQ(netw_parse(&i, p7, sizeof(p7), &h), -1);
-    CHECK_EQ(h.proto, 7);
+    CHECK_EQ(netw_parse(&i, p6, sizeof(p6), &h), -1);
+    CHECK_EQ(h.proto, 6);
+    CHECK_EQ(netw_parse(&i, p8, sizeof(p8), &h), -1);
+    CHECK_EQ(h.proto, 8);
     /* Not "GDLN", or cut short: dropped. */
     CHECK_EQ(netw_parse(&i, junk, sizeof(junk), &h), 0);
     CHECK_EQ(netw_parse(&i, shortp, sizeof(shortp), &h), 0);
@@ -236,7 +239,7 @@ static void lobby_packets(void)
     CHECK_EQ(o.full, 0);
     CHECK_EQ(T_CHARSACK, 19);
     CHECK_EQ(T_PEERPADS, 20);
-    CHECK_EQ(NETW_PROTO, 6);
+    CHECK_EQ(NETW_PROTO, 7);
     CHECK_EQ(T_MIGRATE, 21);
     CHECK_EQ(NETW_BYE_HANDOVER, 8);
     netw_header(&o, T_PEERPADS, 1, 1);
@@ -515,6 +518,25 @@ static void chat_packet(void)
     CHECK(T_CHAT > T_SEATACK); /* the older types keep their numbers */
 }
 
+/* The live copy's packets (protocol 7): a full chunk fits through the
+ * server, and the older types keep their numbers. */
+static void copy_packets(void)
+{
+    NetBuf o;
+
+    CHECK_EQ(T_CHAT, 28);
+    CHECK_EQ(T_PAGEHASH, 29);
+    CHECK_EQ(T_COPYDONE, 32);
+    CHECK_EQ(NETW_BYE_REGROUP, 9);
+    memset(&o, 0, sizeof(o));
+    netw_header(&o, T_PAGES, 0, 42);
+    o.lim = NETW_MAX - NETW_RELAY_PREFIX;
+    for (int i = 0; i < NETW_COPY_HEAD + NETW_CHUNK; i++)
+        netw_p8(&o, 0);
+    CHECK(!o.full);
+    CHECK_EQ(NETW_CHUNK % 8, 0); /* a chunk of page hashes holds whole hashes */
+}
+
 int main(void)
 {
     sim();
@@ -528,5 +550,6 @@ int main(void)
     size_cap();
     quick_chat();
     chat_packet();
+    copy_packets();
     return check_result("xapi_net");
 }

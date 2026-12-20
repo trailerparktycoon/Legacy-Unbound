@@ -3,6 +3,7 @@
 #ifndef GDL_PLATFORM_H
 #define GDL_PLATFORM_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -169,6 +170,9 @@ void gdl_platform_mid_frame(void);
  * the sum and the worst of the times between them (us) and how many of
  * those were over 25 ms (a picture missed at 60 fps); clears them. */
 unsigned gdl_platform_picture_stats(uint64_t *sum_us, uint64_t *worst_us, unsigned *over);
+/* The display's refresh rate for the log: SDL's, or on Android the
+ * display's now and what the game asked of it at the start. */
+void gdl_platform_display_line(char *out, size_t size);
 extern void (*gdl_frame_hook)(void);
 /* Set by the game builds (src/game/entry.c), whose own loop never calls
  * gdl_platform_poll: the frame end pumps the events then, so pads, the
@@ -207,6 +211,10 @@ void gdl_gl_begin_frame(int width, int height);
 int gdl_gl_save_window(const char *path, int width, int height);
 /* The same as RGB bytes, bottom row first. 0 on success. */
 int gdl_gl_read_window(void *rgb, int width, int height);
+/* GDL_SHOT_CELLS's picture: the screen tour's 80x60 cells of an RGB
+ * picture written to file (a FILE *) as a PPM (gl.c; bottom_up: rows as GL
+ * reads them). */
+void gdl_shot_cells(void *file, const unsigned char *px, int w, int h, int bottom_up);
 /* Around SDL_GL_SwapWindow: the window's framebuffer bound for drawing,
  * then the one that was. Apple's GL shows black for a swap made with a
  * framebuffer object bound for drawing. */
@@ -362,6 +370,12 @@ uint64_t gdl_held_due_us(uint64_t end_us, uint64_t sent_us, uint64_t period_us);
 uint64_t gdl_vsync_game_us(uint64_t elapsed_us, uint64_t period_us);
 /* The same with the wait ending lead_us before the vblank. */
 uint64_t gdl_vsync_game_lead_us(uint64_t elapsed_us, uint64_t period_us, uint64_t lead_us);
+/* timer: when the next frame starts on the live clock under vsync with no
+ * vblanks known, the frame that started at start_us ending at now_us: a
+ * period after start_us when it ended in the wait's lead before the
+ * vblank (nothing waited for it: Android), or with keep_period up to a
+ * period late; else now_us. */
+uint64_t gdl_vsync_next_start_us(uint64_t start_us, uint64_t now_us, uint64_t period_us, int keep_period);
 /* The first vblank after now_us on the grid of vblank_us plus whole
  * intervals (interval 0: now_us). */
 uint64_t gdl_vsync_next_vblank(uint64_t now_us, uint64_t vblank_us, uint64_t interval_us);

@@ -113,6 +113,21 @@ int gdl_report_pack(const GdlReport *r, unsigned char **out, size_t *n);
 int gdl_report_gzip(const unsigned char *data, size_t n, unsigned char **out, size_t *outn);
 uint32_t gdl_report_crc32(const unsigned char *data, size_t n);
 
+/* ---- a desync's inputs (report_inputs.c, docs/netplay.md "A desync report") ---- */
+
+#define GDL_REPORT_INPUTS_BEGIN "-----BEGIN INPUTS-----"
+#define GDL_REPORT_INPUTS_END "-----END INPUTS-----"
+/* The block's base64 at most; a longer log goes beside the dump as
+ * <dump without .txt>.gdll, which no report takes. */
+#define GDL_REPORT_INPUTS_MAX (256u << 10)
+
+/* Appends the session's log (a GDLL file's bytes, frames first to last)
+ * to the desync dump at path: the inputs block, or with gdll NULL
+ * "inputs: none (<none_why>)". said gets a line for the log. 0 on
+ * success. */
+int gdl_report_inputs_append(const char *dump, const unsigned char *gdll, size_t n, uint32_t first, uint32_t last,
+                             const char *none_why, char *said, size_t saidn);
+
 /* Saves a bundle as legacy-unbound-report-<UTC time>.lur in dir; the path
  * into path. 0 on success. */
 int gdl_report_save(const unsigned char *bundle, size_t n, const char *dir, char *path, size_t pathsz);

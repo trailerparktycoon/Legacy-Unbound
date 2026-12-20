@@ -1173,6 +1173,7 @@ static struct {
     SDL_atomic_t pack;    /* 1 once HD.pack is open (the helper may use it) */
     SDL_atomic_t posted;  /* uploads posted (main thread) */
     SDL_atomic_t bytes;   /* read ahead, not yet freed */
+    SDL_atomic_t quit;    /* gdl_glb_stop */
     uint32_t next;        /* the main thread's next upload number */
 } PFQ;
 
@@ -2707,6 +2708,8 @@ static int pf_main(void *arg)
         const GdlTexture *t;
         uint32_t palette[256];
         size_t need;
+        if (SDL_AtomicGet(&PFQ.quit))
+            break;
         if ((uint32_t)SDL_AtomicGet(&PFQ.posted) == n) {
             SDL_SemWait(PFQ.go);
             continue;
@@ -2739,7 +2742,7 @@ static int pf_main(void *arg)
                 e = gdl_texpack_find(HD.pack, sl->key);
                 if (e && e->levels >= 1 && e->levels <= 16) {
                     while ((uint32_t)SDL_AtomicGet(&PFQ.bytes) + e->size > PF_MAX_BYTES &&
-                           SDL_AtomicGet(&PFQ.bytes) > 0)
+                           SDL_AtomicGet(&PFQ.bytes) > 0 && !SDL_AtomicGet(&PFQ.quit))
                         SDL_Delay(1); /* the render thread frees as it uploads */
                     sl->buf = (unsigned char *)malloc(e->size);
                     if (sl->buf && hd_pack_read(e, sl->buf) != 0) {
@@ -2770,13 +2773,26 @@ static int pf_on(void)
             if (PFQ.go && PFQ.rd)
                 PFQ.th = SDL_CreateThread(pf_main, "gdl hd read", NULL);
             if (PFQ.th) {
-                SDL_DetachThread(PFQ.th);
                 PFQ.state = 1;
                 printf("gdl: hd textures: a helper thread reads the pack ahead of the uploads\n");
             }
         }
     }
     return PFQ.state > 0;
+}
+
+/* At the end, once the render thread is joined (gdl_rt_stop): the helper
+ * stops and is joined too, so no thread outlives the game (the Switch's
+ * NRO). */
+void gdl_glb_stop(void)
+{
+    if (PFQ.state <= 0)
+        return;
+    SDL_AtomicSet(&PFQ.quit, 1);
+    SDL_SemPost(PFQ.go);
+    SDL_WaitThread(PFQ.th, NULL);
+    PFQ.th = NULL;
+    PFQ.state = -1;
 }
 
 /* The main thread, posting upload c: a slot, if the one due is free. */

@@ -92,6 +92,38 @@ exports the same `CURL_OPENSSL_4` symbols as Ubuntu's. For a release,
 `tools/release.py --linux-tarball ~/gdl-linux/dist/legacy-unbound-linux-x86_64.tar.gz
 --linux-dir ~/gdl-linux/build-deck` adds the tarball (docs/updater.md).
 
+### Built in Docker (the Mac)
+
+`tools/scripts/linux_docker.py` runs that same recipe in an Ubuntu 24.04
+amd64 container, on any machine with Docker. On the Mac that is colima with
+Rosetta (`brew install colima docker`, `colima start --vm-type vz
+--vz-rosetta`), and that is where the release's tarball is built:
+
+```sh
+python3 tools/scripts/linux_docker.py build --version X     # the tarball
+python3 tools/scripts/linux_docker.py check --fight-hash <hex> --screen-tour <hex>
+```
+
+`build` makes the image the first time (compilers, CMake, Ninja, git,
+Mesa's software GL, a capstone venv), runs `linux_sysroot.py --configure`,
+builds `gdl_gen` then the rest, and runs `package_linux.py`. The sysroot
+and the build live in a Docker volume of the checkout's own (a Linux
+filesystem; the Mac's is case-insensitive). The tarball is copied out to
+`build/linux-docker/dist/`, and `CMakeCache.txt` with the unstripped `gdl`
+and `gdl-launcher` to `build/linux-docker/linux-dir/` for `release.py
+--linux-dir`. The checkout is mounted at its own path, so the netplay build
+id is the same as a native build's, and everything runs as your user. It
+takes the machine's heavy-job lock. On the Mac a first build takes about
+6 minutes and a rebuild with nothing changed about 10 seconds;
+`linux_docker.py clean` drops the volume (about 700 MB).
+
+`check` runs CI's game checks on that build in the container with the
+player's disc: the same fight (`fighthash.py`) and the screen tour, whose
+digests must equal the ones the PC and the Mac post in their CI statuses
+for the same commit (pass them to compare), then ci.py's
+`livecopy_check` and `regroup_check`. Pictures are drawn with Mesa's
+llvmpipe on SDL's offscreen driver.
+
 ## The folder build
 
 ```sh

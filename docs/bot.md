@@ -1,7 +1,9 @@
 # GDL_BOT: a player bot for recorded runs
 
 `GDL_BOT=<ports>` (for example `0123`) hands those pad ports to a simple bot
-(`src/game/trailer_bot.c`) once each port's player is in the game. Until
+(`src/game/trailer_bot.c`) once each port's player is in the game, in play
+only (`game_mode` 0x4010): in the shop, the menus and the select screen the
+pad script or the controller drives the port again. Until
 then, the pad script or the controller drives the port as usual, so a
 script can take the players through the title, names and characters (and
 `GDL_START_WAVE` can put them in a level) before the bot takes over. It is

@@ -1,5 +1,6 @@
 /* Cross-save's codes, state and decision (gdl_sync.h); no network. The
  * requests are tested against a local service by tools/scripts/sync_e2e.py. */
+#include "gdl_replace.h"
 #include "gdl_sync.h"
 
 #include <stdio.h>
@@ -14,6 +15,18 @@ static int failures;
             failures++;                                                                                              \
         }                                                                                                            \
     } while (0)
+
+/* A rename that won't replace a file that exists, as the Switch's SD card
+ * (newlib over FAT, EEXIST). */
+static int no_replace(const char *from, const char *to)
+{
+    FILE *f = fopen(to, "rb");
+    if (f) {
+        fclose(f);
+        return -1;
+    }
+    return rename(from, to);
+}
 
 int main(int argc, char **argv)
 {
@@ -45,6 +58,47 @@ int main(int argc, char **argv)
     CHECK(gdl_sync_state_save(dir, &st) == 0);
     gdl_sync_state_load(dir, &got);
     CHECK(got.rev == 7 && got.hash == 0x1234abcdul);
+    /* ... again over the last one, as every sync after a device's first
+     * does: with a rename that won't replace it too (the Switch). This
+     * was the 0.9.8 device check's "A's exit: Another device changed these
+     * saves": the state stayed at its first revision, so pushes were
+     * refused as stale. */
+    st.rev = 8;
+    CHECK(gdl_sync_state_save(dir, &st) == 0);
+    gdl_sync_state_load(dir, &got);
+    CHECK(got.rev == 8);
+    for (long long r = 9; r < 12; r++) {
+        st.rev = r;
+        CHECK(gdl_sync_state_save_with(dir, &st, no_replace) == 0);
+        gdl_sync_state_load(dir, &got);
+        CHECK(got.rev == r && got.hash == 0x1234abcdul);
+    }
+    {
+        char p[1100], t[1110];
+        FILE *f;
+        snprintf(p, sizeof p, "%s/replace-test.txt", dir);
+        snprintf(t, sizeof t, "%s.tmp", p);
+        for (int i = 0; i < 2; i++) {
+            f = fopen(t, "w");
+            CHECK(f != NULL);
+            if (f) {
+                fprintf(f, "%d", i);
+                fclose(f);
+            }
+            CHECK(gdl_replace_with(t, p, no_replace) == 0);
+            f = fopen(p, "r");
+            CHECK(f && fgetc(f) == '0' + i);
+            if (f)
+                fclose(f);
+        }
+        CHECK(gdl_replace_with(t, p, no_replace) == -1); /* no tmp: p stays */
+        f = fopen(p, "r");
+        CHECK(f != NULL);
+        if (f)
+            fclose(f);
+        remove(p);
+    }
+    st.rev = 7;
     gdl_sync_state_load("no-such-folder-here", &got);
     CHECK(got.rev == 0 && got.hash == 0);
 

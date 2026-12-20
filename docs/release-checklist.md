@@ -4,6 +4,11 @@ What no machine checks for a release (docs/release.md has the rest:
 building, staging, then `tools/rc_check.py` on the PC and the Mac). Every
 release goes through all of it, hotfixes included.
 
+Some checks run lighter on every PR and in full only in the gate: CI on a
+PR starts the Android app cold 5 times; `rc_check.py` on the Mac starts the
+staged release APK 25 times (step h), for the rare start-up crash. Run the
+gate on the Mac with `--disc` so that part runs.
+
 ## Before the export: the docs
 
 Every release reviews and updates the docs for everything it changes,
@@ -45,11 +50,20 @@ online and on LAN with the previous one.>
 
 ## Bug fixes
 - <What was wrong, and that it's fixed.> Thanks @name for reporting.
+
+## Coming next
+- **<What's next.>** <What I'm working on that isn't in this release.>
 ```
 
 - [ ] **Credit beside the item**: "Thanks @name for reporting" for whoever
   reported it in a public GitHub issue, "Contributed by @name" for an
   outside contributor's pull request.
+- [ ] **Explain the choices**: when a fix picks one way of solving a
+  problem over another (for example how a desync recovers), say what it
+  does, why, and what was left for later.
+- [ ] **Coming next**: what I'm working on next that isn't in this
+  release: problems still open and features under way. Leave out anything
+  not started or not decided.
 - [ ] **Never credit a private report**: nobody who used Report a problem is
   named or hinted at.
 - [ ] **First person singular**: "I", never "we" or "us".
@@ -75,6 +89,14 @@ device each is enough.
 - [ ] **A lid or cover sleep (an Ayn-style handheld or a laptop), if one is
   at hand:** close it while playing, open it: the picture and sound come
   back.
+- [ ] **Optional, a glance at the contact sheet:** `rc_check.py --disc`
+  writes `build/rc-check/sheet-<version>-<machine>/index.html` on each
+  machine, with every screen of the short and long screen tours side by
+  side per platform (this machine, the Android APK on the Mac, and each
+  `--device`). Under each picture are the cells that differ from the first
+  column, in red. Look for a screen that is blank, black or missing its
+  words. It holds the game's pictures, so it stays on the machine: never
+  commit it, attach it or upload it.
 
 ## After publishing
 

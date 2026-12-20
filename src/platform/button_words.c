@@ -114,17 +114,22 @@ int gdl_button_words_xbe(uint8_t *(*at)(void *ctx, uint32_t va, uint32_t n), voi
 }
 
 /* The XBE's strings that name the Xbox, its hard disk or its console (the
- * save screens, by game address), as this machine. Each slot has room up
- * to the next string (NUL padding), checked before a longer word goes in. */
-#ifdef __SWITCH__
-#define HERE(sw, pc) sw
+ * save screens, by game address), as this machine: the Switch and its SD
+ * Card, an Android phone or handheld as the device and its storage ("The
+ * device storage will now be accessed"), else the Mac or the PC. Each slot
+ * has room up to the next string (NUL padding), checked before a longer
+ * word goes in. */
+#if defined(__SWITCH__)
+#define HERE(sw, an, pc) sw
+#elif defined(__ANDROID__)
+#define HERE(sw, an, pc) an
 #else
-#define HERE(sw, pc) pc
+#define HERE(sw, an, pc) pc
 #endif
 #ifdef __APPLE__
 #define THIS_PC "Mac"
 #else
-#define THIS_PC "PC"
+#define THIS_PC "PC" /* Linux and the Steam Deck too */
 #endif
 static const struct {
     uint32_t va, room;
@@ -132,23 +137,24 @@ static const struct {
 } platform_strings[] = {
     {0x00117938, 0x44, "Your Xbox HardDisk doesn't have enough\nfree blocks to save games.\n",
      HERE("Your SD Card doesn't have enough\nfree blocks to save games.\n",
+          "Your device storage doesn't have enough\nfree blocks to save games.\n",
           "Your " THIS_PC " HardDisk doesn't have enough\nfree blocks to save games.\n")},
-    {0x0012619C, 8, "Xbox", HERE("Switch", THIS_PC)},          /* The Xbox HardDisk */
-    {0x001261A4, 12, "HardDisk", HERE("SD Card", NULL)},     /* will now be accessed. */
-    {0x001261EC, 8, "Xbox", HERE("Switch", THIS_PC)},          /* Please do not turn off your */
-    {0x001261F4, 12, "console.", HERE(NULL, "or quit.")},
-    {0x0012621C, 12, "HardDisk", HERE("SD Card", NULL)},     /* No Gauntlet save data on */
-    {0x00126274, 12, "HardDisk", HERE("SD Card", NULL)},     /* Unformatted */
-    {0x0012631C, 12, "HardDisk", HERE("SD Card", NULL)},     /* Unformatted */
-    {0x00126330, 12, "HardDisk", HERE("SD Card", NULL)},     /* Format */
-    {0x0012637C, 8, "XBOX", HERE("SWITCH", THIS_PC)},          /* No Gauntlet save data on */
-    {0x00126384, 12, "HardDisk.", HERE("SD Card.", NULL)},
-    {0x0012640C, 8, "Xbox", HERE("Switch", THIS_PC)},          /* Please do not turn off your */
-    {0x00126414, 12, "console.", HERE(NULL, "or quit.")},
-    {0x001264AC, 8, "Xbox", HERE("Switch", THIS_PC)},          /* Loading from */
-    {0x001264B4, 12, "HardDisk.", HERE("SD Card.", NULL)},
-    {0x001264DC, 12, "your Xbox", HERE("your Switch", "your " THIS_PC)}, /* Please do not turn off */
-    {0x001264E8, 12, "console.", HERE(NULL, "or quit.")},
+    {0x0012619C, 8, "Xbox", HERE("Switch", "device", THIS_PC)},          /* The Xbox HardDisk */
+    {0x001261A4, 12, "HardDisk", HERE("SD Card", "storage", NULL)},     /* will now be accessed. */
+    {0x001261EC, 8, "Xbox", HERE("Switch", "device", THIS_PC)},          /* Please do not turn off your */
+    {0x001261F4, 12, "console.", HERE(NULL, "or quit.", "or quit.")},
+    {0x0012621C, 12, "HardDisk", HERE("SD Card", "storage", NULL)},     /* No Gauntlet save data on */
+    {0x00126274, 12, "HardDisk", HERE("SD Card", "storage", NULL)},     /* Unformatted */
+    {0x0012631C, 12, "HardDisk", HERE("SD Card", "storage", NULL)},     /* Unformatted */
+    {0x00126330, 12, "HardDisk", HERE("SD Card", "storage", NULL)},     /* Format */
+    {0x0012637C, 8, "XBOX", HERE("SWITCH", "DEVICE", THIS_PC)},          /* No Gauntlet save data on */
+    {0x00126384, 12, "HardDisk.", HERE("SD Card.", "storage.", NULL)},
+    {0x0012640C, 8, "Xbox", HERE("Switch", "device", THIS_PC)},          /* Please do not turn off your */
+    {0x00126414, 12, "console.", HERE(NULL, "or quit.", "or quit.")},
+    {0x001264AC, 8, "Xbox", HERE("Switch", "device", THIS_PC)},          /* Loading from */
+    {0x001264B4, 12, "HardDisk.", HERE("SD Card.", "storage.", NULL)},
+    {0x001264DC, 12, "your Xbox", HERE("your Switch", "your device", "your " THIS_PC)}, /* Please do not turn off */
+    {0x001264E8, 12, "console.", HERE(NULL, "or quit.", "or quit.")},
 };
 
 int gdl_platform_words_xbe(uint8_t *(*at)(void *ctx, uint32_t va, uint32_t n), void *ctx)
@@ -178,4 +184,22 @@ int gdl_platform_words_xbe(uint8_t *(*at)(void *ctx, uint32_t va, uint32_t n), v
         fprintf(stderr, "gdl: words: the Xbox named as this machine in %d of the game's own strings\n",
                 changed);
     return changed;
+}
+
+int gdl_words_slot(unsigned i, uint32_t *va, uint32_t *len)
+{
+    const unsigned nb = sizeof(xbe_strings) / sizeof(xbe_strings[0]);
+    const unsigned np = sizeof(platform_strings) / sizeof(platform_strings[0]);
+
+    if (i < nb) {
+        *va = xbe_strings[i].va;
+        *len = (uint32_t)strlen(xbe_strings[i].text) + 1;
+        return 1;
+    }
+    if (i - nb < np) {
+        *va = platform_strings[i - nb].va;
+        *len = platform_strings[i - nb].room;
+        return 1;
+    }
+    return 0;
 }

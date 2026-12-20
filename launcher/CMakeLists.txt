@@ -58,6 +58,12 @@ file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shots")
 add_test(NAME launcher_screenshots
   COMMAND gdl_launcher --cli screenshot all "${CMAKE_CURRENT_BINARY_DIR}/shots" 1 10)
 
+# The Saves pages say what they should: each page's words, read back from
+# GDL_UI_TEXTLOG (tools/scripts/ui_pages_check.py; docs/screen-tour.md).
+add_test(NAME launcher_saves_words
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/scripts/ui_pages_check.py"
+          --launcher $<TARGET_FILE:gdl_launcher> --work "${CMAKE_CURRENT_BINARY_DIR}/saves-words")
+
 # The launcher finds disc/Default.xbe off Windows too (gdl_disc_find.h),
 # in the folder the top-level CMakeLists.txt makes for platform_disc_find.
 add_test(NAME launcher_disc_find COMMAND gdl_launcher --cli paths)

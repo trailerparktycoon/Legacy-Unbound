@@ -24,9 +24,11 @@
 #endif
 
 #include "datafill.h"
+#include "gdl_canon.h"
 #include "gdl_net.h"
 #include "gdl_netstate.h"
 #include "gdl_platform.h"
+#include "gdl_report.h"
 #include "gdl_update.h"
 #include "gdl_rt.h"
 #include "gdl_run.h"
@@ -37,7 +39,9 @@ void gdl_nx_memory(uint64_t *used, uint64_t *total); /* nx_init.c */
 int gdl_xbox_main(void);
 void gdl_watchdog_start(void); /* watchdog.c: GDL_WATCHDOG */
 void gdl_player_watch(unsigned long long frame); /* player_watch.c: GDL_PLAYERS */
+void gdl_player_goto(unsigned long long frame);  /* player_watch.c: GDL_GOTO */
 void gdl_gamecheck_frame(unsigned long long frame); /* gamecheck.c: GDL_GAMECHECK */
+void gdl_screenlog_frame(unsigned long long frame); /* screenlog.c: GDL_SCREENLOG */
 void gdl_trailer_bot_init(void);                 /* trailer_bot.c: GDL_BOT */
 void gdl_statehash_frame(uint64_t frame); /* statehash.c: GDL_STATEHASH */
 void gdl_rollback_frame(uint64_t frame); /* rollback.c: GDL_ROLLBACK_SIM */
@@ -159,6 +163,35 @@ static void shot(uint64_t f)
  * frames: the mean, the worst frame, and how many took longer than the
  * game's 34 ms frame (a dropped frame at 29.4 fps). GDL_FRAME_STATS=2 also
  * logs each frame over 50 ms with its number, to place the hitches. */
+/* Without GDL_FRAME_STATS, a line a minute (1,800 frames): the game's
+ * frames and the pictures to the window a second, on the wall clock, and
+ * the display's rate, so a player's log shows how a device paces the game
+ * (LU #6: a picture pair dropped every 20 on an AYN Thor). */
+static void pacing_line(uint64_t f)
+{
+    static Uint64 t0;
+    static uint64_t f0;
+    Uint64 now = SDL_GetPerformanceCounter();
+
+    if (t0 && f % 1800 != 0)
+        return;
+    if (t0 && now > t0 && f > f0) {
+        uint64_t psum, pworst;
+        unsigned pover, pn = gdl_platform_picture_stats(&psum, &pworst, &pover);
+        double secs = (double)(now - t0) / (double)SDL_GetPerformanceFrequency();
+        char disp[160];
+        gdl_platform_display_line(disp, sizeof disp);
+        printf("gdl: pacing to %llu: game %.2f fps, %.1f pictures a second (worst gap %.1f ms, %u over 25 ms); %s\n",
+               (unsigned long long)f, (double)(f - f0) / secs, pn / secs, pworst / 1000.0, pover, disp);
+    } else {
+        uint64_t psum, pworst;
+        unsigned pover;
+        gdl_platform_picture_stats(&psum, &pworst, &pover);
+    }
+    t0 = now;
+    f0 = f;
+}
+
 static void frame_stats(uint64_t f)
 {
     static int on = -1;
@@ -180,8 +213,11 @@ static void frame_stats(uint64_t f)
         on = e && *e && strcmp(e, "0") != 0;
         each = on && atoi(e) >= 2;
     }
-    if (!on)
+    if (!on) {
+        if (!gdl_config.fixed_clock && !gdl_config.headless)
+            pacing_line(f);
         return;
+    }
     now = SDL_GetPerformanceCounter();
     freq = SDL_GetPerformanceFrequency();
     if (last) {
@@ -271,13 +307,20 @@ static void on_frame(void)
         exit(gdl_menu_fit_check());
     }
     gdl_player_watch(f);
+    gdl_player_goto(f);
     gdl_gamecheck_frame(f);
+    gdl_screenlog_frame(f);
     gdl_trailer_bot_init();
     shot(f);
     players_left();
     gdl_netstate_frame(f);
     gdl_rollback_frame(f);
     gdl_statehash_frame(f);
+    gdl_canon_frame(f);
+    {
+        void gdl_alpha_dump_frame(uint64_t frame); /* alpha_dump.c */
+        gdl_alpha_dump_frame(f);
+    }
     if (f % 600 == 0) {
         printf("gdl: frame %llu (%.1f s wall)\n", (unsigned long long)f,
                (double)(SDL_GetTicks64() - start_ms) / 1000.0);
@@ -294,6 +337,7 @@ static void on_frame(void)
     if (gdl_config.max_frames && f >= (uint64_t)gdl_config.max_frames) {
         printf("gdl: stop: frame limit (%llu frames, GDL_FRAMES)\n", (unsigned long long)f);
         fflush(stdout);
+        gdl_rt_stop(); /* before any exit handler runs (rt.c) */
         exit(0);
     }
 }
@@ -340,7 +384,14 @@ int gdl_game_main(int argc, char **argv)
     /* The game's loop never calls gdl_platform_poll; the frame end does. */
     gdl_platform_end_frame_polls = 1;
     gdl_net_hash = gdl_statehash_now;
+    gdl_net_image = gdl_canon_image; /* the live copy (canon.c) */
+    gdl_net_image_put = gdl_canon_restore;
+    gdl_net_image_hash = gdl_canon_hash;
+    gdl_net_image_digest = gdl_canon_digest;
+    gdl_net_image_delta = gdl_canon_delta;
+    gdl_net_image_apply = gdl_canon_apply;
     gdl_net_dump = gdl_statehash_write_dump;
+    gdl_net_inputs = gdl_report_inputs_append;
     gdl_net_audio_dry = gdl_audio_dry_count;
     {
         void gdl_quick_chat_install(void); /* quick_chat.c */

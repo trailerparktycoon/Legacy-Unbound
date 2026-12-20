@@ -56,14 +56,45 @@ Checks, on either machine unless named:
      gdl.ini and fetches over HTTPS only;
   f. online: the RC hosts a LAN game here and the previous release
      joins (netrun.py --join-exe; needs --disc): with the same net id
-     their state hashes match; with another, the old one is refused by
-     name ("another build"), as b says it should be;
+     their state hashes match; with another, the old one is refused
+     cleanly as another version (by name, or by the protocol check when
+     the protocols differ) and closes, as b says it should be;
   g. the live report service (the clients' default, gdl_report.h) takes
      this release's platforms and version (GET /v1/info). Until that
-     route is deployed there, a loud WARN says what to check by hand.
+     route is deployed there, a loud WARN says what to check by hand;
+  h. with --disc, the long screen tour (tools/scripts/screentour_long.py,
+     docs/screen-tour.md "The long tour") on this machine's asset, as c
+     unpacks it: a boss and the world's end, a purchase, save, quit and
+     load, a secret level, every option page, a movie, four players and
+     the start screen's Saves pages, each with its words and picture. Its
+     digest goes in the status ("screen-tour-long <32 hex>"), and the gate
+     (release.py --publish) refuses machines whose digests differ: the PC
+     and the Mac drew different screens. The short tour and the fight's
+     hashes run too, for the devices to match. On the Mac the staged APK
+     gets every game-side check on an emulator of its own (port 5588),
+     as an android-ext device: the run files read from the app's external
+     files folder (a release APK refuses run-as), its digests the Mac's,
+     then 25 cold starts of it (CI on every PR does 5).
+     Each --device (tools/scripts/devices.py: a Switch, a Deck, an RG552)
+     gets the release installed from the start, while a to c and this
+     machine's tours run, and then every game-side check: both tours,
+     the fight's hashes, the game's rules, netcheck with sync (not on a
+     release APK: HTTPS only) and a late join to a host here, digests equal
+     to this machine's. Then a contact sheet of every tour picture per
+     platform (build/rc-check/sheet-<version>-<machine>/index.html). About
+     a minute here, ten with the APK; --no-tour skips it.
 
 The previous release (default: trailerparktycoon/Legacy-Unbound's latest,
 from the public API, read-only) is downloaded into build/rc-check/<tag>.
+
+A rerun on the same staged files (the same SHA256SUMS) and commit runs
+only the parts that failed or never ran: each part that passes is kept in
+build/rc-check/runs/<version>-<machine>-<digest>/parts.json, with its
+folders, and said again in the report (a, b, c, d, d (Android), e, f, g,
+h (here) for this machine's tours, h (APK) and h (<device>) for each
+device). So a device that failed is checked again on its own, against
+this machine's tours from the earlier run. --fresh runs every part. A
+full pass removes the record.
 
 --post sets this machine's status on --commit (default HEAD; the release
 commit, on GitHub): "rc-check" from the PC, "rc-check-mac" from the Mac,
@@ -81,6 +112,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -112,14 +144,17 @@ SIM = ("decomp", "src/game/", "src/platform/xdk/xapi/net.c", "src/platform/xdk/x
        "src/platform/xdk/xapi/net_sim", "src/platform/xdk/xapi/net_chat", "include/gdl_net",
        "src/platform/xdk/xapi/savestore", "src/platform/xdk/xapi/charrec.c", "include/gdl_charrec.h")
 # In src/game but not the simulation: the start screen's pages, the crash
-# reports, the debug and test reports, the build lists, and entry.c, the
+# reports, the debug and test reports and drivers (the bot presses pads
+# only with GDL_BOT), the build lists, and entry.c, the
 # port's start and per-frame debug hooks (rollback, the state hash and
 # netstate it calls are counted in their own files).
 NOT_SIM = ("src/game/net_screen.c", "src/game/net_title.c", "src/game/gfx_menu.c", "src/game/buttons_menu.c",
            "src/game/menu_fit.c", "src/game/menu_fit.h",
-           "src/game/ui_shots.c", "src/game/netcheck.c", "src/game/gamecheck.c", "src/game/fatal_log.c",
+           "src/game/ui_shots.c", "src/game/netcheck.c", "src/game/gamecheck.c", "src/game/screenlog.c",
+           "src/game/fatal_log.c",
            "src/game/fatal_version.c", "src/game/win_crash.c", "src/game/mac_crash.c", "src/game/linux_crash.c",
            "src/game/android_crash.c", "src/game/stub_log.c", "src/game/player_watch.c", "src/game/tests/",
+           "src/game/trailer_bot.c",
            "src/game/CMakeLists.txt", "src/game/entry.c")
 DECOMP_CODE = ("src/", "include/", "config/")
 
@@ -684,7 +719,7 @@ def check_android_update(staged, prev_apk, version, disc, fails, notes, warns, p
         # The disc as the shell user, as android.py pushes it (files root
         # left there would block ci.py's next push on this AVD); root only
         # for the app's private folder.
-        android.cmd_push_disc(argparse.Namespace(disc=disc))
+        android.cmd_push_disc(argparse.Namespace(disc=disc, sync=True))
         android.adb("root", check=False)
         time.sleep(3)
         launch()
@@ -733,11 +768,29 @@ def check_android_update(staged, prev_apk, version, disc, fails, notes, warns, p
 
 # ---- f. online with the previous release ----
 
+def refused_as_other_build(log, host_log=""):
+    """A joiner's log (gdl.log) that the host turned away as another build
+    and that then ended cleanly: the build named ("the host has another
+    build") or, when the protocols already differ, the protocol check's
+    refusal; then the "different version" page and the game closing (exit
+    5). A joiner from before that page (0.9.7) turns netplay off on the
+    protocol check and plays alone instead: that is clean too when the
+    host's log (host_log) says it didn't let it in. A joiner that played
+    together, hung or crashed has no such ending."""
+    protocol = "has a build with network protocol" in log and "both need the same build" in log
+    why = "the host has another build" in log or protocol
+    closed = ("gdl: net: shown: The host is on a different version" in log and
+              "the host didn't let this console in; the game closes" in log)
+    alone = (protocol and "netplay off" in log and "playing alone" in log and
+             "has a build with network protocol" in host_log and "not let in" in host_log)
+    return bool(why and (closed or alone))
+
+
 def check_online(staged, prev, nid, prev_id, disc, work, fails, notes, warns):
     """The RC hosts a LAN game and the previous release joins, on this
     machine (netrun.py): with the same net id they play the same game (the
-    state hashes match); with another, the old one is refused by name
-    and plays on alone."""
+    state hashes match); with another, the old one is refused cleanly as
+    another version and closes (refused_as_other_build)."""
     if not disc:
         warns.append("f: no --disc; online with the previous release not checked")
         return
@@ -769,12 +822,18 @@ def check_online(staged, prev, nid, prev_id, disc, work, fails, notes, warns):
     except OSError:
         fails.append("f: the previous release's console left no log (%s)" % runs)
         return
-    refused = "the host has another build" in joined
+    try:
+        with open(os.path.join(runs, "host", "gdl.log"), encoding="utf-8", errors="replace") as f:
+            hosted = f.read()
+    except OSError:
+        hosted = ""
+    refused = refused_as_other_build(joined, hosted)
     if nid != prev_id:
         if refused:
-            notes.append("f: the previous release is refused by name (another build), as its net id says")
+            notes.append("f: the previous release is refused cleanly as another version, as its net id says")
         else:
-            fails.append("f: the net ids differ but the previous release wasn't refused by name (%s)" % runs)
+            fails.append("f: the net ids differ but the previous release wasn't refused cleanly as another version "
+                         "(%s)" % runs)
         return
     if refused:
         fails.append("f: the same net id, yet the previous release was refused as another build (%s)" % runs)
@@ -884,17 +943,295 @@ def check_live(staged, version, fails, notes, warns, url=None):
         notes.append("g: the live report service takes %s as version %s" % (", ".join(want), version))
 
 
+# ---- h. the long screen tour ----
+
+def heavy(name):
+    """This machine's heavy-job lock (tools/heavy_lock.py) for a with
+    block, when this commit has it; else nothing."""
+    try:
+        import heavy_lock
+        return heavy_lock.hold(name, priority="release")  # ahead of landings' checks
+    except ImportError:
+        import contextlib
+        return contextlib.nullcontext()
+
+
+TOUR_RE = re.compile(r"screen-tour-long ([0-9a-f]{32})")
+
+
+def coldstarts(apk, work, fails, notes):
+    """The staged APK started cold android_ci.RELEASE_COLDSTARTS times on the
+    emulator ANDROID_SERIAL names, none aborting or crashing
+    (android_launch_loop.py). CI on every PR does android_ci.COLDSTARTS; the
+    rare start-up race (#394's fdsan abort) is this gate's to catch."""
+    import android
+    import android_ci
+    n = android_ci.RELEASE_COLDSTARTS
+    android.adb("install", "-r", apk, check=False)
+    p = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "scripts", "android_launch_loop.py"), "-n",
+                        str(n), "--out", os.path.join(work, "launch-loop")], capture_output=True, text=True)
+    if p.returncode:
+        bad = [l for l in p.stdout.splitlines() if "crashed" in l or l.startswith("FAIL")]
+        fails.append("h (Android): the staged APK's cold starts: %s" % (bad[-1] if bad else "android_launch_loop.py failed"))
+    else:
+        notes.append("h (Android): the staged APK started cold %d times, none crashed" % n)
+
+
+def check_android_tour(staged, disc, work, local, fails, notes, warns, port=5588):
+    """The Mac: every game-side check on the staged APK itself
+    (check_devices, as an android-ext device: the run files read from the
+    app's external files folder, since a release APK refuses run-as), on
+    an emulator of its own (android_ci.py's, on port). Its folder, or None."""
+    apk = os.path.join(staged, release.ANDROID_APK)
+    if not os.path.exists(apk):
+        notes.append("h (Android): no APK in this release")
+        return None
+    sys.path.insert(0, os.path.join(ROOT, "tools", "scripts"))
+    import android
+    import android_ci
+    serial = os.environ.get("ANDROID_SERIAL")
+    sdk = android.find_sdk()
+    why = android_ci.make_avd(sdk, "gdl35")
+    if why:
+        warns.append("h (Android): %s; the checks not run on the APK" % why)
+        return None
+    os.environ["ANDROID_SERIAL"] = "emulator-%d" % port
+    logf = tempfile.TemporaryFile()
+    emu = android_ci.boot(sdk, "gdl35", port, "host", logf)
+    try:
+        if isinstance(emu, (str, tuple)):
+            warns.append("h (Android): the emulator didn't start (%s); the checks not run on the APK"
+                         % (emu if isinstance(emu, str) else emu[1]))
+            if isinstance(emu, tuple):
+                android_ci.shut(emu[0])
+            return None
+        got = check_devices(staged, "", disc, ["android-ext:emulator-%d" % port], work, local, local.get("exe"), fails,
+                            notes, warns)
+        coldstarts(apk, work, fails, notes)
+        return list(got.values())[0] if got else None
+    finally:
+        if not isinstance(emu, (str, tuple)):
+            # The AVD is shared with ci.py's android step (a debug-signed app).
+            android.adb("uninstall", android.PACKAGE, check=False)
+            android_ci.shut(emu)
+        if serial is None:
+            os.environ.pop("ANDROID_SERIAL", None)
+        else:
+            os.environ["ANDROID_SERIAL"] = serial
+
+
+SHORT_RE = re.compile(r"screen-tour ([0-9a-f]{32})")
+FIGHT_RE = re.compile(r"fight-hash ([0-9a-f]{64})")
+
+
+def run_check(script, args, label, fails, regex=None, env=None):
+    """A check script (with env: a device's own settings); its digest
+    (regex's group), or True when it has none; None when it failed (its
+    FAIL lines in fails, as label)."""
+    p = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "scripts", script)] + args, capture_output=True,
+                       text=True, env=env)
+    m = regex.search(p.stdout or "") if regex else None
+    if p.returncode or (regex and not m):
+        fails += ["%s: %s" % (label, l[5:]) for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")] or \
+            ["%s: %s failed" % (label, script)]
+        return None
+    return m.group(1) if m else True
+
+
+def check_short_tour(exe, disc, work, fails, notes):
+    """The short tour and the fight's state hashes on this machine's asset,
+    for the devices to match and the contact sheet: {name: (digest, where)}."""
+    out = {}
+    d = run_check("screentour.py", ["--exe", exe, "--disc", disc, "--work", os.path.join(work, "screentour")],
+                  "h: short tour", fails, SHORT_RE)
+    if d:
+        out["short"] = (d, os.path.join(work, "screentour"))
+        notes.append("h: the short screen tour (screen-tour %s)" % d)
+    d = run_check("fighthash.py", ["--exe", exe, "--disc", disc, "--work", os.path.join(work, "fighthash")],
+                  "h: fight hash", fails, FIGHT_RE)
+    if d:
+        out["fight"] = (d, os.path.join(work, "fighthash", "statehash.txt"))
+    return out
+
+
+# The report's platform per device kind (netcheck.py --platform takes any
+# of a list): a Steam Deck reports steamdeck, another Linux machine linux.
+DEVICE_PLATFORM = {"android": "android", "android-ext": "android", "rg552": "android", "ssh": "steamdeck,linux",
+                   "deck": "steamdeck,linux", "switch": "switch"}
+
+
+def check_one_device(staged, version, disc, spec, work, local, exe, ready=None):
+    """check_devices' work for one device, in a worker of its own: its
+    (fails, notes, warns, folder or None). Its own settings (install's
+    answer), folders, drop-in run and mock ports, so devices run side by
+    side; its screen off at the end, a failure's too (finish). With ready
+    (an Event), the install goes first and the checks wait for it: local
+    and the game (local["exe"]) are this machine's tours, run meanwhile."""
+    sys.path.insert(0, os.path.join(ROOT, "tools", "scripts"))
+    import devices
+    fails, notes, warns = [], [], []
+    label = "h (%s)" % spec
+    base = os.path.join(work, "device-" + re.sub(r"[^\w.-]", "_", spec))
+
+    def say(line):
+        print("[%s] %s" % (spec, line), flush=True)
+
+    try:
+        dev = devices.from_spec(spec)
+    except SystemExit as e:
+        return ["%s: %s" % (label, e)], notes, warns, None
+    try:
+        try:
+            env = dict(os.environ, **(dev.install(staged) or {}))
+        except SystemExit as e:
+            return fails + ["%s: %s" % (label, e)], notes, warns, None
+        say("installed")
+        if ready is not None:
+            ready.wait()
+            exe = local.get("exe")
+            if not exe:
+                warns.append("%s: no tours here to check the device's against; installed only" % label)
+                return fails, notes, warns, None
+        arg = ["--device", spec]
+        kind = spec.split(":")[0]
+        android = kind in ("android", "android-ext", "rg552")
+        got = {}
+        for name, script, args, regex in (
+                ("short", "screentour.py", ["--work", os.path.join(base, "screentour")], SHORT_RE),
+                ("long", "screentour_long.py", ["--work", os.path.join(base, "screentour-long")], TOUR_RE),
+                ("fight", "fighthash.py", ["--work", os.path.join(base, "fighthash")], FIGHT_RE),
+                ("rules", "gamecheck.py", ["--only", "fight", "--work", os.path.join(base, "gamecheck")], None),
+                ("online", "netcheck.py", ["--platform", DEVICE_PLATFORM.get(kind, "linux"), "--version", version,
+                                           "--work", os.path.join(base, "netcheck")], None),
+                ("drop-in", "dropin_check.py", ["--exe", exe or "", "--disc", disc, "--run-name",
+                                                "rc-dropin-" + re.sub(r"[^\w.-]", "_", spec)], None)):
+            if name == "online" and android:
+                # A release APK speaks HTTPS only (Android's default; the
+                # debug build's network_security_config lets plain HTTP to
+                # loopback through), and the mocks are plain HTTP: g asks
+                # the live service over HTTPS instead.
+                warns.append("%s: the online features not checked against the mocks (a release APK speaks HTTPS "
+                             "only; g covers the live service)" % label)
+                continue
+            if name == "drop-in" and not exe:
+                continue
+            against = local.get(name)
+            if against and name in ("short", "long", "fight"):
+                args = args + ["--against", against[1]]
+            t0 = time.time()
+            got[name] = run_check(script, arg + args, "%s %s" % (label, name), fails, regex, env)
+            if against and got[name] and got[name] is not True and got[name] != against[0]:
+                fails.append("%s: the %s digest %s isn't this machine's %s" % (label, name, got[name][:16],
+                                                                              against[0][:16]))
+            say("%s %s (%.0f s)" % (name, "passed" if got[name] else "FAILED", time.time() - t0))
+        passed = [n for n, v in got.items() if v]
+        notes.append("%s: %s passed" % (label, ", ".join(passed) or "nothing"))
+        return fails, notes, warns, base
+    finally:
+        try:
+            dev.finish()  # the screen off (the rule for test devices), a failure's too
+        except Exception as e:  # never hides the run's own result
+            warns.append("%s: turning the screen off failed: %s" % (label, e))
+
+
+def check_devices(staged, version, disc, specs, work, local, exe, fails, notes, warns, parallel=True, each=None,
+                  ready=None):
+    """Every game-side check on each --device (tools/scripts/devices.py),
+    the release under test installed there first: the short and long tours
+    against this machine's (their digests the same), the fight's state
+    hashes, the game's rules, the online features with sync (netcheck.py)
+    and a late join to a host here (dropin_check.py). All devices at once,
+    a worker each (--serial: one after another); their lines prefixed with
+    the device, one report after. A remote device's runs take no heavy-job
+    lock: the work is on the device. Each device's tour folders, for the
+    contact sheet: {label: folder}; each, when given, gets each device's
+    (fails, notes, warns, folder), for Parts."""
+    results = {}
+
+    def work_on(spec):
+        results[spec] = check_one_device(staged, version, disc, spec, work, local, exe, ready)
+
+    if parallel and len(specs) > 1:
+        threads = [threading.Thread(target=work_on, args=(spec,), name=spec) for spec in specs]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    else:
+        for spec in specs:
+            work_on(spec)
+    out = {}
+    for spec in specs:  # the report in the order asked
+        f, n, w, base = results.get(spec, (["h (%s): no result" % spec], [], [], None))
+        if each is not None:
+            each[spec] = (f, n, w, base)
+        fails += f
+        notes += n
+        warns += w
+        if base:
+            out[spec] = base
+    return out
+
+
+def contact_sheet(version, cols, notes, warns):
+    """The contact sheet of every tour picture, per platform (contact_sheet.py),
+    under build/rc-check: game pictures, never committed or uploaded."""
+    cols = [(label, ",".join(x for x in d.split(",") if os.path.isdir(x))) for label, d in cols if d]
+    cols = [(label, d) for label, d in cols if d]
+    if not cols:
+        return
+    out = os.path.join(ROOT, "build", "rc-check", "sheet-%s-%s" % (version, host()))
+    args = ["--out", out]
+    for label, d in cols:
+        args += ["--col", "%s=%s" % (label, d)]
+    p = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "scripts", "contact_sheet.py")] + args,
+                       capture_output=True, text=True)
+    if p.returncode:
+        warns.append("h: the contact sheet wasn't made: %s" % (p.stdout + p.stderr).strip()[-200:])
+    else:
+        notes.append("h: %s (a look before publishing: docs/release-checklist.md)" % p.stdout.strip())
+
+
+def check_long_tour(staged, disc, work, fails, notes, warns, local=None):
+    """The long tour on this machine's asset; its digest, or None. local
+    gets the short tour's and the fight's too, and the asset's exe."""
+    tour = os.path.join(ROOT, "tools", "scripts", "screentour_long.py")
+    if not os.path.exists(tour):
+        warns.append("h: tools/scripts/screentour_long.py isn't on this commit; the long tour not run")
+        return None
+    got = unpack(staged, work, "tour")
+    if not got:
+        warns.append("h: no asset for this machine (%s); the long tour not run" % host())
+        return None
+    if local is not None:
+        local["exe"] = got[0]
+        local.update(check_short_tour(got[0], disc, work, fails, notes))
+    p = subprocess.run([sys.executable, tour, "--exe", got[0], "--disc", disc, "--work",
+                        os.path.join(work, "screentour-long")], capture_output=True, text=True)
+    m = TOUR_RE.search(p.stdout or "")
+    if p.returncode or not m:
+        fails += ["h: long tour " + l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")] or \
+            ["h: screentour_long.py failed"]
+        return None
+    notes.append("h: the long screen tour shows every screen's words and pictures (screen-tour-long %s)" % m.group(1))
+    if local is not None:
+        local["long"] = (m.group(1), os.path.join(work, "screentour-long"))
+    return m.group(1)
+
+
 # ---- the status ----
 
 def digest(staged):
     return sha256(os.path.join(staged, "SHA256SUMS"))
 
 
-def post(commit, ok, version, sums):
+def post(commit, ok, version, sums, tour=None):
     name, tok = ci_status.repo(ROOT), ci_status.token()
     if not name or not tok:
         return "no %s repo or token to post on" % ci_status.ACCOUNT
     desc = "v%s %s SHA256SUMS %s" % (version, "PASS" if ok else "FAIL", sums)
+    if tour:
+        desc += " screen-tour-long " + tour
     ok2, out = ci_status.set_status(tok, name, commit, context(), "success" if ok else "failure", desc)
     return None if ok2 else "posting failed: %s" % (str(out).splitlines() or ["?"])[-1]
 
@@ -913,47 +1250,196 @@ def gate(statuses, sums, contexts=("rc-check", "rc-check-mac")):
         if sums not in (s.get("description") or ""):
             return ("%s passed other files (its SHA256SUMS digest isn't this staging's): run tools/rc_check.py "
                     "--post again on these" % c)
+    tours = {c: TOUR_RE.search(statuses[c].get("description") or "") for c in contexts}
+    tours = {c: m.group(1) for c, m in tours.items() if m}
+    if len(set(tours.values())) > 1:
+        return ("the machines drew different screens in the long tour (%s): compare their screentour_long.py "
+                "logs with --against" % ", ".join("%s %s" % (c, t[:16]) for c, t in sorted(tours.items())))
     return None
 
 
 # ---- main ----
 
+class Parts:
+    """The parts of a check that passed, kept for a rerun (--fresh ignores
+    them): build/rc-check/runs/<version>-<machine>-<SHA256SUMS digest>/
+    parts.json, for one release commit. A rerun on the same staged files
+    runs only the parts that failed or never ran, each run in a folder of
+    its own beside it (run-<n>), so the passed parts' folders (this
+    machine's tours, which the devices' are checked against, and every
+    tour for the contact sheet) are still there. A full pass removes the
+    lot."""
+
+    def __init__(self, staged, version, commit, fresh):
+        sums = digest(staged) if os.path.exists(os.path.join(staged, "SHA256SUMS")) else "none"
+        self.top = os.path.join(ROOT, "build", "rc-check", "runs", "%s-%s-%s" % (version, host(), sums[:16]))
+        self.file = os.path.join(self.top, "parts.json")
+        self.commit = commit
+        self.done = {}
+        try:
+            with open(self.file, encoding="utf-8") as f:
+                saved = json.load(f)
+            if saved.get("commit") == commit and not fresh:
+                self.done = saved.get("parts") or {}
+        except (OSError, ValueError):
+            pass
+        if not self.done:
+            shutil.rmtree(self.top, ignore_errors=True)
+        os.makedirs(self.top, exist_ok=True)
+        n = 1
+        while os.path.exists(os.path.join(self.top, "run-%d" % n)):
+            n += 1
+        self.work = os.path.join(self.top, "run-%d" % n)
+        os.makedirs(self.work)
+        self.lock = threading.Lock()
+
+    def passed(self, name):
+        return name in self.done
+
+    def value(self, name):
+        return self.done[name].get("value")
+
+    def save(self, name, notes, warns, value=None):
+        with self.lock:
+            self.done[name] = {"notes": list(notes), "warns": list(warns), "value": value}
+            with open(self.file + ".new", "w", encoding="utf-8") as f:
+                json.dump({"commit": self.commit, "parts": self.done}, f, indent=1)
+            os.replace(self.file + ".new", self.file)
+
+    def run(self, name, fn, fails, notes, warns):
+        """fn() as part name: its value, from the earlier run when it
+        passed there (its notes and warnings said again), else from fn,
+        kept when it adds no failure."""
+        if name in self.done:
+            notes += self.done[name]["notes"]
+            warns += self.done[name]["warns"]
+            return self.done[name].get("value")
+        f0, n0, w0 = len(fails), len(notes), len(warns)
+        v = fn()
+        if len(fails) == f0:
+            self.save(name, notes[n0:], warns[w0:], v)
+        return v
+
+
 def check(a):
     staged = os.path.abspath(a.staged)
     version = re.sub(r"^[vV]", "", a.version)
-    work = tempfile.mkdtemp(prefix="gdl-rc-check-")
     fails, notes, warns = [], [], []
     commit = subprocess.run(["git", "-C", ROOT, "rev-parse", a.commit or "HEAD"], capture_output=True,
                             text=True).stdout.strip()
-    try:
-        prev_tag, prev_names, prev = None, None, {}
-        if not a.no_previous:
-            # The net id's source, this machine's own asset (f) and the APK (e).
-            want = {"gdl.nro", release.MAC_ZIP if host() == "mac" else release.WIN_ZIP}
-            if host() == "mac":
-                want.add(release.ANDROID_APK)
-            try:
-                prev_tag, prev_names, prev = previous(a.previous, want,
-                                                      os.path.join(ROOT, "build", "rc-check"))
-                notes.append("previous release: %s" % prev_tag)
-            except (OSError, ValueError, KeyError) as e:
-                warns.append("the previous release couldn't be read (%s); a, b and e not compared with it" % e)
-        check_assets(staged, prev_names, fails, notes)
-        nid = check_versions(staged, version, prev_net_id(prev), commit, fails, notes, warns, prev_tag,
-                       a.net_id_reviewed)
-        check_first_run(staged, version, a.disc, work, fails, notes, warns)
+    parts = Parts(staged, version, commit, a.fresh)
+    work = parts.work
+    if parts.done:
+        print("passed in an earlier run on these files, not run again (--fresh runs them): %s"
+              % ", ".join(sorted(parts.done)), flush=True)
+    tour = None
+    prev_tag, prev_names, prev = None, None, {}
+    if not a.no_previous:
+        # The net id's source, this machine's own asset (f) and the APK (e).
+        want = {"gdl.nro", release.MAC_ZIP if host() == "mac" else release.WIN_ZIP}
         if host() == "mac":
-            check_apk(staged, prev.get(release.ANDROID_APK), fails, notes, warns)
-        if not a.no_update:
-            check_update(staged, prev, version, a.disc, work, fails, notes, warns)
-            if host() == "mac":
-                check_android_update(staged, prev.get(release.ANDROID_APK), version, a.disc, fails, notes, warns)
-        if not a.no_online:
-            check_online(staged, prev, nid, prev_net_id(prev), a.disc, work, fails, notes, warns)
-        if not a.no_live:
-            check_live(staged, version, fails, notes, warns)
+            want.add(release.ANDROID_APK)
+        try:
+            prev_tag, prev_names, prev = previous(a.previous, want,
+                                                  os.path.join(ROOT, "build", "rc-check"))
+            notes.append("previous release: %s" % prev_tag)
+        except (OSError, ValueError, KeyError) as e:
+            warns.append("the previous release couldn't be read (%s); a, b and e not compared with it" % e)
+    tours = a.disc and not a.no_tour
+    # Every --device gets the release under test installed from the start
+    # (an RG552's disc over Wi-Fi takes a while), its checks waiting
+    # (ready) for this machine's tours, which they are checked against.
+    local, ready, found = {}, threading.Event(), {}
+    dev = {"fails": [], "notes": [], "warns": [], "each": {}}
+    for spec in (a.device or []) if tours else []:
+        if parts.passed("h (%s)" % spec):
+            notes += parts.done["h (%s)" % spec]["notes"]
+            warns += parts.done["h (%s)" % spec]["warns"]
+            found[spec] = parts.value("h (%s)" % spec)
+    left = [s for s in (a.device or []) if tours and s not in found]
+
+    def devices_now():
+        dev["found"] = check_devices(staged, version, a.disc, left, work, local, None, dev["fails"], dev["notes"],
+                                     dev["warns"], parallel=not a.serial, each=dev["each"], ready=ready)
+    devs = threading.Thread(target=devices_now, name="devices") if left else None
+    if devs:
+        devs.start()
+    try:
+        parts.run("a", lambda: check_assets(staged, prev_names, fails, notes), fails, notes, warns)
+        nid = parts.run("b", lambda: check_versions(staged, version, prev_net_id(prev), commit, fails, notes,
+                                                    warns, prev_tag, a.net_id_reviewed), fails, notes, warns)
+        parts.run("c", lambda: check_first_run(staged, version, a.disc, work, fails, notes, warns), fails, notes,
+                  warns)
+        if tours:
+            # This machine's tours, under its heavy-job lock.
+            def local_tours():
+                got = {}
+                with heavy("rc-check local tours"):
+                    t = check_long_tour(staged, a.disc, work, fails, notes, warns, got)
+                return {"tour": t, "local": got}
+            got = parts.run("h (here)", local_tours, fails, notes, warns) or {}
+            tour = got.get("tour")
+            local.update(got.get("local") or {})
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        ready.set()
+    if tours:
+        me = "PC" if host() == "pc" else "Mac"
+        cols = [(me, ",".join(d for d in (local.get("short", (0, None))[1], local.get("long", (0, None))[1])
+                              if d))]
+        # Then the Mac's emulator (the staged APK, under the lock: it loads
+        # this machine) beside the devices (no lock: the work is on the
+        # device); --serial one after another.
+        apk = {"fails": [], "notes": [], "warns": []}
+
+        def emulator():
+            def run_it():
+                with heavy("rc-check APK on the emulator"):
+                    return check_android_tour(staged, a.disc, work, local, apk["fails"], apk["notes"], apk["warns"])
+            apk["dir"] = parts.run("h (APK)", run_it, apk["fails"], apk["notes"], apk["warns"])
+        em = threading.Thread(target=emulator) if host() == "mac" and tour else None
+        if em and not a.serial:
+            em.start()
+        elif em:
+            emulator()
+        if devs:
+            devs.join()
+            fails += dev["fails"]
+            notes += dev["notes"]
+            warns += dev["warns"]
+            found.update(dev.get("found") or {})
+            for spec, (f, n, w, base) in dev["each"].items():
+                if not f and base:
+                    parts.save("h (%s)" % spec, n, w, base)
+        if em and not a.serial:
+            em.join()
+        fails += apk["fails"]
+        notes += apk["notes"]
+        warns += apk["warns"]
+        if apk.get("dir"):
+            d = apk["dir"]
+            cols.append(("Android APK", os.path.join(d, "screentour") + "," + os.path.join(d, "screentour-long")))
+        for spec, d in found.items():
+            if d:
+                cols.append((spec, os.path.join(d, "screentour") + "," + os.path.join(d, "screentour-long")))
+        contact_sheet(version, cols, notes, warns)
+    elif not a.disc:
+        warns.append("h: no --disc; the long screen tour not run")
+    if host() == "mac":
+        parts.run("e", lambda: check_apk(staged, prev.get(release.ANDROID_APK), fails, notes, warns),
+                  fails, notes, warns)
+    if not a.no_update:
+        parts.run("d", lambda: check_update(staged, prev, version, a.disc, work, fails, notes, warns),
+                  fails, notes, warns)
+        if host() == "mac":
+            parts.run("d (Android)", lambda: check_android_update(staged, prev.get(release.ANDROID_APK), version,
+                                                                   a.disc, fails, notes, warns), fails, notes, warns)
+    if not a.no_online:
+        parts.run("f", lambda: check_online(staged, prev, nid, prev_net_id(prev), a.disc, work, fails, notes, warns),
+                  fails, notes, warns)
+    if not a.no_live:
+        parts.run("g", lambda: check_live(staged, version, fails, notes, warns), fails, notes, warns)
+    if not fails:
+        shutil.rmtree(parts.top, ignore_errors=True)
     for n in notes:
         print("ok    " + n)
     for w in warns:
@@ -963,7 +1449,7 @@ def check(a):
     sums = digest(staged) if os.path.exists(os.path.join(staged, "SHA256SUMS")) else "none"
     print("%s v%s, SHA256SUMS %s, commit %s" % ("PASS" if not fails else "FAIL", version, sums, commit[:10]))
     if a.post:
-        why = post(commit, not fails, version, sums)
+        why = post(commit, not fails, version, sums, tour)
         print("%s: %s" % (context(), why or "posted on %s" % commit[:10]))
         if why:
             return 1
@@ -983,6 +1469,23 @@ def self_test():
                 for n in sorted(files):
                     f.write("%s  %s\n" % (hashlib.sha256(files[n]).hexdigest(), n))
             return d
+        closes = ("gdl: net: shown: The host is on a different version\n"
+                  "gdl: net: the host didn't let this console in; the game closes\n")
+        assert refused_as_other_build("gdl: net: the host has another build\n" + closes)
+        assert refused_as_other_build("gdl: net: the host at 1.2.3.4:5 has a build with network protocol 7, this "
+                                      "console 6: both need the same build; netplay off\n" + closes)
+        assert not refused_as_other_build("gdl: net: the host has another build\n")  # no clean close
+        assert not refused_as_other_build(closes)  # refused for another reason
+        assert not refused_as_other_build("gdl: net: joined\ngdl: stop: frame limit\n")
+        # 0.9.7 on the protocol check: netplay off and plays alone; clean
+        # only with the host's "not let in".
+        old = ("gdl: net: the host at 127.0.0.1:5 has a build with network protocol 7, this console 6: both need "
+               "the same build; netplay off\ngdl: net: playing alone\ngdl: stop: frame limit\n")
+        host = "gdl: net: 127.0.0.1:6 has a build with network protocol 6, this console 7: not let in\n"
+        assert refused_as_other_build(old, host)
+        assert not refused_as_other_build(old)  # the host didn't say it refused
+        assert not refused_as_other_build(old.replace("gdl: net: playing alone\n", ""), host)
+        assert not refused_as_other_build("gdl: net: the host has another build\ngdl: net: playing alone\n", host)
         nid = b"0123456789/abcdef0123"
         nro = b"NRO GDL_VERSION=1.2.0\0 build " + nid + b"\0"
         ok_stage = stage({"gdl.nro": nro})
@@ -1014,6 +1517,35 @@ def self_test():
         assert "other files" in gate(good, "abd")
         assert "no rc-check-mac" in gate({"rc-check": good["rc-check"]}, "abc")
         assert "failure" in gate(dict(good, **{"rc-check": {"state": "failure", "description": "x"}}), "abc")
+        t1, t2 = " screen-tour-long " + "1" * 32, " screen-tour-long " + "2" * 32
+        same = {c: dict(v, description=v["description"] + t1) for c, v in good.items()}
+        assert gate(same, "abc") is None
+        assert "different screens" in gate(dict(same, **{"rc-check-mac": dict(good["rc-check-mac"], description=(
+            good["rc-check-mac"]["description"] + t2))}), "abc")
+        # Parts: a rerun on the same files and commit runs only what failed.
+        calls = []
+
+        def part_run(name, fail):
+            calls.append(name)
+            if fail:
+                f.append("%s failed" % name)
+            n.append("%s ran" % name)
+            return name.upper()
+        first = Parts(ok_stage, "0.0.0-selftest", "c0ffee", False)
+        try:
+            f, n, w = [], [], []
+            assert first.run("a", lambda: part_run("a", False), f, n, w) == "A"
+            first.run("b", lambda: part_run("b", True), f, n, w)
+            again = Parts(ok_stage, "0.0.0-selftest", "c0ffee", False)
+            assert again.work != first.work and os.path.isdir(first.work)
+            f, n, w, calls[:] = [], [], [], []
+            assert again.run("a", lambda: part_run("a", False), f, n, w) == "A" and n == ["a ran"]
+            again.run("b", lambda: part_run("b", False), f, n, w)
+            assert calls == ["b"] and not f, (calls, f)
+            assert not Parts(ok_stage, "0.0.0-selftest", "other", False).done  # another commit: all again
+            assert not Parts(ok_stage, "0.0.0-selftest", "c0ffee", True).done   # --fresh
+        finally:
+            shutil.rmtree(first.top, ignore_errors=True)
         print("rc_check self-test: PASS")
         return 0
     except AssertionError as e:
@@ -1036,6 +1568,13 @@ def main():
     ap.add_argument("--no-update", action="store_true", help="don't update the previous release to the RC (d)")
     ap.add_argument("--no-online", action="store_true", help="don't play the previous release online (f)")
     ap.add_argument("--no-live", action="store_true", help="don't ask the live report service (g)")
+    ap.add_argument("--no-tour", action="store_true", help="don't run the long screen tour (h)")
+    ap.add_argument("--device", action="append", help="also every game-side check on this device (h; repeat for "
+                    "more, all at once): tools/scripts/devices.py's android:<serial>, ssh:<host>, switch:<console>, "
+                    "or rg552, deck, switch from devices.env")
+    ap.add_argument("--serial", action="store_true", help="the --device runs one after another (debugging)")
+    ap.add_argument("--fresh", action="store_true",
+                    help="run every part, also those an earlier run on these staged files passed")
     ap.add_argument("--post", action="store_true", help="post %s on the commit" % context())
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()

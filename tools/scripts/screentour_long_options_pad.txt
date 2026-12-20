@@ -1,0 +1,41 @@
+# Pad script for the long screen tour's options run (screentour_long.py;
+# format: docs/xapi.md): the title, DOWN to Options, A; then each page of
+# the options menu (Audio, Game Options, Compass, Controls, Graphics)
+# opened with A, closed with B, and DOWN to the next.
+0 0 NONE
+200 0 START
+260 0 NONE
+300 0 DOWN
+306 0 NONE
+340 0 A
+346 0 NONE
+400 0 A
+406 0 NONE
+500 0 B
+506 0 NONE
+560 0 DOWN
+566 0 NONE
+600 0 A
+606 0 NONE
+700 0 B
+706 0 NONE
+760 0 DOWN
+766 0 NONE
+800 0 A
+806 0 NONE
+900 0 B
+906 0 NONE
+960 0 DOWN
+966 0 NONE
+1000 0 A
+1006 0 NONE
+1100 0 B
+1106 0 NONE
+1160 0 DOWN
+1166 0 NONE
+1200 0 A
+1206 0 NONE
+1300 0 B
+1306 0 NONE
+1360 0 DOWN
+1366 0 NONE

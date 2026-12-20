@@ -181,7 +181,8 @@ the Switch):
 | | `GDL_NET_PLAYERS=N` | | The host starts once N players (itself included) are in, without START. For tests. |
 | `timeout` | `GDL_NET_TIMEOUT` | 20 | Seconds of silence before a console is dropped (at least 4); the link shows as lost after 2. |
 | | `GDL_NET_RESYNC=0` | 1 | Tests: end the session at the first desync instead of resyncing (docs/rollback.md, "Resyncing"). |
-| | `GDL_NET_SPOIL=<frame>` | | Tests: this console's game state spoiled on purpose at that frame (player 1's armour), to see a resync put it right. |
+| | `GDL_NET_SPOIL=<frame>[+<frame>...]` | | Tests: this console's game state spoiled on purpose at those frames (player 1's armour, up to 8), to see a resync or a live copy put it right. |
+| | `GDL_NET_COPY=0` | 1 | Tests: no live copy (docs/livecopy.md); a desync a resync didn't mend ends the session. `GDL_NET_COPY_FAIL=1`: a copy to this console fails, so the session regroups. |
 | | `GDL_NET_LOG_OUT=<file>` | | Write the session's log of final frames there when it ends. |
 | | `GDL_NET_CATCHUP=<file>` | | Tests: play a session's log back without a network (above, "The session's log"). |
 | | `GDL_NET_LATE=0` | 1 | The host refuses consoles that say hello mid-game, as before joining mid-game ("Joining mid-game"). |
@@ -679,6 +680,61 @@ frames run ahead of the merged pads, and that isn't counted as a
 misprediction yet (rollback's presence fix). Most takeovers match; one
 relayed-only online run with no peer pads came apart 34 frames after S
 (the seed only). The fix belongs to rollback.c, not here.
+
+## A desync report
+
+Every desync leaves a dump on each console (`desync-<frame>-<host|join>.txt`,
+above), even one the live copy mends (docs/livecopy.md): at the copy point,
+before the host's game replaces the one that came apart, before a regroup,
+or when the session ends on it, at most three a session unless the session
+ends on one. Each ends with the session's inputs: its log of every final
+frame from frame 0 (above, "The session's log"), which by then runs past
+the split. It is the players in each
+frame, their pads and the session's sim settings, difficulty and
+multiplayer mode, nothing else: no names, room codes, addresses or saves
+(`net_log.c` takes no event but START). So a report through Report a
+problem, which takes the two newest dumps, lets the session be played
+again on any build to find the first frame and field that differ.
+
+```
+inputs: gdll 1 first 0 frames 0-4610 raw 6210 gzip 1384 crc32 1a2b3c4d
+-----BEGIN INPUTS-----
+<base64 of one gzip member of the GDLL file's bytes, 76 a line>
+-----END INPUTS-----
+```
+
+The block is text inside the dump, the one desync name the report
+service takes, so the service needs no change. Redaction leaves it alone
+(a user name could turn up in base64 by chance), and a dump too big for a
+report keeps the block whole and cuts the state dump before it. A block
+over 256 KB of base64 (hours of four players) isn't written: the log goes
+beside the dump as `desync-<frame>-<host|join>.gdll`, which no report
+takes, and the dump says so. A console with no log (it lost a frame, or is
+catching up) says `inputs: none (<why>)`. Each console writes at most three
+a session, and the time it took goes in its log
+(`src/platform/xdk/xapi/net.c` `desync_inputs`, `src/report/report_inputs.c`).
+
+`tools/scripts/desync_replay.py` reads them:
+
+```
+python3 tools/scripts/desync_replay.py extract desync-4610-host.txt -o session.gdll
+python3 tools/scripts/desync_replay.py run session.gdll --exe <gdl> --exe <other gdl> --disc <disc>
+python3 tools/scripts/desync_replay.py run session.gdll --exe <gdl> --android --dump-at 4520
+```
+
+`extract` checks the crc32 and sizes and that the log holds pads and
+START only. `run` plays it with `GDL_NET_CATCHUP` on each build (and on
+the attached Android device or emulator), a state hash a frame, and
+prints the first frame where they differ (or `--against` a console's own
+statehash.txt); `--dump-at F` also writes every hashed field around F
+(`GDL_STATEHASH_DUMP`, docs/statehash.md) to diff.
+
+`tools/scripts/desync_check.py` (ci.py's state and pc64 steps, and
+android_ci.py with the emulator as the joiner) forces one: a LAN pair,
+the joiner spoiled at 2,500 with resyncs off. Both dumps must carry the
+inputs, the two logs agree, the host's log played again gives the host's
+state hashes to the split, and a report with the host's dump passes the
+mock report service (`netcheck.py --with`).
 
 ## Session stats
 

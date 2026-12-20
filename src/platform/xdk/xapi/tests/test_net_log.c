@@ -54,10 +54,12 @@ static void round_trip(void)
         for (int i = 0; i < NETLOG_PORTS; i++)
             if (rnd(&s) % 40 == 0)
                 random_pad(&s, &cur[i]);
+        if (f == 1234) {
+            CHECK(!netlog_event(&l, 7, "hello", 5)); /* START is the only event a log takes */
+            CHECK(netlog_event(&l, NETLOG_EV_START, "hello", 5));
+        }
         if (f == 1234)
-            CHECK(netlog_event(&l, 7, "hello", 5));
-        if (f == 1234)
-            CHECK(!netlog_event(&l, 8, "x", 1)); /* one at a time */
+            CHECK(!netlog_event(&l, NETLOG_EV_START, "x", 1)); /* one at a time */
         CHECK(netlog_add(&l, first + (uint32_t)f, mask, cur));
         want_mask[f] = mask;
         for (int i = 0; i < NETLOG_PORTS; i++) {
@@ -76,7 +78,7 @@ static void round_trip(void)
         for (int i = 0; i < NETLOG_PORTS; i++)
             CHECK(pad_eq(&fr.pad[i], &want[n][i]));
         if (n == 1234) {
-            CHECK_EQ(fr.ev_type, 7);
+            CHECK_EQ(fr.ev_type, NETLOG_EV_START);
             CHECK_EQ(fr.ev_len, 5);
             CHECK(fr.ev && !memcmp(fr.ev, "hello", 5));
         } else {

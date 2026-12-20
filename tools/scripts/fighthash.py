@@ -71,7 +71,13 @@ def main():
     ap.add_argument("--android", action="store_true", help="on the attached device or emulator (android.py)")
     ap.add_argument("--work", default=os.path.join(ROOT, "build", "fighthash"))
     ap.add_argument("--against", help="another platform's statehash.txt of the same run, to compare frame by frame")
+    ap.add_argument("--device", help="on another device instead (tools/scripts/devices.py: android:<serial>, "
+                    "android-ext, ssh:<host>, switch:<console>)")
     a = ap.parse_args()
+    if a.device:
+        import devices
+        devices.use(a.device)
+        a.android = True  # every run through gamecheck.run_android, which hands it to the device
     if not a.android and not (a.exe and a.disc):
         ap.error("--exe and --disc, or --android")
     work = os.path.abspath(a.work)

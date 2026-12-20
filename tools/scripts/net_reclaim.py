@@ -20,7 +20,6 @@ Exit 0 when all three hold.
 import argparse
 import os
 import re
-import signal
 import subprocess
 import sys
 import time
@@ -102,7 +101,7 @@ def main():
         join = start("join", "player2", dict(room, GDL_FRAMES=str(a.frames)))
         check(wait_for("host", r"starting with 2 players", 60) is not None, "the session starts with 2 players")
         time.sleep(15)
-        join.send_signal(signal.SIGKILL)  # gone without a word: the host's timeout drops it
+        join.kill()  # gone without a word (SIGKILL, TerminateProcess on Windows): the host's timeout drops it
         check(wait_for("host", r"player 2 [^\n]*dropped: nothing heard", 30) is not None,
               "the host drops player 2 on its timeout")
 

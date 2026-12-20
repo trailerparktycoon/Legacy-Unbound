@@ -700,7 +700,55 @@ frame with any prints a line, and a total at exit gives the counts with
 all uploads and binds seen. In A1 and on the start screen there were
 none, on a Mac and on the Android emulator (December 2026).
 `tools/scripts/interp_pictures.py` checks the in-between pictures
-themselves (ci.py's `interp_pictures` step; docs/android.md, "CI").
+themselves (ci.py's `interp_pictures` step; docs/android.md, "CI"),
+on the route into A1 and on a title menu cursor move.
+
+Menus and other flat pictures (pretransformed, or drawn without
+perspective) draw their text a letter a draw, all with the font's
+texture, so a letter pairs with the same letter of another line just as
+well. When the menu cursor moved, the frame in between drew letters of
+the old and the new highlighted lines half way between the two (LU #6).
+A flat piece that would move 4 pixels or more keeps its blend only when
+the next draw with its texture moves the same way (the rest of its
+word), or when it has no such neighbour (the cursor, which still
+slides); the others are drawn where the newer frame has them.
+`GDL_INTERP_FLAT=0` turns this off, to compare.
+
+Where the game draws the same model more than once (a crowd of grunts,
+the planks of broken barrels), a piece can pair with the same piece of
+the copy beside it: one whose own older draw had another signature (a
+grunt in its hit flash), or a vertex the older frame's strips didn't have
+(its triangle faced away). The frame in between then drew it stretched
+half way across to the other copy (LU #6, a video from an AYN Thor). A
+vertex blended on its own takes its match only when that moves it under
+a twentieth of the screen, and one that would move far off the rest of
+its draw moves with the draw instead. A whole piece that would move a
+twentieth of the screen or more is drawn where the newer frame has it
+when the older frame drew that piece more than once and it moves off the
+way the scene moves (a camera pan moves them all alike), or when the next
+draw with its texture (the same model's next piece) moves another way.
+A piece whose texture scrolls (the Forsaken Province's vortex sky) has
+other texture coordinates each frame, so it didn't pair as a whole and was
+drawn where the newer frame has it, while the sky's other layer, its
+texture still, was blended: the two swapped places in the depth test and a
+green band showed on the left for a picture at the gate (LU #6). A pair in
+order with the same shape (each edge the same length) whose vertices move
+under a fifth of the screen blends its positions with the newer frame's
+texture coordinates, where every piece welded to it (sharing a vertex's
+place) blends too, so a stone ball or the sky's seams don't tear.
+`GDL_INTERP_VGUARD=0` turns these checks off, to compare.
+`tools/scripts/interp_pictures.py` checks for it with the player bot
+fighting among the grunts at the start of A1 (its `crowd` run): an
+in-between picture may show next to nothing where the frames either side
+of it are the same.
+
+On a live clock without `GDL_FRAME_STATS`, the log gets a line a minute
+(`gdl: pacing to <frame>`): the game's frames and the pictures sent to
+the window a second on the wall clock, the worst gap between pictures,
+and the display's refresh rate. On Android the display line also says
+what the game asked of the display at the start (its 60 Hz mode, or not)
+and is logged with the vsync line, so a Report a problem log shows how a
+device paces the game.
 
 ## Updates
 
@@ -731,3 +779,11 @@ own 640x480 back buffer.
 GDL_HEADLESS=1 GDL_FRAMES=1500 GDL_SHOT_WINDOW=1500 GDL_WIDTH=1280 GDL_HEIGHT=720 \
   GDL_DISC_DIR=<disc> build/w32/boot/gdlboot.exe
 ```
+
+`GDL_GOTO=x,y,z@N` moves player 1 on frame N to x, z, standing on the
+floor under x, y, z (y where there is none), with the camera following:
+pictures of a place a new character can't walk to. Nothing happens
+unless it is set. The Tower level holds every realm's hub;
+`36.5,0,-105` is the Forsaken Province's gate, behind 15 orange crystals
+(`tools/scripts/interp_pictures.py`'s gate run, after the Tower's opening
+story in `interp_gate_pad.txt`).

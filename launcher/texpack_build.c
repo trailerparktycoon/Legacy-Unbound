@@ -503,6 +503,20 @@ static int run(const char *const *argv, const char *cwd, const char *log, volati
     "https://raw.githubusercontent.com/upscayl/upscayl/6cfaf45b2aae2847cba4f2313b57ca20a0ddd79c/"   \
     "resources/models/ultrasharp-4x"
 
+/* The models the upscaler's release zip ships (models/ in it). One gone
+ * from an upscaler folder (a cleanup, a half-copied cache) is fetched
+ * again with the zip: the launcher only writes back the ones it carries. */
+static const char *const release_models[] = {"realesrgan-x4plus", "realesrgan-x4plus-anime", "realesr-animevideov3"};
+
+static int release_complete(const char *dir)
+{
+    size_t i;
+    for (i = 0; i < sizeof release_models / sizeof release_models[0]; i++)
+        if (!tp_has_model(dir, release_models[i]))
+            return 0;
+    return 1;
+}
+
 int tp_fetch_upscaler(const char *dir, volatile int *cancel, char *err, int errsz)
 {
 #if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
@@ -521,8 +535,11 @@ int tp_fetch_upscaler(const char *dir, volatile int *cancel, char *err, int errs
     snprintf(zip, sizeof zip, "%s/upscaler.zip", dir);
     snprintf(models, sizeof models, "%s/models", dir);
     snprintf(log, sizeof log, "%s/download.log", dir);
-    if (!tp_upscaler_exe(dir)[0]) {
-        const char *a[] = {curl, "-sSfL", "--retry", "3", "-o", zip, ESRGAN_ZIP, NULL};
+    if (!tp_upscaler_exe(dir)[0] || !release_complete(dir)) {
+        /* GDL_UPSCALER_ZIP: another place for the zip (tests: a file:// URL). */
+        const char *url = getenv("GDL_UPSCALER_ZIP") && getenv("GDL_UPSCALER_ZIP")[0] ? getenv("GDL_UPSCALER_ZIP")
+                                                                                       : ESRGAN_ZIP;
+        const char *a[] = {curl, "-sSfL", "--retry", "3", "-o", zip, url, NULL};
 #ifdef _WIN32
         const char *x[] = {"tar.exe", "-xf", zip, "-C", dir, NULL};
 #elif defined(__APPLE__)
@@ -1632,6 +1649,12 @@ int tp_build(const TpBuildOpts *o, TpProgress *pr)
     }
     for (m = 0; r == 0 && m < b.nmodels; m++)
         if (!tp_has_model(o->upscaler_dir, b.models[m])) {
+            /* Gone from the folder: fetched again (the release zip for its
+             * models, UltraSharp by itself), then looked for once more. */
+            char ferr[256];
+            if (tp_fetch_upscaler(o->upscaler_dir, &pr->cancel, ferr, sizeof ferr) == 0 &&
+                tp_has_model(o->upscaler_dir, b.models[m]))
+                continue;
             snprintf(pr->err, sizeof pr->err, "The upscaler has no model called %s.", b.models[m]);
             r = -1;
         }

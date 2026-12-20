@@ -34,6 +34,7 @@ it in the main checkout and the other worktrees too.
 """
 import argparse
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -121,6 +122,29 @@ def git(*args, cwd=None, env=None):
     return p.stdout
 
 
+def native(path):
+    """A path git printed, as this Python names it. An MSYS or Cygwin git
+    (devkitPro's, first on PATH) prints /c/... or MSYS home-folder paths on
+    Windows: its own cygpath, beside it, turns that into C:\\..., else
+    /x/... is read as drive x."""
+    if not WINDOWS or not path.startswith("/"):
+        return path
+    exe = shutil.which("git")
+    for cyg in ([os.path.join(os.path.dirname(exe), "cygpath.exe")] if exe else []) + [shutil.which("cygpath")]:
+        if cyg and os.path.isfile(cyg):
+            p = subprocess.run([cyg, "-w", path], capture_output=True, text=True, errors="replace")
+            if p.returncode == 0 and p.stdout.strip():
+                return p.stdout.strip()
+    m = re.match(r"^/([A-Za-z])(/.*)?$", path)
+    return (m.group(1).upper() + ":" + (m.group(2) or "/")) if m else path
+
+
+def git_path(*args):
+    """git's answer that is a path (rev-parse --show-toplevel and the like),
+    as a native path."""
+    return native(git(*args).strip())
+
+
 def rmtree(path):
     """shutil.rmtree, also of git's read-only object files (Windows)."""
     def writable(func, p, _):
@@ -191,11 +215,11 @@ def remove(wt, force=False):
     Every check comes before anything changes. Then the submodules'
     checkouts and git folders are only moved aside, and put back if git
     won't remove the worktree; they're deleted once it has."""
-    common = git("-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
-    own = git("-C", wt, "rev-parse", "--path-format=absolute", "--git-dir").strip()
+    common = git_path("-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    own = git_path("-C", wt, "rev-parse", "--path-format=absolute", "--git-dir")
     if norm(os.path.abspath(own)) == norm(os.path.abspath(common)):
         raise Refused("%s is the main checkout, not a worktree" % wt)
-    top = git("-C", wt, "rev-parse", "--show-toplevel").strip()
+    top = git_path("-C", wt, "rev-parse", "--show-toplevel")
     if norm(os.path.realpath(top)) != norm(os.path.realpath(wt)):
         raise Refused("%s is a folder inside worktree %s; pass the worktree itself" % (wt, top))
     if os.path.exists(os.path.join(own, "locked")):
@@ -270,7 +294,7 @@ def test_remove():
             return wt
 
         def modules(wt):
-            return os.path.join(git("-C", wt, "rev-parse", "--path-format=absolute", "--git-dir").strip(),
+            return os.path.join(git_path("-C", wt, "rev-parse", "--path-format=absolute", "--git-dir"),
                                 "modules", "decomp")
 
         def kept(wt, why):
@@ -289,7 +313,7 @@ def test_remove():
             assert os.path.isdir(modules(wt)), "the refused worktree lost its submodule's git folder"
             assert submodules(wt) == ["decomp"], "the refused worktree's submodule was uninitialised"
             assert not [n for n in os.listdir(tmp) if n.startswith(".worktree_clean-")], os.listdir(tmp)
-            common = git("-C", top, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+            common = git_path("-C", top, "rev-parse", "--path-format=absolute", "--git-common-dir")
             assert not [n for n in os.listdir(common) if n.startswith("worktree_clean-")], os.listdir(common)
 
         def forced(wt):

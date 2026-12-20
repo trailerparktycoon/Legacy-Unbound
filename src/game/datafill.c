@@ -44,6 +44,44 @@
 static uint8_t *shadow;
 static uint32_t shadow_end;
 static unsigned shadow_hits;
+/* Pointers past a pointer array's slots (pointed into the shadow) and past
+ * a struct array's elements (left in the host layout), counted. */
+static unsigned past_array_hits, past_struct_hits;
+
+/* The shadow, for canonical images (canon.c): a pointer into it is an
+ * Xbox address, the same in every build. */
+void gdl_datafill_shadow(const unsigned char **base, size_t *len)
+{
+    *base = shadow;
+    *len = shadow ? shadow_end : 0;
+}
+
+void *gdl_big_alloc(size_t n); /* src/platform/big_alloc.c */
+
+static const GdlDataSym *find(uint32_t va);
+
+/* The game's own strings the word swaps may rewrite (gdl_words_slot), where
+ * they sit in the game's globals: f(at, len) for each, for canonical
+ * images, which leave them out (each machine keeps its own words). Every
+ * global that holds a copy: a string table's labels each have their own
+ * buffer filled from their address on, so one slot's bytes sit in each
+ * label before it that reaches it (clipped to the buffer). */
+void gdl_datafill_word_slots(void (*f)(unsigned char *at, size_t len, void *arg), void *arg)
+{
+    uint32_t va, len;
+    for (unsigned i = 0; gdl_words_slot(i, &va, &len); i++) {
+        for (unsigned k = 0; k < gdl_data_nsyms; k++) {
+            const GdlDataSym *s = &gdl_data_syms[k];
+            uint32_t lo, hi;
+            if ((s->kind & 0xF) != GDL_DATA_RAW || !s->host || !s->size)
+                continue;
+            lo = va > s->va ? va : s->va;
+            hi = va + len < s->va + s->size ? va + len : s->va + s->size;
+            if (lo < hi)
+                f((unsigned char *)s->host + (lo - s->va), hi - lo, arg);
+        }
+    }
+}
 
 static const GdlDataSym *find(uint32_t va)
 {
@@ -121,8 +159,22 @@ static void *host_of(uint32_t w, int *unknown)
             shadow_hits++;
             return shadow + w;
         }
+        /* Past an array's slots, the same: the Xbox has other bytes there,
+         * and the host stub has only the slots. The stats screen's labels
+         * ("Gold", "Kills", "Exp.", pile_descs) follow lbl_00127940's four
+         * pointers, the first right at its end; taken as slots 4, 6 and 8
+         * they read as empty strings (issue #13). No pointer the game
+         * stores is an array's end pointer (check_strings and the start-up
+         * line below count them). */
+        if ((s->kind & 0xF) == GDL_DATA_PTRARRAY && off >= 4 * s->count && shadow && w < shadow_end) {
+            past_array_hits++;
+            shadow_hits++;
+            return shadow + w;
+        }
         off = off / 4 * 8;
     }
+    if ((s->kind & 0xF) == GDL_DATA_STRUCT && s->layout && off >= s->count * s->layout->xsize)
+        past_struct_hits++;
     if ((s->kind & 0xF) == GDL_DATA_STRUCT && s->layout)
         return (char *)s->host + struct_offset(s->layout, off);
     return (char *)s->host + off;
@@ -156,6 +208,94 @@ static int looks_like_address(const GdlXbe *x, uint32_t w)
 static uint8_t *xbe_bytes(void *ctx, uint32_t va, uint32_t n)
 {
     return (uint8_t *)gdl_xbe_at((const GdlXbe *)ctx, va, n);
+}
+
+/* The length of the string at Xbox address w in the image shadow, or 0 when
+ * what's there isn't one: printable text, two characters or more, ended by
+ * a NUL within 256. */
+static unsigned xbox_string_len(uint32_t w)
+{
+    unsigned n = 0;
+
+    if (!shadow || !w || w >= shadow_end)
+        return 0;
+    for (; n < 256 && w + n < shadow_end && shadow[w + n]; n++) {
+        uint8_t c = shadow[w + n];
+        if ((c < 0x20 && c != '\n' && c != '\t') || c > 0x7E)
+            return 0;
+    }
+    return n >= 2 && n < 256 && w + n < shadow_end ? n : 0;
+}
+
+/* One stored pointer: when its Xbox target is a string, the host pointer
+ * must read the same string. */
+static void check_string(const char *name, unsigned k, uint32_t w, const void *host, unsigned *checked,
+                         unsigned *differ)
+{
+    unsigned n = xbox_string_len(w);
+
+    if (!n)
+        return;
+    (*checked)++;
+    if (host && memcmp(host, shadow + w, n + 1) == 0)
+        return;
+    if (++*differ <= LOG_MAX)
+        printf("gdl: data: strings: %s[%u] = %08X reads \"%.40s\" here, \"%.40s\" on the Xbox\n", name, k,
+               (unsigned)w, host ? (const char *)host : "(null)", (const char *)(shadow + w));
+}
+
+/* After the fill: every pointer it stored (pointer stubs and the pointer
+ * fields of struct stubs) that points at a string on the Xbox must point at
+ * the same string here. A wrong landing (an address past a pointer array's
+ * slots taken as one of its slots: the stats screen's "Gold", "Kills" and
+ * "Exp." read as empty strings, issue #13) shows as a string that differs.
+ * The stats screen's labels (pile_descs in shop_all.h, 0x00127968) are
+ * listed too, for CI to read (tools/ci.py, data_strings_check). */
+static void check_strings(const GdlXbe *x)
+{
+    unsigned checked = 0, differ = 0;
+    const GdlDataSym *piles;
+
+    if (!shadow)
+        return;
+    for (unsigned i = 0; i < gdl_data_nsyms; i++) {
+        const GdlDataSym *s = &gdl_data_syms[i];
+        int kind = s->kind & 0xF;
+
+        if (kind == GDL_DATA_PTR || kind == GDL_DATA_PTRARRAY) {
+            for (uint32_t k = 0; k < s->count; k++) {
+                const uint8_t *p = gdl_xbe_at(x, s->va + 4 * k, 4);
+                uint32_t w = p ? (uint32_t)p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24 : 0;
+                check_string(s->name, k, w, ((void *const *)s->host)[k], &checked, &differ);
+            }
+        } else if (kind == GDL_DATA_STRUCT && s->layout) {
+            const GdlLayout *l = s->layout;
+            for (uint32_t e = 0; e < s->count; e++) {
+                const unsigned char *h = (const unsigned char *)s->host + (size_t)e * l->hsize;
+                for (unsigned f = 0; f < l->nfields; f++) {
+                    const GdlField *fd = &l->fields[f];
+                    if (fd->kind != GDL_FIELD_PTR)
+                        continue;
+                    for (uint32_t k = 0; k < fd->count; k++) {
+                        const uint8_t *p = gdl_xbe_at(x, s->va + e * l->xsize + fd->xoff + 4 * k, 4);
+                        uint32_t w = p ? (uint32_t)p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24 : 0;
+                        check_string(s->name, e, w, *(void *const *)(h + fd->hoff + sizeof(void *) * k),
+                                     &checked, &differ);
+                    }
+                }
+            }
+        }
+    }
+    printf("gdl: data: strings: %u pointers to strings checked, %u differ from the Xbox's\n", checked,
+           differ);
+    piles = find(0x00127968u);
+    if (piles && piles->va == 0x00127968u && (piles->kind & 0xF) == GDL_DATA_PTRARRAY && piles->count == 3) {
+        char *const *d = (char *const *)piles->host;
+        printf("gdl: data: stats labels: %s, %s, %s\n", d[0] ? d[0] : "(null)", d[1] ? d[1] : "(null)",
+               d[2] ? d[2] : "(null)");
+    } else {
+        printf("gdl: data: stats labels: no pointer array of 3 at 00127968\n");
+    }
 }
 
 int gdl_game_data_fill(void)
@@ -198,7 +338,7 @@ int gdl_game_data_fill(void)
     /* And the Xbox, its HardDisk and console as this machine. */
     gdl_platform_words_xbe(xbe_bytes, &x);
     shadow_end = x.base + x.image;
-    shadow = calloc(1, shadow_end);
+    shadow = gdl_big_alloc(shadow_end);
     if (shadow)
         gdl_xbe_load_into(&x, shadow);
     else
@@ -320,6 +460,9 @@ int gdl_game_data_fill(void)
            "words; %u flagged\n",
            filled, x.path, structs, ptrs, shadow_hits, (unsigned)unknown, zero, rawaddr,
            rawaddr_words, flagged);
+    printf("gdl: data: %u pointers past a pointer array's slots (into the image shadow), %u past a struct "
+           "array's elements\n", past_array_hits, past_struct_hits);
+    check_strings(&x);
     fflush(stdout);
     gdl_xbe_close(&x);
     gdl_ls_step("data: stubs", t1);

@@ -111,7 +111,7 @@ static struct {
     const void *caller;
 } recent[GDL_STUB_RECENT];
 static unsigned recent_next;
-static unsigned long recent_total;
+static uint32_t recent_total; /* the same size on every platform (canonical images) */
 
 int gdl_stub_recent(int k, const char **name, const void **caller)
 {

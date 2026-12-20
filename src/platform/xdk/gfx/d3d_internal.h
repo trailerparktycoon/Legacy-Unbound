@@ -254,6 +254,9 @@ void gdl_glb_draw(const GdlDraw *d);
  * what batched draws use (the picture, viewport, a texture or palette's
  * contents, a resource's life) calls it first. */
 void gdl_glb_flush(void);
+/* At the end, after the render thread (rt.c's gdl_rt_stop): the HD pack's
+ * read-ahead helper joined. */
+void gdl_glb_stop(void);
 /* Running totals: draws from the game, draws sent to GL, and the
  * performance-counter ticks spent in GL submits. */
 void gdl_glb_counts(uint64_t *game, uint64_t *gl, uint64_t *ticks);
@@ -308,6 +311,7 @@ int gdl_interp_frame_end(int ok, const D3DVIEWPORT8 *now_vp);
 void gdl_interp_reset(void);
 void gdl_interp_report(void);
 void gdl_interp_report_period(void); /* GDL_FRAME_STATS=2 */
+void gdl_interp_stop(void);          /* at the end: its helper thread joined (rt.c) */
 /* GDL_INTERP_TEXCHECK=1, on the drawing thread: a draw sampled t (bound
  * it, after any upload), and t is uploaded again. -1 until read, then 0
  * or 1. */

@@ -27,7 +27,8 @@ extern char **environ;
 #endif
 
 /* The files in tools/release.py's Windows zip (LC_WIN_ASSET): the only ones
- * an update unpacks and installs. */
+ * an update unpacks and installs. gdl.canon is built into gdl.exe
+ * (tools/scripts/canon_embed.py), not a file of its own. */
 const char *const lc_update_files[] = {"gdl-launcher.exe", "gdl.exe", "SDL2.dll", "avformat-61.dll", "avcodec-61.dll",
                                        "avutil-59.dll", "swresample-5.dll", "LICENSE.txt", "NOTICE.md", "Lato-OFL.txt",
                                        "NewRocker-OFL.txt", "LICENSE-bc7enc.txt", "SDL2-LICENSE.txt", "THIRD_PARTY.md",

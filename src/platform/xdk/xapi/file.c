@@ -56,7 +56,242 @@ typedef struct GdlFile {
      * written yet (its first write is rollback's barrier), and written. */
     GdlMemFile *store;
     int store_unwritten, wrote;
+    char *log_name;     /* GDL_READ_LOG: the Xbox path opened */
 } GdlFile;
+
+/* GDL_READ_LOG=<file>: one line per read the game makes, "R <path> <offset>
+ * <length> <destination> <fnv1a32 of the bytes>", so a level load on two
+ * builds can be compared read by read (docs/livecopy.md, the Switch's level
+ * load). gdl_read_log_note adds a line of its own (canon.c: the pool's
+ * base, so destinations become pool offsets). */
+static FILE *read_log;
+static int read_log_state; /* 0 not looked at, 1 on, -1 off */
+static SDL_SpinLock read_log_lock;
+
+static int read_log_on(void)
+{
+    if (!read_log_state) {
+        const char *path = getenv("GDL_READ_LOG");
+        read_log = path && *path ? fopen(path, "w") : NULL;
+        read_log_state = read_log ? 1 : -1;
+    }
+    return read_log_state > 0;
+}
+
+void gdl_read_log_note(const char *line)
+{
+    if (!read_log_on())
+        return;
+    SDL_AtomicLock(&read_log_lock);
+    fprintf(read_log, "%s\n", line);
+    fflush(read_log);
+    SDL_AtomicUnlock(&read_log_lock);
+}
+
+/* GDL_READ_WATCH's words (canon.c sets them once the pool is there): each
+ * check point notes a change since the one before, with both names, so a
+ * write the frame check can't place is narrowed to the calls between. */
+uintptr_t gdl_watch_addr[16];
+static uint32_t watch_val[16];
+int gdl_watch_n;
+static const char *watch_last = "start";
+
+void gdl_watch_check(const char *where)
+{
+    if (!gdl_watch_n || !read_log_on())
+        return;
+    for (int i = 0; i < gdl_watch_n; i++) {
+        uint32_t v;
+        memcpy(&v, (const void *)gdl_watch_addr[i], 4);
+        if (v != watch_val[i]) {
+            char line[160];
+            snprintf(line, sizeof(line), "C %llx %08x -> %08x between %s and %s",
+                     (unsigned long long)gdl_watch_addr[i], (unsigned)watch_val[i], (unsigned)v, watch_last, where);
+            watch_val[i] = v;
+            gdl_read_log_note(line);
+        }
+    }
+    watch_last = where;
+}
+
+/* The help text's swappable words where the game has read them
+ * (docs/livecopy.md, "The help text"): button_words.c shows START as PLUS
+ * on some consoles, so those bytes of the game's memory differ per console
+ * and stay each console's own in a live copy (canon.c). The places are the
+ * same on every console, swapped or not: a text file's swappable words are
+ * found by swapping a copy at open. A place stops being one when the game
+ * reads over it or frees it. */
+#define MAX_WORD_HOLES 256
+static uintptr_t word_hole_p[MAX_WORD_HOLES];
+static uint32_t word_hole_n[MAX_WORD_HOLES];
+static int nword_holes;
+static SDL_SpinLock word_lock;
+
+typedef struct {
+    FILE *fp;
+    int n;
+    uint32_t at[32], len[32]; /* offsets in the file */
+} WordFile;
+static WordFile word_files[8];
+
+/* Under word_lock: forget every hole that overlaps [p, p + n). */
+static void word_holes_drop(uintptr_t p, size_t n)
+{
+    for (int i = 0; i < nword_holes;)
+        if (word_hole_p[i] < p + n && p < word_hole_p[i] + word_hole_n[i]) {
+            if (read_log_on()) {
+                char line[80];
+                snprintf(line, sizeof line, "W drop %llx (%llx +%llx)", (unsigned long long)word_hole_p[i],
+                         (unsigned long long)p, (unsigned long long)n);
+                gdl_read_log_note(line);
+            }
+            word_hole_p[i] = word_hole_p[nword_holes - 1];
+            word_hole_n[i] = word_hole_n[nword_holes - 1];
+            nword_holes--;
+        } else {
+            i++;
+        }
+}
+
+void gdl_word_holes_written(const void *p, size_t n)
+{
+    if (!nword_holes || !n)
+        return;
+    SDL_AtomicLock(&word_lock);
+    word_holes_drop((uintptr_t)p, n);
+    SDL_AtomicUnlock(&word_lock);
+}
+
+/* canon.c: the holes now, up to max. */
+int gdl_word_holes(uintptr_t *p, size_t *n, int max)
+{
+    int k;
+    SDL_AtomicLock(&word_lock);
+    k = nword_holes < max ? nword_holes : max;
+    for (int i = 0; i < k; i++) {
+        p[i] = word_hole_p[i];
+        n[i] = word_hole_n[i];
+    }
+    SDL_AtomicUnlock(&word_lock);
+    return k;
+}
+
+/* f, a text file at its start: note its swappable words' places (f is
+ * left at its start). */
+static void word_file_scan(FILE *f, FILE *as)
+{
+    long n;
+    char *a, *b;
+    WordFile w = {as, 0, {0}, {0}};
+
+    if (fseek(f, 0, SEEK_END) != 0 || (n = ftell(f)) <= 0 || fseek(f, 0, SEEK_SET) != 0)
+        return;
+    a = (char *)malloc((size_t)n * 2);
+    if (!a)
+        return;
+    b = a + n;
+    if (fread(a, 1, (size_t)n, f) == (size_t)n) {
+        memcpy(b, a, (size_t)n);
+        if (gdl_button_words_text(b, (size_t)n))
+            for (long i = 0; i < n && w.n < 32;) {
+                long j = i;
+                if (a[i] == b[i]) {
+                    i++;
+                    continue;
+                }
+                while (j < n && a[j] != b[j])
+                    j++;
+                w.at[w.n] = (uint32_t)i;
+                w.len[w.n++] = (uint32_t)(j - i);
+                i = j;
+            }
+    }
+    free(a);
+    fseek(f, 0, SEEK_SET);
+    if (read_log_on()) {
+        char line[64];
+        snprintf(line, sizeof line, "W scan %d places", w.n);
+        gdl_read_log_note(line);
+    }
+    if (!w.n)
+        return;
+    SDL_AtomicLock(&word_lock);
+    for (int i = 0; i < 8; i++)
+        if (!word_files[i].fp || word_files[i].fp == as) {
+            word_files[i] = w;
+            break;
+        }
+    SDL_AtomicUnlock(&word_lock);
+}
+
+/* A read of n bytes at pos into buf from fp: its words become holes. */
+static void word_file_read(FILE *fp, long pos, const void *buf, size_t n)
+{
+    SDL_AtomicLock(&word_lock);
+    word_holes_drop((uintptr_t)buf, n);
+    for (int i = 0; i < 8; i++)
+        if (word_files[i].fp == fp && pos >= 0) {
+            for (int k = 0; k < word_files[i].n; k++) {
+                long lo = (long)word_files[i].at[k], hi = lo + (long)word_files[i].len[k];
+                if (lo < pos)
+                    lo = pos;
+                if (hi > pos + (long)n)
+                    hi = pos + (long)n;
+                if (lo < hi && nword_holes < MAX_WORD_HOLES) {
+                    if (read_log_on()) {
+                        char line[64];
+                        snprintf(line, sizeof line, "W hole %llx +%ld", (unsigned long long)((uintptr_t)buf + (uintptr_t)(lo - pos)), hi - lo);
+                        gdl_read_log_note(line);
+                    }
+                    word_hole_p[nword_holes] = (uintptr_t)buf + (uintptr_t)(lo - pos);
+                    word_hole_n[nword_holes++] = (uint32_t)(hi - lo);
+                }
+            }
+            break;
+        }
+    SDL_AtomicUnlock(&word_lock);
+}
+
+static void word_file_close(FILE *fp)
+{
+    SDL_AtomicLock(&word_lock);
+    for (int i = 0; i < 8; i++)
+        if (word_files[i].fp == fp)
+            memset(&word_files[i], 0, sizeof(word_files[i]));
+    SDL_AtomicUnlock(&word_lock);
+}
+
+/* ml_mem.c's AllocMem, AllocHiMem and FreeUnlockedMem (src/game/patches.txt):
+ * a free's holes are gone; with GDL_READ_LOG a line each, then
+ * GDL_READ_WATCH's check. */
+void gdl_alloc_note(const char *kind, long amount, const void *at)
+{
+    char line[96];
+    /* The game reads a file into the pool's top and then allocates it, so
+     * an allocation keeps the holes; a free gives the memory above its mark
+     * back, and the holes there go. */
+    if (kind[0] == 'F' && nword_holes)
+        gdl_word_holes_written(at, (size_t)(UINTPTR_MAX - (uintptr_t)at));
+    if (!read_log_on())
+        return;
+    snprintf(line, sizeof(line), "A %s %ld %llx", kind, amount, (unsigned long long)(uintptr_t)at);
+    gdl_read_log_note(line);
+    gdl_watch_check(kind);
+}
+
+static void read_log_line(const char *name, uint64_t pos, const void *buf, size_t n)
+{
+    const unsigned char *b = buf;
+    uint32_t h = 2166136261u;
+
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ b[i]) * 16777619u;
+    SDL_AtomicLock(&read_log_lock);
+    fprintf(read_log, "R %s %llu %llu %llx %08x\n", name ? name : "?", (unsigned long long)pos,
+            (unsigned long long)n, (unsigned long long)(uintptr_t)buf, (unsigned)h);
+    fflush(read_log);
+    SDL_AtomicUnlock(&read_log_lock);
+}
 
 static GdlFile *handles[MAX_HANDLES];
 static SDL_SpinLock handle_lock;
@@ -658,6 +893,11 @@ HANDLE WINAPI CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShar
     (void)hTemplateFile;
     h = create_file(lpFileName, dwDesiredAccess, dwCreationDisposition);
     gdl_ls_add(GDL_LS_OPEN, t0, 0);
+    if (h != INVALID_HANDLE_VALUE && read_log_on()) {
+        GdlFile *f = find_handle(h, 0);
+        if (f)
+            f->log_name = strdup(lpFileName);
+    }
     return h;
 }
 
@@ -873,6 +1113,11 @@ BOOL WINAPI ReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead,
         f->fp_pos = got == n ? f->base + f->pos + got : UINT64_MAX;
         gdl_ls_add(GDL_LS_READ, t0, got);
     }
+    gdl_word_holes_written(lpBuffer, got);
+    if (got && read_log_on()) {
+        read_log_line(f->log_name, f->pos, lpBuffer, got);
+        gdl_watch_check("ReadFile");
+    }
     f->pos += got;
     if (lpNumberOfBytesRead)
         *lpNumberOfBytesRead = (DWORD)got;
@@ -984,6 +1229,7 @@ BOOL WINAPI CloseHandle(HANDLE hObject)
     free(f->mem);
     f->magic = 0;
     free(f->save_path);
+    free(f->log_name);
     free(f);
     return TRUE;
 }
@@ -1251,8 +1497,17 @@ FILE *gdl_fopen(const char *xbox_path, const char *mode)
     t0 = gdl_ls_t0();
     f = open_disc_file(xbox_path, mode, &host);
 
-    if (f && !strpbrk(mode, "wa+") && gdl_button_words_is_text_file(xbox_path) && gdl_button_words_on()) {
-        words = switch_words(f, xbox_path);
+    if (f && !strpbrk(mode, "wa+") && gdl_button_words_is_text_file(xbox_path)) {
+        FILE *orig = f;
+        word_file_scan(f, f);
+        words = gdl_button_words_on() ? switch_words(f, xbox_path) : f;
+        if (words != orig) { /* the noted places are the copy's now */
+            SDL_AtomicLock(&word_lock);
+            for (int i = 0; i < 8; i++)
+                if (word_files[i].fp == orig)
+                    word_files[i].fp = words;
+            SDL_AtomicUnlock(&word_lock);
+        }
         if (words != f) {
             /* switch_words closed f: the copy is a file of its own. */
             free(host);
@@ -1280,18 +1535,61 @@ FILE *gdl_fopen(const char *xbox_path, const char *mode)
 size_t gdl_disc_fread(void *buf, size_t size, size_t n, FILE *fp)
 {
     uint64_t t0;
+    long pos0;
     size_t got;
 
     io_barrier();
     t0 = gdl_ls_t0();
+    pos0 = ftell(fp);
     if (gdl_disc_fread_pre_hook)
         gdl_disc_fread_pre_hook(buf, size * n);
     got = fread(buf, size, n, fp);
+    /* The game asks for a file's length rounded up to 16 (ml_mem.c's
+     * xReadFileSection, do_threaded_io), so its reads end past the end of
+     * the file. What fread leaves in those bytes differs: Windows' and
+     * glibc's leave the buffer as it was (the last level's bytes), the
+     * Switch's newlib writes its own (zeros, or what its buffer held). Zero
+     * on every console, so the pool is the same on each (docs/livecopy.md,
+     * "Reads past the end of a file"). */
+    if (got < n && size && feof(fp)) {
+        /* GDL_READ_TAIL_FILL=<byte> (tests): fill with that byte instead, to
+         * show whether any game code reads these bytes (a state hash that
+         * changes with it would). */
+        static int fill = -1;
+        if (fill < 0) {
+            const char *e = getenv("GDL_READ_TAIL_FILL");
+            fill = e && *e ? (int)(strtoul(e, NULL, 0) & 0xFF) : 0;
+        }
+        memset((unsigned char *)buf + got * size, fill, (n - got) * size);
+    }
 
-    if (gdl_disc_fread_hook && got)
+    if (gdl_disc_fread_hook && got < n && size)
+        gdl_disc_fread_hook(buf, n * size);
+    else if (gdl_disc_fread_hook && got)
         gdl_disc_fread_hook(buf, got * size);
 
     gdl_ls_add(GDL_LS_READ, t0, (uint64_t)got * size);
+    word_file_read(fp, pos0, buf, n * size);
+    if (got && read_log_on()) {
+        char name[160] = "?";
+        SDL_AtomicLock(&kept_lock);
+        for (int i = 0; i < HANDED_MAX; i++)
+            if (handed[i].fp == fp && handed[i].host) {
+                /* The disc folder differs per machine: its last two parts. */
+                const char *h = handed[i].host, *p = h + strlen(h);
+                int seps = 0;
+                while (p > h && seps < 2)
+                    if (*--p == '/' || *p == '\\')
+                        seps++;
+                if (seps == 2)
+                    h = p + 1;
+                snprintf(name, sizeof(name), "%s", h);
+                break;
+            }
+        SDL_AtomicUnlock(&kept_lock);
+        read_log_line(name, (uint64_t)pos0, buf, got * size);
+        gdl_watch_check("fread");
+    }
     return got;
 }
 
@@ -1315,6 +1613,7 @@ int gdl_disc_fclose(FILE *fp)
 
     io_barrier();
     t0 = gdl_ls_t0();
+    word_file_close(fp);
     r = disc_close(fp);
 
     gdl_ls_add(GDL_LS_CLOSE, t0, 0);

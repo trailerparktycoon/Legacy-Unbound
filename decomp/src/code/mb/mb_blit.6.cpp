@@ -36,22 +36,20 @@ extern int MboxCounts[12];
 // mb_blit.obj's .bss, in the PDB's order. The HILITE_ values are file
 // statics, kept static so cl knows the stores alias nothing (MBDrawBlits
 // loads the blit list ahead of the HILITE_FRAC store); statics.txt exports
-// them for the asm. k2PI stays external for its asm users.
-GDL_STATIC float HILITE_END = 0;
+// them for the asm. k2PI stays external for its asm users. In extern "C"
+// as mb_blit_draw.cpp declares them: a C++ global's name is mangled under
+// cl, so the other unit's C name would miss it.
 extern "C" {
+GDL_STATIC float HILITE_END = 0;
 tempquad TempQuadList[0x100] = {0};
 int DidTempQuads = 0;
 int NumTempQuads = 0;
 int NumTempBlits = 0;
 int NumBlitInsts = 0;
-}
 GDL_STATIC float HILITE_END_INV = 0;
-extern "C" {
 blitinst TempBlitList[0x20] = {0};
 int DidTempBlits = 0;
-}
 GDL_STATIC float HILITE_FRAC = 0;
-extern "C" {
 blitinst BlitInstanceList[0x180] = {0};
 struct mbnode *MBBlitDefaultNode = 0;
 struct mbnode *MBBlitLastNode = 0;
@@ -67,10 +65,8 @@ float k2PI = 0;
 extern "C" {
 float lbl_0012CA14 = 150.0f;    // HILITE_FRAMES
 unsigned int lbl_0012CA18 = -1; // blit_lasttex
-}
 GDL_STATIC int blit_lastflags = -1;
 GDL_STATIC int blit_lastzflags = -1;
-extern "C" {
 char lbl_0012CA24[0x1C] = "DRAWBLIT COULD NOT LOAD TEX";
 char lbl_0012CA40[0x20] = "Attempt to add too many blits";
 char lbl_0012CA60[0x2C] = "Attempt to order blits in different nodes";

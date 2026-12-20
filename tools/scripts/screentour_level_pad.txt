@@ -1,0 +1,60 @@
+# Pad script for the screen tour's level run (screentour.py, docs/screen-tour.md;
+# format: docs/xapi.md), with GDL_START_WAVE=0x100: port 0 goes through the
+# title, a new game and a one-letter name as gamecheck_idle_pad.txt does, into
+# A1 at frame 801. START at 1000 opens the pause menu (Game Menu), B at 1060
+# closes it. screentour.py gives player 1 experience at 1100
+# (GDL_SCREENLOG_EXP: a level up in play) and puts them on the exit at 1130
+# (GDL_SCREENLOG_EXIT); then A every 66 frames takes the level's stats, the
+# level-up page, the shop (its EXIT), the inventory and the select screen's
+# Done, back to the Tower.
+0 0 NONE
+200 0 START
+260 0 NONE
+300 0 A
+360 0 NONE
+400 0 A
+460 0 NONE
+620 0 UP
++6 0 NONE
++20 0 RIGHT
++6 0 NONE
++20 0 A
++6 0 NONE
+758 0 A
+764 0 NONE
+824 0 A
+830 0 NONE
+890 0 A
+896 0 NONE
+1000 0 START
+1006 0 NONE
+1060 0 B
+1066 0 NONE
+1290 0 A
+1296 0 NONE
+1356 0 A
+1362 0 NONE
+1422 0 A
+1428 0 NONE
+1488 0 A
+1494 0 NONE
+1554 0 A
+1560 0 NONE
+1620 0 A
+1626 0 NONE
+1686 0 A
+1692 0 NONE
+1752 0 A
+1758 0 NONE
+1818 0 A
+1824 0 NONE
+1884 0 A
+1890 0 NONE
+1950 0 A
+1956 0 NONE
+2016 0 A
+2022 0 NONE
+2082 0 A
+2088 0 NONE
+2148 0 A
+2154 0 NONE

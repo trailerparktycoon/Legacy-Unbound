@@ -79,7 +79,10 @@ static int room(NetLog *l, size_t more)
 
 int netlog_event(NetLog *l, unsigned type, const void *data, unsigned len)
 {
-    if (l->ev_on || type == 0 || type > 255 || len > NETLOG_MAX_EVENT)
+    /* START is the only event a log holds, and its text the only thing in
+     * a log but pads: logs go into desync reports (docs/netplay.md, "A
+     * desync report"), which must carry nothing about the players. */
+    if (l->ev_on || type != NETLOG_EV_START || len > NETLOG_MAX_EVENT)
         return 0;
     l->ev_type = (unsigned char)type;
     l->ev_len = (uint16_t)len;
@@ -208,20 +211,39 @@ int netlog_next(NetLogReader *r, NetLogFrame *out)
     return 1;
 }
 
+static void file_header(const NetLog *l, unsigned char h[12])
+{
+    static const unsigned char magic[8] = {'G', 'D', 'L', 'L', 1, 0, 0, 0};
+    memcpy(h, magic, 8);
+    h[8] = (unsigned char)l->first;
+    h[9] = (unsigned char)(l->first >> 8);
+    h[10] = (unsigned char)(l->first >> 16);
+    h[11] = (unsigned char)(l->first >> 24);
+}
+
 int netlog_write_file(const NetLog *l, const char *path)
 {
-    unsigned char h[12] = {'G', 'D', 'L', 'L', 1, 0, 0, 0};
+    unsigned char h[12];
     FILE *f = fopen(path, "wb");
     int ok;
 
     if (!f)
         return 0;
-    h[8] = (unsigned char)l->first;
-    h[9] = (unsigned char)(l->first >> 8);
-    h[10] = (unsigned char)(l->first >> 16);
-    h[11] = (unsigned char)(l->first >> 24);
+    file_header(l, h);
     ok = fwrite(h, 1, sizeof(h), f) == sizeof(h) && (l->n == 0 || fwrite(l->b, 1, l->n, f) == l->n);
     return fclose(f) == 0 && ok;
+}
+
+unsigned char *netlog_file_bytes(const NetLog *l, size_t *n)
+{
+    unsigned char *b = (unsigned char *)malloc(12 + l->n);
+    if (!b)
+        return NULL;
+    file_header(l, b);
+    if (l->n)
+        memcpy(b + 12, l->b, l->n);
+    *n = 12 + l->n;
+    return b;
 }
 
 unsigned char *netlog_read_file(const char *path, size_t *n, uint32_t *first)

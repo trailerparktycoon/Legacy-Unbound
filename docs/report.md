@@ -69,7 +69,7 @@ names, each checked against the same list the service has
 | `report.txt` | The header: version, platform, OS and version, GPU, the time |
 | `gdl.log` (`GDL_LOG`'s file, or the Switch's), `last-run.log` (the launcher's), `previous-run.log` | The log, and the run before's (kept at start so a report after a crash still has it) |
 | `crash-*.txt` (the newest 2), `fatal.txt`, `missing.txt`, `exit-state.txt` | The run files |
-| `desync-*.txt` (the newest 2), `netplay-stats.txt` | LAN and online play |
+| `desync-*.txt` (the newest 2, each with the session's inputs: docs/netplay.md, "A desync report"), `netplay-stats.txt` | LAN and online play |
 | `gdl.ini` | The settings |
 
 Never saves (`user/`), the game's files, disc images or HD texture packs.

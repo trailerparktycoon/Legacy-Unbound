@@ -1,0 +1,38 @@
+# Pad script for interp_pictures.py's gate run (format: docs/xapi.md): a new
+# character through the title and the Tower's opening story (as
+# gamecheck_idle_pad.txt to the character, then A through the pages), in the
+# Tower from about frame 1420; GDL_GOTO puts them at the Forsaken Province's
+# gate on frame 1450, and they walk back as far as the barrier, then into
+# the portal ring, twice, the camera swinging round at the gate (LU #6).
+0 0 NONE
+200 0 START
+260 0 NONE
+300 0 A
+360 0 NONE
+400 0 A
+460 0 NONE
+620 0 UP
++6 0 NONE
++20 0 RIGHT
++6 0 NONE
++20 0 A
++6 0 NONE
+758 0 A
+764 0 NONE
+900 0 A
++6 0 NONE
+960 0 A
++6 0 NONE
+1020 0 A
++6 0 NONE
+1080 0 A
++6 0 NONE
+1140 0 A
++6 0 NONE
+1200 0 A
++6 0 NONE
+1460 0 LY=-32768
+1535 0 LY=32767
+1600 0 LY=-32768
+1660 0 LY=32767
+1720 0 NONE

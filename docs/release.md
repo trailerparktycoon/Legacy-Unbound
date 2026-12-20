@@ -20,12 +20,13 @@ the device checks, and the replies after publishing.
 | --- | --- | --- | --- |
 | Windows (gdl.exe, gdl-launcher.exe) | the PC (Visual Studio, pc64) | `legacy-unbound-windows-x64.zip` (release.py makes it) | (built there) |
 | Switch (gdl.nro) | the PC (devkitPro's MSYS shell) | `legacy-unbound-switch.zip` and `gdl.nro` (release.py makes the zip) | (built there) |
-| Linux and the Steam Deck | WSL on the PC, or a Linux box | `legacy-unbound-linux-x86_64.tar.gz` (`package_linux.py`) | the tarball and its build folder (`--linux-dir`: CMakeCache.txt and the unstripped `gdl`, `gdl-launcher` for the symbols) |
+| Linux and the Steam Deck | the Mac, in Docker (`linux_docker.py`); or WSL on the PC, or a Linux box | `legacy-unbound-linux-x86_64.tar.gz` (`package_linux.py`) | the tarball and its build folder (`--linux-dir`: CMakeCache.txt and the unstripped `gdl`, `gdl-launcher` for the symbols) |
 | macOS (Apple Silicon) | the Mac only (Apple clang, codesign) | `legacy-unbound-macos-arm64.zip` (`package_macos.py`) | the zip, and `gdl.dSYM`, `gdl-launcher.dSYM` for the symbols |
 | Android (arm64) | the Mac (Android SDK and NDK, the release key) | `legacy-unbound-android-arm64.apk` (`android.py build --release`) | the APK |
 
 The Mac app can only be built and signed on a Mac. The Linux folder needs
-Linux; WSL on the PC works (docs/linux.md, "A build for playing"), and its
+Linux: the Mac builds it in an amd64 container (docs/linux.md, "Built in
+Docker"); WSL on the PC works too (docs/linux.md, "A build for playing"), and its
 folders are under `\\wsl.localhost\<distribution>\` from Windows. A Deck
 can build it too, but SteamOS has no compiler by default.
 
@@ -46,7 +47,17 @@ cmake --build build/pc64r --config RelWithDebInfo --target gdl gdl_launcher
 configure line plus `-DGDL_DATA_AT_RUNTIME=ON -DGDL_VERSION=X`, into
 `build/nxr`.
 
-**Linux** (WSL or Linux, docs/linux.md):
+**Linux** (the Mac, docs/linux.md, "Built in Docker"):
+
+```sh
+python3 tools/scripts/linux_docker.py build --version X
+python3 tools/scripts/linux_docker.py check --fight-hash <the PC's and Mac's> --screen-tour <theirs>
+```
+
+The tarball is in `build/linux-docker/dist/` and `--linux-dir` is
+`build/linux-docker/linux-dir/`; copy both to the PC for release.py.
+
+Or in WSL or on Linux:
 
 ```sh
 python3 tools/scripts/linux_sysroot.py --configure ~/gdl-linux/build-rel -- -DGDL_VERSION=X
@@ -127,7 +138,8 @@ check a session with one console on each version, both ways round.
 play with 0.9.5 or older. 0.9.7 keeps 0.9.6's `c0b9c263fc/9fd2df9a9e`: since
 0.9.6 only the start screen's pages, the report page, the pads' button
 order, Android's Back and the updater changed, none of what a session
-agrees on.
+agrees on. 0.9.8 takes its own again: its live copy is protocol 7, so it
+doesn't play with 0.9.7 or older.
 
 ## 2. Stage and check (the PC)
 
@@ -279,6 +291,10 @@ the release commit:
 python3 tools/rc_check.py --staged build/release/X --version X --disc <disc> --post
 ```
 
+Run again on the same staged files and commit, it runs only the parts
+that failed or never ran (a device that failed, say), and keeps the rest
+from the earlier run (`build/rc-check/runs/`); `--fresh` runs them all.
+
 - **a, the asset set**: SHA256SUMS lists and matches every file, only
   allow-listed names, every name an updater fetches is there (read from the
   updaters' sources), and none the previous release had is missing.
@@ -316,17 +332,46 @@ python3 tools/rc_check.py --staged build/release/X --version X --disc <disc> --p
   private gdl.ini), the device checklist keeps the in-app update.
 - **f, online**: the RC hosts a LAN game and the previous release joins
   (`netrun.py --join-exe`): the same net id plays the same game, another
-  gets the clean "another build" refusal.
+  gets the clean refusal: "The host is on a different version", then the
+  game closes (exit 5), whether the build is named or the protocols
+  already differ.
 - **g, the live report service**: `GET /v1/info` on the clients' default
   service lists the platforms and version rule it takes; this release's
   must pass. Until the route is deployed (server/report, the owner's
   step), a loud WARN says what to check by hand.
+- **h, the long screen tour** (with `--disc`; `--no-tour` skips it): this
+  machine's asset, unpacked as for c, plays `screentour_long.py`'s runs
+  (a boss and the world's end, a purchase, save, quit and load, a secret
+  level, every option page, a movie, four players, the start screen's
+  Saves pages), each screen with its words and picture
+  (docs/screen-tour.md, "The long tour"). Its digest goes in the status,
+  and the gate refuses a PC and a Mac whose digests differ. On the Mac the
+  staged APK gets every game-side check on an emulator of its own (port
+  5588), installed fresh. It's the release APK itself, not a debug build:
+  the test settings work in every build, and each run's files are read
+  from the app's external files folder (`--ext`), since a release APK
+  refuses `run-as`. Its digests must be the Mac's. `--device SPEC`
+  (repeatable; `tools/scripts/devices.py`) does the same on a Switch, a
+  Steam Deck or an RG552: the release installed there, then both tours,
+  the fight's hashes, the game's rules, the online features with sync
+  (not on a release APK, which speaks HTTPS only) and a late join to a host
+  here. Each device's digests must be this machine's. The devices and the
+  emulator run at the same time, each with its own ports and folder, one
+  report at the end (`--serial` for one at a time); this machine's
+  heavy-job lock covers only its own runs and the emulator. Each device's
+  screen is off between runs and at the end, failed runs too
+  (docs/screen-tour.md, "Screens off"); the RG552 sleeps last, and the
+  gate says to wake it and run `adb tcpip 5555`. Device addresses and
+  keys come from the git-ignored `tools/scripts/devices.env`. Last, a contact sheet
+  of every tour picture per platform
+  (`build/rc-check/sheet-<version>-<machine>/index.html`; a look in
+  [release-checklist.md](release-checklist.md)).
 
 The previous release is the public repository's latest, downloaded
 read-only into `build/rc-check/<tag>`. `--post` sets `rc-check` (the PC)
 or `rc-check-mac` (the Mac) on the commit, success or failure, with the
-SHA256SUMS digest. `release.py --publish` refuses unless both are
-successes for this staging's digest; `--skip-rc-check` publishes anyway
+SHA256SUMS digest and the long tour's. `release.py --publish` refuses
+unless both are successes for this staging's digest with the same tour; `--skip-rc-check` publishes anyway
 with a warning, an emergency only and the owner's call. Then the device
 checks in [release-checklist.md](release-checklist.md), which no machine
 can do.

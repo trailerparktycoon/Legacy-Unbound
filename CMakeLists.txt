@@ -255,7 +255,8 @@ add_library(gdl_platform STATIC
   src/platform/xbe.c
   src/platform/button_words.c
   src/platform/pad_layout.c
-  src/platform/portable.c)
+  src/platform/portable.c
+  src/platform/big_alloc.c)
 gdl_target_defaults(gdl_platform)
 target_compile_definitions(gdl_platform PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_include_directories(gdl_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -323,6 +324,10 @@ gdl_target_defaults(gdl)
 target_link_libraries(gdl PRIVATE gdl_platform)
 # The port owns main(); no SDL2main.
 target_compile_definitions(gdl PRIVATE SDL_MAIN_HANDLED)
+if(NOT APPLE AND NOT WIN32)
+  # Every exit stops the render thread first (main.c's __wrap_exit).
+  target_link_options(gdl PRIVATE -Wl,--wrap=exit)
+endif()
 endif()
 if(GDL_GAME_C AND WIN32)
   # No console window behind the game when a player starts gdl.exe; its
@@ -333,6 +338,71 @@ if(GDL_GAME_C AND WIN32)
   target_link_options(gdl PRIVATE /ENTRY:mainCRTStartup)
 endif()
 add_dependencies(gdl gdl_gen)
+if(GDL_GAME_C AND APPLE)
+  # The program above 1 TB, as on the other desktops (Linux's PIE loads at
+  # 0x55xx'xxxxxxxx): linked there, and slid from there. At the Mac's own
+  # 0x1'0xxxxxxx a pair of small ints side by side (1 in the high one)
+  # reads as an address in the program, which the live copy's images
+  # (src/game/canon.c) must never take for one. main.c's mac_memory_high
+  # does the same for the heaps. Each segment 256 MB apart, all within the
+  # 2 GB dyld reads an export's offset in.
+  target_link_options(gdl PRIVATE "LINKER:-segaddr,__TEXT,0x5D5C00000000" "LINKER:-segaddr,__DATA_CONST,0x5D5C10000000"
+                      "LINKER:-segaddr,__DATA,0x5D5C20000000" "LINKER:-segaddr,__LINKEDIT,0x5D5C40000000"
+                      "LINKER:-no_fixup_chains")
+endif()
+
+# The symbol table for canonical game images (src/game/canon.c,
+# docs/livecopy.md), gdl.canon beside the program, from the program's own
+# symbols: the PDB on MSVC, the ELF symbol table on Linux, Android and the
+# Switch, the symbol table, debug map and DWARF on the Mac. On the Switch it
+# goes in the NRO's romfs (src/platform/switch), since the updater replaces
+# gdl.nro alone; Android's in GDL_CANON_DIR, which the APK's assets take
+# (android/app/build.gradle). Each table names its program's build id, and
+# the game uses no other program's (canon.c, load_table). On Windows and
+# Linux the table is also built into gdl.exe and gdl (canon_embed.py, after
+# the last byte, so the build id stays), since the 0.9.7 updaters install a
+# fixed list of files without gdl.canon.
+set(GDL_CANON_DIR "" CACHE PATH "Where Android's build writes gdl.canon (the APK's assets)")
+if(NINTENDO_SWITCH)
+  set(GDL_NX_ROMFS "${CMAKE_BINARY_DIR}/romfs")
+  file(MAKE_DIRECTORY "${GDL_NX_ROMFS}")
+  add_custom_command(TARGET gdl POST_BUILD
+    COMMAND ${GDL_PY} "${PROJECT_SOURCE_DIR}/tools/scripts/canon_syms.py" elf "$<TARGET_FILE:gdl>"
+            -o "${GDL_NX_ROMFS}/gdl.canon" -n "${CMAKE_BINARY_DIR}/gdl.canon.names"
+    VERBATIM)
+elseif(GDL_GAME_C AND MSVC)
+  add_custom_command(TARGET gdl POST_BUILD
+    COMMAND ${GDL_PY} "${PROJECT_SOURCE_DIR}/tools/scripts/canon_syms.py" pe "$<TARGET_FILE:gdl>"
+            "$<TARGET_FILE_DIR:gdl>/gdl.pdb" -o "$<TARGET_FILE_DIR:gdl>/gdl.canon"
+            -n "$<TARGET_FILE_DIR:gdl>/gdl.canon.names"
+    COMMAND ${GDL_PY} "${PROJECT_SOURCE_DIR}/tools/scripts/canon_embed.py" add "$<TARGET_FILE:gdl>"
+            "$<TARGET_FILE_DIR:gdl>/gdl.canon"
+    VERBATIM)
+elseif(GDL_GAME_C AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+  add_custom_command(TARGET gdl POST_BUILD
+    COMMAND ${GDL_PY} "${PROJECT_SOURCE_DIR}/tools/scripts/canon_syms.py" elf "$<TARGET_FILE:gdl>"
+            -o "$<TARGET_FILE_DIR:gdl>/gdl.canon" -n "$<TARGET_FILE_DIR:gdl>/gdl.canon.names"
+    COMMAND ${GDL_PY} "${PROJECT_SOURCE_DIR}/tools/scripts/canon_embed.py" add "$<TARGET_FILE:gdl>"
+            "$<TARGET_FILE_DIR:gdl>/gdl.canon"
+    VERBATIM)
+elseif(GDL_GAME_C AND GDL_ANDROID)
+  if(GDL_CANON_DIR)
+    set(_canon_dir "${GDL_CANON_DIR}")
+  else()
+    set(_canon_dir "$<TARGET_FILE_DIR:gdl>")
+  endif()
+  set(_canon_out "${_canon_dir}/gdl.canon")
+  add_custom_command(TARGET gdl POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_canon_dir}"
+    COMMAND ${GDL_PY} "${PROJECT_SOURCE_DIR}/tools/scripts/canon_syms.py" elf "$<TARGET_FILE:gdl>"
+            -o "${_canon_out}" -n "${CMAKE_BINARY_DIR}/gdl.canon.names"
+    VERBATIM)
+elseif(GDL_GAME_C AND APPLE)
+  add_custom_command(TARGET gdl POST_BUILD
+    COMMAND ${GDL_PY} "${PROJECT_SOURCE_DIR}/tools/scripts/canon_syms.py" macho "$<TARGET_FILE:gdl>"
+            -o "$<TARGET_FILE_DIR:gdl>/gdl.canon" -n "$<TARGET_FILE_DIR:gdl>/gdl.canon.names"
+    VERBATIM)
+endif()
 
 # The updater's core: version, release feed, SHA-256, HTTP (src/update).
 add_subdirectory(src/update)

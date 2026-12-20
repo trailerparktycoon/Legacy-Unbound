@@ -6,7 +6,9 @@ set(GDL_NX_VERSION "${GDL_VERSION_CLEAN}")
 
 nx_generate_nacp(gdl.nacp NAME "Legacy Unbound" AUTHOR "Legacy Unbound"
                  VERSION "${GDL_NX_VERSION}")
-nx_create_nro(gdl NACP gdl.nacp)
+# The romfs holds gdl.canon, the live copy's symbol table (CMakeLists.txt
+# at the top, docs/livecopy.md).
+nx_create_nro(gdl NACP gdl.nacp ROMFS "${GDL_NX_ROMFS}")
 
 nx_generate_nacp(gdl_smoke.nacp NAME "gdl platform smoke" AUTHOR "gdl-port"
                  VERSION "${GDL_NX_VERSION}")

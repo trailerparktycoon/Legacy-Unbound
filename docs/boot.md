@@ -78,6 +78,8 @@ The xapi lane can also read the disc image directly (`GDL_DISC_IMAGE`).
 | `GDL_TIMEOUT` | 60 | seconds without a frame before the run is called hung |
 | `GDL_SHOT` | | frames to save as `boot-<N>.ppm` in the working directory, e.g. `60,700` |
 | `GDL_SHOT_WINDOW` | | frames to save as `window-<N>.ppm`: the window as presented ([pc-settings.md](pc-settings.md)) |
+| `GDL_SHOT_DIR` | | the folder those pictures (and `GDL_START_SCREEN_SCRIPT`'s shots) go to, else the working folder; Android test runs of a release APK use its external files folder (docs/screen-tour.md) |
+| `GDL_SHOT_CELLS` | | `1`: save those pictures as the 80x60 cells the screen tour compares (14 KB each), for runs on devices (docs/screen-tour.md) |
 | `GDL_TRACE` | | imports to log with their first four stack arguments, ecx, edx and caller, e.g. `_D3DDevice_SetTexture@8,_XInputGetState@8` (400 calls each) |
 | `GDL_TRACE_FROM` | 0 | frame to start tracing at |
 | `GDL_WAV` | | fixed clock only: write the mix to this WAV file, frame by frame (run with `SDL_AUDIODRIVER=none`) |

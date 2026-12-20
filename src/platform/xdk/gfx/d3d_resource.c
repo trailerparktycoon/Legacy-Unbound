@@ -156,7 +156,7 @@ GdlTexture *gdl_texture_create(UINT w, UINT h, UINT levels, DWORD usage, uint32_
         t->level_pitch[l] = gdl_texture_level_pitch(fmt, lw, lh, t->level_size[l]);
         total += (t->level_size[l] + 127u) & ~127u; /* levels start 128-byte aligned */
     }
-    t->mem = (uint8_t *)gdl_xdk_calloc(1, total ? total : 1);
+    t->mem = (uint8_t *)gdl_xdk_calloc_data(1, total ? total : 1);
     if (!t->mem) {
         gdl_xdk_free(t);
         return NULL;
@@ -310,7 +310,7 @@ static HRESULT create_buffer(UINT len, DWORD type, DWORD fvf, GdlBuffer **out)
 
     if (!b)
         return E_OUTOFMEMORY;
-    b->mem = (uint8_t *)gdl_xdk_calloc(1, len ? len : 1);
+    b->mem = (uint8_t *)gdl_xdk_calloc_data(1, len ? len : 1);
     if (!b->mem) {
         gdl_xdk_free(b);
         return E_OUTOFMEMORY;

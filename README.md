@@ -11,7 +11,7 @@ internet.
 It is code only. No game files come with it: you play with your own copy of
 the game.
 
-> **Beta (version 0.9.7).** The game is playable, but expect rough edges,
+> **Beta (version 0.9.8).** The game is playable, but expect rough edges,
 > and please report what you find (see
 > [Reporting a problem](#reporting-a-problem)).
 
@@ -627,8 +627,8 @@ release's `SHA256SUMS` before anything changes. More in
   card.
 - **Updates on Linux and the Steam Deck** use the system's own `libcurl`.
   SteamOS and the common desktop Linux systems have it.
-- **0.9.7 plays online and on a LAN with 0.9.6 and 0.9.7 only**, not with
-  0.9.5 or older. Update every console first.
+- **0.9.8 plays online and on a LAN with 0.9.8 only**, not with 0.9.7 or
+  older. Update every console first.
 - **On Android** there are no touch controls yet, and exported save files
   can't be copied off the device: use a code or sync (see
   [Moving saves between devices](#moving-saves-between-devices)).
@@ -722,9 +722,8 @@ same server. Check the room code, and that everyone has the same version. If
 Windows Firewall asks, allow it on private networks.
 
 **It says the host is on a different version.**
-Everyone needs a version that plays with the others'. 0.9.7 plays with
-0.9.6, but neither plays online or on a LAN with 0.9.5 or older: update
-every console.
+Everyone needs a version that plays with the others'. 0.9.8 doesn't play
+online or on a LAN with 0.9.7 or older: update every console.
 
 **My connection dropped in the middle of an online game.**
 Choose **Join online** with the same room code within five minutes to take

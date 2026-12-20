@@ -200,13 +200,98 @@ static void screen_close(void)
     g.px = g.rgba = NULL;
 }
 
+static void save_canvas(const char *path);
+
+/* GDL_START_SCREEN_SCRIPT=<file>: the start screen driven by a script, for
+ * the long screen tour (tools/scripts/screentour_long.py, docs/screen-tour.md),
+ * headless and with GDL_FRAMES too, on any platform. Lines, by the time
+ * since the screen opened (it runs before the game's frame clock):
+ *
+ *   <ms> UP|DOWN|LEFT|RIGHT|OK|BACK|START|X|Y   that button pressed
+ *   <ms> page <name>   a page mark in GDL_UI_TEXTLOG (ui_text_log_page)
+ *   <ms> shot <file>   the screen's picture (save_canvas; in GDL_SHOT_DIR)
+ *   <ms> end           the run stops here (exit 0)
+ *
+ * The pads and keyboard are left out while it runs. */
+static struct {
+    FILE *f;
+    int on;
+    uint64_t t0, at;
+    char what[200];
+} scr;
+
+static int script_open(void)
+{
+    const char *path = getenv("GDL_START_SCREEN_SCRIPT");
+
+    if (!scr.on && path && *path && (scr.f = fopen(path, "r")) != NULL) {
+        scr.on = 1;
+        scr.t0 = SDL_GetTicks64();
+        scr.what[0] = 0;
+        printf("gdl: start screen: script %s\n", path);
+    }
+    return scr.on;
+}
+
+/* The script's buttons due by now; its marks and shots done on the way. */
+static unsigned script_pressed(void)
+{
+    static const char *names[] = {"UP", "DOWN", "OK", "BACK", "START", "Y", "LEFT", "RIGHT", "X"};
+    unsigned b = 0;
+    char line[256], arg[200];
+    unsigned long long ms;
+    int i;
+
+    for (;;) {
+        if (!scr.what[0]) {
+            if (!scr.f || !fgets(line, sizeof line, scr.f))
+                return b;
+            if (line[0] == '#' || sscanf(line, "%llu %199[^\n]", &ms, scr.what) != 2) {
+                scr.what[0] = 0;
+                continue;
+            }
+            scr.at = ms;
+        }
+        if (SDL_GetTicks64() - scr.t0 < scr.at)
+            return b;
+        if (sscanf(scr.what, "page %199s", arg) == 1) {
+            ui_text_log_page(arg);
+        } else if (sscanf(scr.what, "shot %199s", arg) == 1) {
+            const char *dir = getenv("GDL_SHOT_DIR"); /* as GDL_SHOT_WINDOW's (platform.c) */
+            char path[512];
+            snprintf(path, sizeof path, "%s%s%s", dir && *dir ? dir : "", dir && *dir ? "/" : "", arg);
+            if (g.px)
+                save_canvas(path);
+        } else if (!strncmp(scr.what, "end", 3)) {
+            printf("gdl: start screen: script ends at %llu ms\n", (unsigned long long)scr.at);
+            fflush(stdout);
+            exit(0);
+        } else {
+            for (i = 0; i < 9; i++)
+                if (!strcmp(scr.what, names[i])) {
+                    /* One button a call: two presses due in one slow frame
+                     * (a console's first frames) would merge into one, and
+                     * six DOWNs to Saves would stop at Find a game. The rest
+                     * wait for the next frames. */
+                    if (b)
+                        return b;
+                    b = 1u << i;
+                }
+        }
+        scr.what[0] = 0;
+    }
+}
+
 /* Buttons pressed since the last call, from this console's pad 0 and the
- * keyboard (the game's own bindings: Enter is START, Z is A, X is B). */
+ * keyboard (the game's own bindings: Enter is START, Z is A, X is B), or
+ * GDL_START_SCREEN_SCRIPT's. */
 static unsigned pressed(void)
 {
     GdlNetPad p;
     unsigned now = 0, down;
 
+    if (scr.on)
+        return script_pressed();
     gdl_pad_local_state(&p);
     if ((p.buttons & 0x0001) || p.ly > 16000)
         now |= B_UP;
@@ -579,12 +664,29 @@ static void end_hook(const char *title, const char *line)
     screen_close();
 }
 
-/* The canvas as it is to a PPM file (GDL_NET_SHOT, for headless tests). */
+/* The canvas as it is to a PPM file (GDL_NET_SHOT, GDL_START_SCREEN_SCRIPT's
+ * shot, for headless tests). */
 static void save_canvas(const char *path)
 {
     FILE *f = fopen(path, "wb");
+    const char *cells = getenv("GDL_SHOT_CELLS");
     if (!f)
         return;
+    if (cells && *cells && *cells != '0') { /* the screen tour's cells, as the window's (gl.c) */
+        unsigned char *rgb = (unsigned char *)malloc((size_t)W * H * 3);
+        if (rgb) {
+            for (int i = 0; i < W * H; i++) {
+                rgb[i * 3] = (unsigned char)(g.px[i] >> 16);
+                rgb[i * 3 + 1] = (unsigned char)(g.px[i] >> 8);
+                rgb[i * 3 + 2] = (unsigned char)g.px[i];
+            }
+            gdl_shot_cells(f, rgb, W, H, 0);
+            free(rgb);
+            fclose(f);
+            printf("gdl: net: the page's cells saved to %s\n", path);
+            return;
+        }
+    }
     fprintf(f, "P6 %d %d 255\n", W, H);
     for (int i = 0; i < W * H; i++) {
         unsigned char b[3] = {(unsigned char)(g.px[i] >> 16), (unsigned char)(g.px[i] >> 8), (unsigned char)g.px[i]};
@@ -1694,7 +1796,8 @@ void gdl_start_screen(void)
     uint64_t quit_at;
     int quit_secs;
 
-    if (gdl_config.headless || (frames && *frames && strcmp(frames, "0") != 0) || (on && strcmp(on, "0") == 0) ||
+    if ((!getenv("GDL_START_SCREEN_SCRIPT") &&
+         (gdl_config.headless || (frames && *frames && strcmp(frames, "0") != 0) || (on && strcmp(on, "0") == 0))) ||
         screen_open() != 0) {
         /* Headless too: the notice draws to the hidden window; the end
          * page is logged, and the run starts again only with GDL_NET_THEN
@@ -1732,6 +1835,7 @@ void gdl_start_screen(void)
     gdl_net_notice_hook = notice_hook;
     printf("gdl: start screen\n");
     fflush(stdout);
+    script_open();
     if (gdl_config.net) {
         if (run_lobby() == 0) {
             screen_close();

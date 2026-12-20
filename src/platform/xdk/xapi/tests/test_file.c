@@ -373,6 +373,11 @@ static void test_platform_words(void)
     CHECK_EQ(gdl_platform_words_xbe(save_at, NULL), 2);
     CHECK(memcmp(fake_save + 0x0C, "Switch\0\0", 8) == 0);
     CHECK(memcmp(fake_save + 0x14, "SD Card\0", 8) == 0);
+#elif defined(__ANDROID__)
+    /* "The device storage will now be accessed", not the PC's HardDisk. */
+    CHECK_EQ(gdl_platform_words_xbe(save_at, NULL), 2);
+    CHECK(memcmp(fake_save + 0x0C, "device\0\0", 8) == 0);
+    CHECK(memcmp(fake_save + 0x14, "storage\0", 8) == 0);
 #else
     CHECK_EQ(gdl_platform_words_xbe(save_at, NULL), 1);
 #ifdef __APPLE__

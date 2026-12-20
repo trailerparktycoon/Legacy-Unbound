@@ -55,6 +55,12 @@ the last data word (`shared/item.h`).
 
 ## Check two runs
 
+A desync dump carries the session's inputs (docs/netplay.md, "A desync
+report"): `tools/scripts/desync_replay.py run` plays them on two builds,
+or a build and Android, with a hash a frame and names the first frame that
+differs.
+
+
 ```powershell
 python tools/scripts/gen_lockstep_pad.py        # tools/scripts/lockstep_pad.txt
 ```
@@ -164,6 +170,36 @@ hashes are output of the player's disc, so each machine keeps its file.
 - ci.py's android step plays the same fight on the emulator and compares
   it frame by frame with the Mac's file (`--against`;
   `statehash_diff.py` names the first frame and part that differ).
+
+The screen tour (`tools/scripts/screentour.py`, [screen-tour.md](screen-tour.md))
+does the same for what the screens show after a level's end, a level up,
+a death and game over: its digest rides in the status beside the fight's,
+and the two machines' must be the same.
+
+## The same game at every aspect
+
+Online, each console draws its own picture: 4:3 or as wide as its screen,
+interpolated to 60 fps or not, with or without MSAA. None of that may
+change the game. The game's own view tests (what wakes, spawns and runs:
+`ItemVisible`, `MBWorldSphereVisible`) always use the 4:3 planes the
+camera window holds (src/game/game_wide.c), recomputed every frame by
+`MBEndFrame` from the game's camera, replayed frames included; the wide
+picture is drawn beside them (src/game/wide_hold.c). The one thing the
+game reads back from the draw is a node's alpha (`MBTreeGetAlpha`: enemy
+fades, the Tower crystals' fade), which `MBSetupObject` sets for the
+distance-faded nodes it draws (flags 0x100400). A faded node that only the
+wide picture shows gets its alpha put back after the frame is drawn, as a
+4:3 console would leave it (#14).
+
+`GDL_ALPHA_DUMP=<file>` (src/game/alpha_dump.c) writes each gameplay
+frame's fade state: a hash of every distance-faded node's id, flags and
+alpha in tree order, and of the alpha each live enemy's and item's root
+node has (`GDL_ALPHA_DUMP_NODES=1` lists the nodes too).
+`tools/scripts/drawcheck.py` plays gamecheck.py's fighting route into A1
+and into D1 (a hundred faded nodes) at 4:3 and at 21:9 with interpolation
+and MSAA 4x, drawn into a headless run's hidden window with the picture
+settings given outright, and fails at the first frame whose state hash or
+fade state differs. ci.py's pc64 and state steps run it (`draw_check`).
 
 ## Results
 

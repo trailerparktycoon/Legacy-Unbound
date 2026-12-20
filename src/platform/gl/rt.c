@@ -13,7 +13,22 @@
  * context back to the main thread; the next frame end engages it again.
  *
  * One frame in flight: gdl_rt_frame posts a frame's end (present and swap)
- * and first waits until the frame before has been shown. */
+ * and first waits until the frame before has been shown.
+ *
+ * At the end (gdl_rt_stop) the queue drains, the context comes back and the
+ * thread is joined, before exit runs any exit handler: main.c's __wrap_exit
+ * (the Switch, Linux, Android), the frame limit's and a closed window's
+ * stops (entry.c, platform.c) and gdl_platform_shutdown. The exit handler
+ * here is too late to be the first: exit runs handlers newest first, and
+ * mesa registers its own on first use, on the render thread after it started.
+ * Mesa's format table goes in one (format_array_format_table_destroy, freed
+ * and left pointed at), and an upload still queued or running then crashed
+ * in _mesa_TexImage2D at the Switch's exit. On the Switch a thread also
+ * mustn't outlive the NRO.
+ *
+ * GDL_RT_EXIT_CHECK=1 checks that on any platform: an exit handler
+ * registered as mesa's is, at the render thread's first command, and a
+ * command run after it aborts. */
 #include "gdl_rt.h"
 
 #include "gdl_platform.h"
@@ -47,9 +62,10 @@ typedef struct Msg {
 #define HDR (((uint32_t)sizeof(Msg) + ALIGN - 1) & ~(ALIGN - 1))
 
 static struct {
-    int want, engaged, started;
+    int want, engaged, started, stopped;
     SDL_Thread *thread;
-    SDL_threadID tid;
+    SDL_threadID tid, ptid; /* the render thread's, the producer's */
+    int current; /* the render thread's own: it holds the context */
     SDL_Window *win;
     SDL_GLContext ctx;
     SDL_mutex *mu;
@@ -65,6 +81,8 @@ static struct {
     int frames_posted;
     uint64_t t_wait_frame, t_wait_space, t_sync, n_sync, t_call; /* the main thread's waits (ticks) */
     uint64_t t_busy; /* the render thread's time in commands (ticks) */
+    int exit_check;             /* GDL_RT_EXIT_CHECK=1 */
+    volatile int exit_began;    /* its exit handler ran */
 } R;
 
 /* GDL_RT_STATS=1: the render thread's time by command, every 300 frames,
@@ -131,7 +149,7 @@ int gdl_rt_wanted(void)
         const char *e = gdl_setting_or_default("GDL_RENDER_THREAD"); /* on by default on the Switch */
         w = e && e[0] == '1';
     }
-    return w;
+    return w && !R.stopped; /* not again once stopped (gdl_rt_stop) */
 }
 
 int gdl_rt_engaged(void)
@@ -201,6 +219,11 @@ static void wake_consumer(void)
     }
 }
 
+static void exit_began(void)
+{
+    R.exit_began = 1;
+}
+
 static int helper_core = -1;
 
 int gdl_interp_helper_core(void)
@@ -230,9 +253,16 @@ static int render_main(void *arg)
     for (;;) {
         Msg *m;
         uint32_t at, t = tail();
+        /* Stopped (gdl_rt_stop): by the producer once the queue is empty;
+         * from another thread, what is left is dropped, with the GL about
+         * to go. */
+        if (SDL_AtomicGet(&R.quit)) {
+            if (R.current)
+                SDL_GL_MakeCurrent(R.win, NULL);
+            R.current = 0;
+            break;
+        }
         if (head() == t) {
-            if (SDL_AtomicGet(&R.quit))
-                break;
             uint64_t s0 = SDL_GetPerformanceCounter();
             SDL_AtomicSet(&R.sleeping, 1);
             SDL_LockMutex(R.mu);
@@ -252,6 +282,14 @@ static int render_main(void *arg)
         }
         if (m->magic != MAGIC) {
             fprintf(stderr, "gdl: render thread: a bad message at %u (head %u)\n", at, head());
+            fflush(stderr);
+            abort();
+        }
+        if (R.exit_check == 1) {
+            R.exit_check = 2;
+            atexit(exit_began); /* where mesa's are: after this thread's own */
+        } else if (R.exit_check && R.exit_began) {
+            fprintf(stderr, "gdl: render thread: a command ran after the exit handlers began\n");
             fflush(stderr);
             abort();
         }
@@ -421,17 +459,20 @@ static void make_current(void *p)
     (void)p;
     if (SDL_GL_MakeCurrent(R.win, R.ctx) != 0)
         fprintf(stderr, "gdl: render thread: no context: %s\n", SDL_GetError());
+    else
+        R.current = 1;
 }
 
 static void let_go(void *p)
 {
     (void)p;
     SDL_GL_MakeCurrent(R.win, NULL);
+    R.current = 0;
 }
 
 static void at_exit(void)
 {
-    gdl_rt_release();
+    gdl_rt_stop();
 }
 
 static int started(void *p)
@@ -448,6 +489,8 @@ void gdl_rt_engage(void *sdl_window, void *gl_context)
     if (R.engaged || !gdl_rt_wanted() || !win || !ctx)
         return;
     if (!R.started) {
+        const char *e = getenv("GDL_RT_EXIT_CHECK");
+        R.exit_check = e && e[0] == '1';
         R.ring = (uint8_t *)malloc(RING_BYTES);
         R.mu = SDL_CreateMutex();
         R.cv = SDL_CreateCond();
@@ -470,6 +513,7 @@ void gdl_rt_engage(void *sdl_window, void *gl_context)
     }
     R.win = win;
     R.ctx = ctx;
+    R.ptid = SDL_ThreadID();
     SDL_GL_MakeCurrent(win, NULL);
     R.engaged = 1;
     gdl_rt_call(make_current, NULL);
@@ -486,6 +530,40 @@ void gdl_rt_release(void)
     R.engaged = 0;
     SDL_AtomicSet(&R.frames_done, R.frames_posted);
     SDL_GL_MakeCurrent(R.win, R.ctx);
+}
+
+void gdl_glb_stop(void);    /* gl_d3d.c: the HD pack's read-ahead helper */
+void gdl_interp_stop(void); /* d3d_interp.c: interpolation's helper */
+
+void gdl_rt_stop(void)
+{
+    int mine;
+
+    if (!R.started || gdl_rt_here())
+        return;
+    /* The producer drains the queue and takes the context back, as at any
+     * release. Another thread (an exit while the game's thread still runs)
+     * can't post: the render thread drops the rest and lets go. The game's
+     * thread stays engaged then, so it goes on posting (and waits once the
+     * ring is full) rather than calling GL with no context. */
+    mine = SDL_ThreadID() == R.ptid;
+    if (mine)
+        gdl_rt_release();
+    R.stopped = 1;
+    SDL_LockMutex(R.mu);
+    SDL_AtomicSet(&R.quit, 1);
+    SDL_CondSignal(R.cv);
+    SDL_UnlockMutex(R.mu);
+    SDL_WaitThread(R.thread, NULL);
+    R.thread = NULL;
+    R.started = 0;
+    R.tid = 0;
+    if (mine)
+        R.engaged = 0;
+    gdl_glb_stop();
+    gdl_interp_stop();
+    printf("gdl: render thread off\n");
+    fflush(stdout);
 }
 
 typedef struct FrameArg {

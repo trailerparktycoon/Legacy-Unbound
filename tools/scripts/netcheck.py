@@ -7,6 +7,9 @@ report service and the release feed (docs/report.md, "Tests").
 
 --android runs the installed debug APK on the attached device or emulator
 (ANDROID_SERIAL), which reaches the mocks here through adb reverse.
+--device SPEC (tools/scripts/devices.py) runs it on a Switch, a Deck or an
+RG552 instead, the mocks reached through the runner (on the LAN for a
+Switch); --platform names the device's platform for the report.
 
 Starts tools/scripts/mock_report_server.py (the report service's routes and
 rules, read from server/report; its --self-test first) and tools/update_mock_server.py (the
@@ -49,8 +52,11 @@ def this_platform():
     return "windows" if os.name == "nt" else "mac" if sys.platform == "darwin" else "linux"
 
 
-def start(cmd):
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, **NOWINDOW)
+def start(cmd, host="127.0.0.1"):
+    """A mock on host (0.0.0.0: the LAN too, for a Switch); its process and
+    URL as this machine reaches it."""
+    p = subprocess.Popen(cmd + (["--host", host] if host != "127.0.0.1" else []), stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True, **NOWINDOW)
     line = p.stdout.readline().split()
     if len(line) != 2 or line[0] != "listening":
         p.kill()
@@ -122,19 +128,45 @@ def run_android(a, rep_url, feed_url):
     return "", None if "still running after" in out else 0
 
 
+def run_device(a, rep_url, feed_url):
+    """On a device runner (--device, tools/scripts/devices.py): the mocks
+    reached through it (adb reverse, an ssh tunnel, or this machine's LAN
+    address for a Switch); gdl.log back into --work."""
+    import devices
+    dev = devices.from_spec(a.device)
+    urls = []
+    for u in (rep_url, feed_url):
+        port = int(u.rsplit(":", 1)[1])
+        urls.append("http://%s:%d" % (dev.reach(port), port))
+    try:
+        rc = dev.run(a.work, None, 0, {"GDL_NETCHECK": urls[0], "GDL_UPDATE_URL": urls[1] + "/good/releases/latest",
+                                       "GDL_UPDATE_CURRENT": a.version or "1.0.0", "GDL_START_SCREEN": "0",
+                                       "GDL_FRAMES": None, "GDL_START_WAVE": None, "GDL_FIXED_CLOCK": None})
+    finally:
+        dev.close()
+    return "", None if rc is None else 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--exe")
     ap.add_argument("--android", action="store_true",
                     help="the APK on the attached emulator (ANDROID_SERIAL) instead; platform android")
+    ap.add_argument("--device", help="on another device instead (tools/scripts/devices.py); --platform names it")
     ap.add_argument("--work", default=os.path.join(ROOT, "build", "netcheck"))
-    ap.add_argument("--platform")
+    ap.add_argument("--platform", help="the report's platform (any of a comma-separated list: a Steam Deck reports "
+                    "steamdeck, another Linux machine linux)")
+    ap.add_argument("--with", dest="with_files", action="append", default=[], metavar="FILE",
+                    help="a file put in the game's folder first, which the report must carry (a desync dump: "
+                         "tools/scripts/desync_check.py)")
     ap.add_argument("--version", help="a release build's own version, sent as is (default: 1.0.0 stands in, "
                                       "GDL_UPDATE_CURRENT)")
     a = ap.parse_args()
     want = a.version or "1.0.0"
-    if not a.android and not a.exe:
-        ap.error("--exe or --android")
+    if not a.android and not a.exe and not a.device:
+        ap.error("--exe, --android or --device")
+    if a.device and not a.platform:
+        ap.error("--device needs --platform (switch, linux, android: the report's platform)")
     a.platform = a.platform or ("android" if a.android else this_platform())
     # The mock first: it must refuse what the service refuses.
     st = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "scripts", "mock_report_server.py"),
@@ -146,16 +178,24 @@ def main():
     user, assets = os.path.join(a.work, "user"), os.path.join(a.work, "assets")
     os.makedirs(user)
     os.makedirs(assets)
+    for f in a.with_files:
+        if a.android or a.device:
+            ap.error("--with: this machine's game only")
+        shutil.copy(f, user)
     with open(os.path.join(assets, "gdl-netcheck.txt"), "w") as f:
         f.write("a release asset for the netcheck feed\n")
     rlog, ulog = os.path.join(a.work, "report-mock.log"), os.path.join(a.work, "feed-mock.log")
+    lan = "0.0.0.0" if (a.device or "").startswith("switch:") else "127.0.0.1"
     rep, rep_url = start([sys.executable, os.path.join(ROOT, "tools", "scripts", "mock_report_server.py"),
-                          "--log", rlog])
+                          "--log", rlog], lan)
     feed, feed_url = start([sys.executable, os.path.join(ROOT, "tools", "update_mock_server.py"), "--assets", assets,
-                            "--tag", "v99.0.0", "--log", ulog])
+                            "--tag", "v99.0.0", "--log", ulog], lan)
     fails = []
     try:
-        out, rc = run_android(a, rep_url, feed_url) if a.android else run_here(a, rep_url, feed_url, user)
+        if a.device:
+            out, rc = run_device(a, rep_url, feed_url)
+        else:
+            out, rc = run_android(a, rep_url, feed_url) if a.android else run_here(a, rep_url, feed_url, user)
         if rc is None:
             fails.append("the game hung")
     finally:
@@ -191,10 +231,14 @@ def main():
         if log[i]["status"] != status:
             fails.append("the report mock answered %s %s with %s: %s" % (
                 method, path, log[i]["status"], log[i].get("error", "")))
-        elif path == "/v1/report" and (log[i]["report"]["platform"], log[i]["report"]["version"]) != (
-                a.platform, want):
+        elif path == "/v1/report" and (log[i]["report"]["platform"] not in a.platform.split(",") or
+                                       log[i]["report"]["version"] != want):
             fails.append("the report said %s %s, not %s %s" % (log[i]["report"]["platform"],
                                                                   log[i]["report"]["version"], a.platform, want))
+        elif path == "/v1/report":
+            for f in a.with_files:
+                if os.path.basename(f) not in log[i]["report"].get("files", []):
+                    fails.append("the report didn't carry %s" % os.path.basename(f))
         i += 1
     if not any("/good/releases/latest" in json.dumps(r) for r in read_log(ulog)):
         fails.append("the feed mock was never asked")

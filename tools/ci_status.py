@@ -3,8 +3,9 @@ status, so these do nothing."""
 
 import os
 
-# Where ci.py's fight check writes its digest.
+# Where ci.py's fight check and screen tour write their digests.
 FIGHT_HASH = os.path.join("build", "fight-hash.txt")
+SCREEN_HASH = os.path.join("build", "screen-tour.txt")
 
 
 def head(root):

@@ -7,6 +7,7 @@
 - [autorun.md](autorun.md): reaching a level headless: warp, teleport, player watch, pad recording
 - [bot.md](bot.md): GDL_BOT, a player bot for recorded runs (trailers, soaks), and its per-frame stats
 - [level-sweep.md](level-sweep.md): every level code run headless; findings and triage
+- [screen-tour.md](screen-tour.md): CI's screen tour: the screens after a level's end, a level up, a death and game over, their words (GDL_SCREENLOG) and pictures on every platform
 - [movies.md](movies.md): the game's movies in the 64-bit builds: the port's player, the GL overlay, the LGPL FFmpeg build, tests and results
 - [android.md](android.md): the Android build (phones and handhelds): SDL2's activity, OpenGL ES 3.2 with the emulator's 3.0 fallback, the disc over adb, screen shapes, tools/scripts/android.py
 - [switch.md](switch.md): the Nintendo Switch build: packages, building, SD card layout, the smoke NRO, hardware checks

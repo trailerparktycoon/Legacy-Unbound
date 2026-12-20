@@ -2,16 +2,30 @@
 """ci.py's android step on a headless emulator (docs/android.md, "CI"):
 the debug APK (android.py build first) installed on its own emulator, then
 
+  - cold starts: the app started --coldstarts times (5 on every PR, about
+    15 s; the release gate starts the release APK 25 times), none aborting
+    (fdsan) or crashing (android_launch_loop.py);
   - leaving the game and coming back: Home and back, the screen off and on,
     several times (android_lifecycle.py; needs the disc);
   - the game's rules with damage on: gamecheck.py's fighting run, enemies
     attacking and hurting the player (about 2 minutes; needs the disc);
   - the same fight as the Mac's, frame for frame (fighthash.py against the
     file ci.py's state step left; needs the disc);
+  - HD texture packs: the Mac's (ci.py's state step) brought in as a
+    player does, Import HD textures and Android's file picker, then drawn
+    as on the Mac (hdpack_check.py --android; needs the disc);
+  - the screen tour as the Mac's: the screens after a level's end, a level
+    up, a death and game over, each with its words, and every word on the
+    same frame as on the Mac (screentour.py against the logs ci.py's state
+    step left; needs the disc);
   - the 60 fps pictures as the Mac's: GDL_INTERPOLATE's in-between
     pictures on the same frames, against the game's frames either side and
     against the Mac's (interp_pictures.py against the folder ci.py's
     interp_pictures step left; needs the disc);
+  - joining a game under way: a host and a joiner on this machine
+    (--host-exe), the game here joining 30 s in as player 3 through
+    --emu-host, its state hashes and screens the host's (dropin_check.py
+    --android; needs the disc);
   - back to the start screen after a netplay session: the game joins a
     host on this machine (--host-exe, this worktree's game) through
     --emu-host (the emulator's alias for this machine), leaves, and the
@@ -127,6 +141,9 @@ def boot(sdk, avd, port, gpu, log):
 
 
 def shut(p):
+    # Killed, not shut down: what the run wrote goes to disk first (a disc
+    # manifest written just before came back empty at the next boot).
+    android.adb("shell", "sync", check=False)
     android.adb("emu", "kill", check=False)
     try:
         p.wait(timeout=30)
@@ -147,6 +164,13 @@ def step(name, cmd, fails):
         fails.append("%s: %s" % (name, "; ".join(dict.fromkeys(bad)) if bad else "exit %d" % r.returncode))
 
 
+# Cold starts on every PR: enough to catch a start that always fails. The
+# rare start-up race (#394's fdsan abort, about one in 40) is the release
+# gate's to catch, with RELEASE_COLDSTARTS on the staged APK (rc_check.py).
+COLDSTARTS = 5
+RELEASE_COLDSTARTS = 25
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--avd", default="gdl35")
@@ -155,6 +179,8 @@ def main():
     ap.add_argument("--work", default=os.path.join(android.ROOT, "build", "android-ci"))
     ap.add_argument("--host-exe", help="this worktree's game, the netplay host (else that check is skipped)")
     ap.add_argument("--emu-host", default="10.0.2.2", help="the emulator's address for this machine (its alias)")
+    ap.add_argument("--coldstarts", type=int, default=COLDSTARTS,
+                    help="how many cold starts (default %d; rc_check.py's release gate does 25)" % COLDSTARTS)
     a = ap.parse_args()
     os.makedirs(a.work, exist_ok=True)
     if not os.path.exists(android.APK):
@@ -180,17 +206,22 @@ def main():
         py = sys.executable
         # A fresh install: an app of another signer (rc_check.py's release
         # APKs on the same AVD) would refuse install -r.
-        android.adb("uninstall", android.PACKAGE, check=False)
+        android.uninstall()
         r = subprocess.run([py, os.path.join(SCR, "android.py"), "install"], capture_output=True, text=True)
         if r.returncode:
             fails.append("install: " + (r.stderr or r.stdout).strip()[-300:])
             return 1
+        # Cold starts, none aborted (main.c's log over fds 1 and 2 once
+        # raced Android's threads for fd 1: fdsan, about one in 40).
+        step("%d cold starts" % a.coldstarts, [py, os.path.join(SCR, "android_launch_loop.py"), "-n",
+                                              str(a.coldstarts), "--out",
+                                os.path.join(a.work, "launch-loop")], fails)
         step("net check", [py, os.path.join(SCR, "netcheck.py"), "--android", "--work",
                            os.path.join(a.work, "netcheck")], fails)
         step("the updater through Settings", [py, os.path.join(SCR, "android_update_perm.py"), "--out",
                                               os.path.join(a.work, "update-perm")], fails)
         if android.find_disc():
-            r = subprocess.run([py, os.path.join(SCR, "android.py"), "push-disc"], capture_output=True, text=True)
+            r = subprocess.run([py, os.path.join(SCR, "android.py"), "push-disc", "--sync"], capture_output=True, text=True)
             if r.returncode:
                 fails.append("push-disc: " + (r.stderr or r.stdout).strip()[-300:])
             else:
@@ -205,6 +236,21 @@ def main():
                 step("the same fight as the Mac's", [py, os.path.join(SCR, "fighthash.py"), "--android", "--work",
                                                      os.path.join(a.work, "fighthash")] +
                      (["--against", mac] if os.path.exists(mac) else []), fails)
+                # The screen tour, word for word the Mac's (ci.py's state
+                # step leaves its logs; docs/screen-tour.md).
+                mac = os.path.join(android.ROOT, "build", "ci-state", "screentour")
+                step("the screen tour as the Mac's", [py, os.path.join(SCR, "screentour.py"), "--android", "--work",
+                                                      os.path.join(a.work, "screentour")] +
+                     (["--against", mac] if os.path.isdir(mac) else []), fails)
+                # The Mac's HD packs brought in through Import HD textures
+                # and Android's file picker, and drawn as on the Mac.
+                mac = os.path.join(android.ROOT, "build", "ci-state", "hdpack")
+                if os.path.isfile(os.path.join(mac, "classic.gtp")):
+                    step("HD packs imported as a player does", [py, os.path.join(SCR, "hdpack_check.py"), "--android",
+                                                               "--packs", mac, "--against", mac, "--work",
+                                                               os.path.join(a.work, "hdpack")], fails)
+                else:
+                    print("android: no HD packs from the Mac's state step; not checked", flush=True)
                 # The in-between pictures (LU #6: flicker at 60 fps on
                 # Android only), against the Mac's of the same frames.
                 mac = os.path.join(android.ROOT, "build", "interp-pictures")
@@ -212,9 +258,15 @@ def main():
                                                           "--work", os.path.join(a.work, "interp-pictures")] +
                      (["--against", mac] if os.path.isdir(mac) else []), fails)
                 if a.host_exe and os.path.isfile(a.host_exe):
+                    step("joining a game under way", [py, os.path.join(SCR, "dropin_check.py"), "--android", "--exe",
+                                                      a.host_exe, "--disc", android.find_disc(), "--address",
+                                                      a.emu_host], fails)
                     step("back to the start screen after netplay",
                          [py, os.path.join(SCR, "android_netplay_restart.py"), "--exe", a.host_exe, "--address",
                           a.emu_host, "--out", os.path.join(a.work, "netplay-restart")], fails)
+                    step("a desync's inputs in its dump, played again", [py, os.path.join(SCR, "desync_check.py"),
+                         "--android", "--exe", a.host_exe, "--disc", android.find_disc(), "--address", a.emu_host,
+                         "--work", os.path.join(a.work, "desync"), "--no-report"], fails)
                 else:
                     print("android: no host game (--host-exe); netplay's start again not checked", flush=True)
         else:

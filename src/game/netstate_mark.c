@@ -55,8 +55,13 @@ int gdl_netstate_walk_keeps(int type)
 void *gdl_host_block_p[64];
 size_t gdl_host_block_n[64];
 
+void gdl_host_target_add(const void *p, size_t n); /* src/platform/xdk/xdk_mem.c */
+
 void gdl_netstate_host_block(int id, void *p, size_t n)
 {
+    /* A live copy's host target too (docs/livecopy.md, "Host pointers"):
+     * once the block is freed, pointers left into it stay each console's. */
+    gdl_host_target_add(p, n);
     if (id >= 0 && id < 64) {
         gdl_host_block_p[id] = p;
         gdl_host_block_n[id] = p ? n : 0;

@@ -146,7 +146,9 @@ written, backs up before replacing, and the game's own save list sees the
 new slots at once; the backups are pruned to the newest ten. The launcher's
 `saves-menu`, `saves-pick`, `saves-confirm`, `saves-done`, `saves-code`,
 `saves-entry`, `saves-sync`, `saves-pair` and `saves-ask` screenshots
-render the pages headless (`launcher_screenshots`).
+render the pages headless (`launcher_screenshots`), and
+`launcher_saves_words` checks what each says (`GDL_UI_TEXTLOG`,
+docs/screen-tour.md "The Saves pages").
 
 `report_sync` (`src/report/tests/test_sync.c`): typed codes and keys read
 as the service reads them, new keys, the state file, and every case of the

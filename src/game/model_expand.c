@@ -39,6 +39,18 @@
  * <string.h> and <stdlib.h> would contradict, so neither is included. */
 void *calloc(size_t n, size_t size);
 void free(void *p);
+/* The host copies are host targets (xdk_mem.c): game memory points at them,
+ * and a live copy keeps each console's own (docs/livecopy.md). */
+void *gdl_host_calloc(size_t count, size_t size);
+void gdl_host_free(void *p);
+static void *host_calloc(size_t n, size_t size)
+{
+    return gdl_host_calloc(n, size);
+}
+static void host_free(void *p)
+{
+    gdl_host_free(p);
+}
 void abort(void);
 char *getenv(const char *name);
 #ifdef _MSC_VER
@@ -84,7 +96,7 @@ void gdl_layout_expand(const GdlLayout *l, const void *src, void *dst)
 /* Host copies of n structs laid out back to back in the file at off. */
 static void *expand_array(const GdlLayout *l, const unsigned char *blob, uintptr_t off, uint32_t n)
 {
-    unsigned char *a = calloc(n ? n : 1, l->hsize);
+    unsigned char *a = host_calloc(n ? n : 1, l->hsize);
 
     for (uint32_t i = 0; a && i < n; i++)
         gdl_layout_expand(l, blob + off + (uintptr_t)i * l->xsize, a + (size_t)i * l->hsize);
@@ -150,10 +162,10 @@ void SetupModel(int model, char *name)
         fflush(stdout);
         abort();
     }
-    free(slots[model].header);
-    free(slots[model].romobjs);
-    free(slots[model].romtexs);
-    mh = calloc(1, gdl_layout_MODELHEADER.hsize);
+    host_free(slots[model].header);
+    host_free(slots[model].romobjs);
+    host_free(slots[model].romtexs);
+    mh = host_calloc(1, gdl_layout_MODELHEADER.hsize);
     if (!mh) {
         printf("gdl: SetupModel: out of memory\n");
         return;

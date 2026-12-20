@@ -1,5 +1,6 @@
 /* Cross-save's requests, codes and state (gdl_sync.h). */
 #include "gdl_sync.h"
+#include "gdl_replace.h"
 #include "gdl_report.h"
 #include "gdl_update.h"
 
@@ -493,6 +494,11 @@ void gdl_sync_state_load(const char *user, GdlSyncState *st)
 
 int gdl_sync_state_save(const char *user, const GdlSyncState *st)
 {
+    return gdl_sync_state_save_with(user, st, NULL);
+}
+
+int gdl_sync_state_save_with(const char *user, const GdlSyncState *st, int (*ren)(const char *, const char *))
+{
     char path[1100], tmp[1110];
     FILE *f;
     int ok;
@@ -509,11 +515,13 @@ int gdl_sync_state_save(const char *user, const GdlSyncState *st)
         remove(tmp);
         return -1;
     }
-#ifdef _WIN32
-    return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
-#else
-    return rename(tmp, path);
-#endif
+    /* Over the last one: on the Switch a plain rename can't (gdl_replace.h),
+     * and a state that never moves on makes every later sync wrong. */
+    if ((ren ? gdl_replace_with(tmp, path, ren) : gdl_replace_file(tmp, path)) != 0) {
+        remove(tmp);
+        return -1;
+    }
+    return 0;
 }
 
 int gdl_sync_decide(const GdlSyncState *last, long long server_rev, unsigned long server_hash,

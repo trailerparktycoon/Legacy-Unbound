@@ -130,6 +130,7 @@ static unsigned rng_state = 12345;
 extern int gdl_net_resync_want;       /* net.c */
 extern uint32_t gdl_net_resync_from;
 void gdl_net_resync_result(int ok);
+static unsigned long long copies; /* the live copy: the host's game put in here */
 void gdl_statehash_spoil(void);       /* statehash.c: GDL_NET_SPOIL (tests) */
 static struct {
     unsigned char *buf;
@@ -139,7 +140,7 @@ static struct {
 } ck[CKS];
 static size_t ck_cap;
 static int ck_on = -1;
-static uint64_t ck_due, spoil_at;
+static uint64_t ck_due, spoil_at[8]; /* GDL_NET_SPOIL: frames, up to 8 ("2500+3500") */
 static unsigned long long ck_taken, ck_dropped, resyncs, resync_fails;
 
 static unsigned rng(void)
@@ -168,7 +169,8 @@ static void summary(void)
     }
     if (on == 2)
         printf("gdl: rollback: resync checkpoints: %llu taken, %llu dropped by a go-back past them; %llu resyncs, "
-               "%llu with no checkpoint to go back to\n", ck_taken, ck_dropped, resyncs, resync_fails);
+               "%llu with no checkpoint to go back to; %llu live copies put in\n", ck_taken, ck_dropped, resyncs,
+               resync_fails, copies);
     fflush(stdout);
 }
 
@@ -598,8 +600,12 @@ static void ck_take(uint64_t f)
     if (ck_on < 0) {
         const char *e = getenv("GDL_ROLLBACK_CK");
         ck_on = on == 2 && !(e && *e && atoi(e) == 0);
-        if (getenv("GDL_NET_SPOIL"))
-            spoil_at = strtoull(getenv("GDL_NET_SPOIL"), NULL, 10);
+        e = getenv("GDL_NET_SPOIL");
+        for (int k = 0; e && *e && k < 8; k++) {
+            char *end;
+            spoil_at[k] = strtoull(e, &end, 10);
+            e = *end ? end + 1 : end;
+        }
     }
     /* A console catching up (net.c, joining mid-game) can't be asked to
      * resync until it plays: its checkpoints start then. */
@@ -665,6 +671,68 @@ static void ck_confirm(uint64_t upto)
             if (getenv("GDL_ROLLBACK_LOG"))
                 printf("gdl: rollback: checkpoint of frame %llu counts\n", (unsigned long long)ck[i].frame);
         }
+}
+
+/* The live copy's point (net.c, "The live copy"): this frame's end once
+ * every pad up to it is final and the frames up to it ran on them. 0
+ * settled; 1 a frame ran on a pad that wasn't (pending: the replay first,
+ * whose last frame comes here again); -1 the pads didn't come. */
+static int copy_settle(uint64_t f)
+{
+    for (int tries = 0; tries < 6 && gdl_net_final_through() < f; tries++)
+        gdl_net_wait_final((uint32_t)f); /* 5 s each at most */
+    if (gdl_net_final_through() < f)
+        return -1;
+    for (uint64_t g = known + 1; g <= f; g++)
+        if (g > first_frame && pads_differ(g)) {
+            if (!pending || g < pending)
+                pending = g;
+            mispredicts++;
+            return 1;
+        }
+    if (f > known)
+        known = f;
+    return 0;
+}
+
+/* At the copy point: net.c does the copy; when this console's game is the
+ * host's now, what was kept of the old one goes and the new one is saved. */
+static void copy_point(uint64_t f, int settled)
+{
+    if (gdl_net_copy_point((uint32_t)f, settled) != 1)
+        return;
+    gdl_smooth_cancel();
+    /* What the walk writes into the game's nodes, from the new state (the
+     * image leaves the draw's parts out, as a slot does). */
+    gdl_mb_rewalk();
+    for (int i = 0; i < GDL_NET_RING; i++)
+        if (gdl_netstate_dslot_frame(i))
+            gdl_netstate_ddrop(i);
+    for (int i = 0; i < HIST; i++)
+        saved_at[i] = 0;
+    for (int i = 0; i < CKS; i++)
+        ck[i].state = 0;
+    ck_due = 0;
+    pending = 0;
+    known = f;
+    saved_at[f % HIST] = gdl_netstate_dsave((int)(f % (GDL_NET_RING - 1)), 0) == 0 ? f + 1 : 0;
+    copies++;
+    printf("gdl: rollback: the host's game put in at frame %llu; slots and checkpoints start again from it\n",
+           (unsigned long long)f);
+    fflush(stdout);
+}
+
+/* The copy point at a gameplay frame end with nothing pending. */
+static void copy_check(uint64_t f, int main_end, int play_end)
+{
+    int r;
+    if (on != 2 || !main_end || !play_end || !gdl_net_copy_at || f != gdl_net_copy_at || pending)
+        return;
+    r = copy_settle(f);
+    if (r <= 0)
+        copy_point(f, r == 0);
+    else
+        go_back(f, f);
 }
 
 /* net.c asked for a resync: back to the newest checkpoint no later than
@@ -826,11 +894,15 @@ void gdl_rollback_frame(uint64_t f)
             return;
         }
         replay_again = 0;
+        copy_check(f, main_end, play_end);
         return;
     }
     if (main_end) {
+        int spoil = 0;
         head = f;
-        if (spoil_at && f == spoil_at && on == 2) {
+        for (int k = 0; k < 8; k++)
+            spoil |= spoil_at[k] && f == spoil_at[k];
+        if (spoil && on == 2) {
             printf("gdl: rollback: GDL_NET_SPOIL: frame %llu's state spoiled on purpose\n", (unsigned long long)f);
             gdl_statehash_spoil();
         }
@@ -874,8 +946,10 @@ void gdl_rollback_frame(uint64_t f)
     }
     if (on == 2 && !pending)
         ck_confirm(known);
-    if (!pending)
+    if (!pending) {
+        copy_check(f, main_end, play_end);
         return;
+    }
     if (main_end) {
         go_back(f, f);
         return;

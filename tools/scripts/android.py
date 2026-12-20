@@ -28,6 +28,12 @@ push-disc copies the extracted disc (GDL_DISC_DIR, else assets/disc here
 or in the main checkout, as ci.py finds it) to the app's external files
 folder, Android/data/<package>/files/disc, where the game looks first.
 Nothing is copied anywhere else, and nothing of it is written in the tree.
+The disc goes as one tar stream (gzip, --level; none to an emulator) that
+the device's tar unpacks into disc.part, renamed disc once every file is
+there at its size; a device without tar or adb's shell_v2 gets the files
+one push at a time. disc.manifest beside it holds the disc's digest:
+--sync keeps a disc already there with this one's digest. uninstall
+removes the app with its data and disc, for a fresh install.
 
 run starts the game with the given settings (the intent's "env" extra,
 GameActivity), waits for its process to end (GDL_FRAMES ends it; --timeout
@@ -36,17 +42,22 @@ stops it), and copies the run files from the app's files folder into
 name (GDL_STATEHASH=statehash.txt) or --fetch names (a file the game
 names itself: GDL_SHOT_WINDOW's window-<N>.ppm). --push FILE first copies
 a file (a pad script) to the external files folder; a setting refers to it
-as $EXT/<name>.
+as $EXT/<name>. --ext puts the run files (gdl.log, each a setting names,
+the window's pictures: GDL_SHOT_DIR) in the external files folder and reads
+them back from there with adb, no run-as: a release APK (not debuggable)
+refuses run-as.
 """
 
 import argparse
 import glob
+import gzip
 import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.request
 import zipfile
@@ -212,21 +223,136 @@ def find_disc():
     return None
 
 
+# Where an earlier android.py parked the disc across an uninstall; on
+# Android 11 on that move is a copy that can stop half way, so it's gone.
+PARK = "/storage/emulated/0/.gdl-disc-parked"
+
+
+def disc_digest(disc):
+    """The disc's folders and files (paths, sizes, contents) as one
+    SHA-256, the folders (empty ones too: some are) and the files as (path
+    relative to disc, size), sorted."""
+    h, folders, files = hashlib.sha256(), [], []
+    for top, dirs, names in os.walk(disc):
+        dirs.sort()
+        for n in dirs:
+            folders.append(os.path.relpath(os.path.join(top, n), disc).replace(os.sep, "/"))
+            h.update(("%s/\0" % folders[-1]).encode())
+        for n in sorted(names):
+            p = os.path.join(top, n)
+            rel = os.path.relpath(p, disc).replace(os.sep, "/")
+            files.append((rel, os.path.getsize(p)))
+            h.update(("%s\0%d\0" % files[-1]).encode())
+            with open(p, "rb") as f:
+                for b in iter(lambda: f.read(1 << 20), b""):
+                    h.update(b)
+    return h.hexdigest(), folders, files
+
+
+def sh_q(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def stream_disc(disc, folders, files, level):
+    """The disc as one tar stream (gzip at level, 0: none) into adb shell's
+    stdin, unpacked by the device's tar into disc.part; True when every
+    file arrived at its size. Thousands of small adb pushes cost a round
+    trip each: over Wi-Fi to an RG552 that was most of an hour."""
+    unpack = ("cd %s && rm -rf disc.part && mkdir disc.part && cd disc.part && %s tar -xf - && echo unpacked"
+              % (sh_q(EXT), "gzip -dc |" if level else ""))
+    p = subprocess.Popen([adb_path(), "shell", unpack], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    out = p.stdin
+    gz = gzip.GzipFile(fileobj=out, mode="wb", compresslevel=level, mtime=0) if level else None
+
+    def owned(t):  # no owner to restore: the shell user can't chown
+        t.uid = t.gid = 0
+        t.uname = t.gname = ""
+        t.mode = 0o755 if t.isdir() else 0o644
+        return t
+    try:
+        with tarfile.open(fileobj=gz or out, mode="w|", format=tarfile.GNU_FORMAT) as tar:
+            for rel in folders + [f for f, _ in files]:
+                tar.add(os.path.join(disc, rel), arcname=rel, recursive=False, filter=owned)
+        if gz:
+            gz.close()
+        out.close()
+    except BrokenPipeError:
+        pass
+    said = p.stdout.read().decode(errors="replace")
+    if p.wait() or "unpacked" not in said:
+        print("android: the device's tar failed: %s" % said.strip()[-300:])
+        return False
+    got = adb("shell", "cd %s/disc.part && find . -type f -exec stat -c '%%s %%n' {} +" % sh_q(EXT), check=False)
+    have = {}
+    for line in (got.stdout or "").splitlines():
+        size, _, name = line.strip().partition(" ")
+        if size.isdigit():
+            have[name[2:] if name.startswith("./") else name] = int(size)
+    if have != dict(files):
+        print("android: the unpacked disc differs from the one sent (%d files of %d)" % (len(have), len(files)))
+        return False
+    return True
+
+
 def cmd_push_disc(a):
     disc = a.disc or find_disc()
     if not disc:
         fail("no extracted disc (--disc, GDL_DISC_DIR or assets/disc)")
+    t0 = time.time()
+    digest, folders, files = disc_digest(disc)
+    q = sh_q(EXT)
     adb("shell", "mkdir", "-p", EXT)
-    adb("shell", "rm", "-rf", EXT + "/disc")
-    # adb push of a folder copies it as <dest>/<its name>; the disc folder
-    # may have any name, so its contents go into disc/.
-    adb("shell", "mkdir", "-p", EXT + "/disc")
-    for n in sorted(os.listdir(disc)):
-        adb("push", os.path.join(disc, n), EXT + "/disc/", capture=False)
+    there = adb("shell", "[ -f %s/disc/default.xbe -o -f %s/disc/Default.xbe ] && cat %s/disc.manifest 2>/dev/null"
+                % (q, q, q), check=False).stdout.strip()
+    if getattr(a, "sync", False) and there == digest:
+        print("android: the disc in %s/disc is this one already (%s)" % (EXT, digest[:12]))
+        return
+    adb("shell", "rm", "-f", EXT + "/disc.manifest")
+    total = sum(s for _, s in files)
+    # The whole disc as one tar stream (adb shell's stdin needs the
+    # shell_v2 feature, Android 7 on, to see the end of it); gzip pays on
+    # a slow link, not on an emulator's. A device without them gets the
+    # files one adb push at a time.
+    tar = "shell_v2" in adb("features", check=False).stdout and \
+        "ok" in adb("shell", "tar --help >/dev/null 2>&1 && echo ok", check=False).stdout
+    level = a.level if getattr(a, "level", None) is not None else \
+        0 if adb("get-serialno", check=False).stdout.startswith("emulator-") else 6
+    if level and "ok" not in adb("shell", "echo ok | gzip -c | gzip -dc", check=False).stdout:
+        level = 0
+    if tar and stream_disc(disc, folders, files, level):
+        adb("shell", "cd %s && rm -rf disc && mv disc.part disc" % q)
+    else:
+        if tar:
+            print("android: pushing the files one at a time instead")
+        adb("shell", "cd %s && rm -rf disc.part disc && mkdir disc" % q)
+        # adb push of a folder copies it as <dest>/<its name>; the disc
+        # folder may have any name, so its contents go into disc/.
+        for n in sorted(os.listdir(disc)):
+            adb("push", os.path.join(disc, n), EXT + "/disc/", capture=False)
     # Pushed files belong to the shell user (mode 2770 folders), which the
     # app can't read; readable by all, inside the app's own folder.
     adb("shell", "chmod", "-R", "a+rX", EXT + "/disc")
-    print("android: disc in %s/disc" % EXT)
+    # On disk now: the CI emulator is killed, not shut down, and a file
+    # written just before came back empty at the next boot.
+    adb("shell", "echo %s > %s/disc.manifest && sync" % (digest, q))
+    secs = time.time() - t0
+    print("android: disc in %s/disc (%d files, %.0f MB in %.0f s, %.1f MB/s%s)"
+          % (EXT, len(files), total / 1e6, secs, total / 1e6 / max(secs, 1),
+             ", one tar stream" + (", gzip %d" % level if level else "") if tar else ""))
+
+
+def uninstall():
+    """The app uninstalled: its data, saves, settings and disc gone, as a
+    fresh install needs. The disc goes with it: moving it out of the app's
+    folder and back isn't a rename on Android 11 on but a copy that failed
+    half way on the emulator (half the disc each side, the game finding
+    none), and the tar stream sends it to an emulator in seconds."""
+    adb("shell", "rm", "-rf", PARK, check=False)
+    adb("uninstall", PACKAGE, check=False)
+
+
+def cmd_uninstall(a):
+    uninstall()
 
 
 def running():
@@ -237,6 +363,13 @@ def running():
 def run_as_cat(name):
     p = subprocess.run([adb_path(), "exec-out", "run-as", PACKAGE, "cat", "files/" + name],
                        capture_output=True)
+    return p.stdout if p.returncode == 0 and not p.stdout.startswith(b"cat: ") else None
+
+
+def ext_cat(name):
+    """A run file --ext put in the external files folder (adb reads it there
+    with no run-as, as a release APK needs)."""
+    p = subprocess.run([adb_path(), "exec-out", "cat", EXT + "/" + name], capture_output=True)
     return p.stdout if p.returncode == 0 and not p.stdout.startswith(b"cat: ") else None
 
 
@@ -251,8 +384,17 @@ def cmd_run(a):
         v = e.split("=", 1)[1] if "=" in e else ""
         if v and "/" not in v and re.match(r"^[\w.-]+\.(txt|log|dump|ppm)$", v):
             names.add(v)
+    if a.ext:
+        # Every run file by its path in the external files folder (the
+        # app's own folder there; one adb made would be the shell user's).
+        env = [k + "=" + EXT + "/" + v if v in names and "/" not in v else k + "=" + v
+               for k, v in (e.split("=", 1) if "=" in e else (e, "") for e in env)]
+        env += ["GDL_LOG=" + EXT + "/gdl.log", "GDL_SHOT_DIR=" + EXT]
     for n in sorted(names):
-        adb("shell", "run-as", PACKAGE, "rm", "-f", "files/" + n, check=False)
+        if a.ext:
+            adb("shell", "rm", "-f", EXT + "/" + n, check=False)
+        else:
+            adb("shell", "run-as", PACKAGE, "rm", "-f", "files/" + n, check=False)
     adb("logcat", "-c", check=False)
     # adb shell hands its words to the device's shell: one quoted word.
     # The "env" extra splits on commas too, so a value with one
@@ -274,7 +416,7 @@ def cmd_run(a):
         time.sleep(1)
     print("android: the game ran %.0f s" % (time.time() - t0))
     for n in sorted(names):
-        data = run_as_cat(n)
+        data = ext_cat(n) if a.ext else run_as_cat(n)
         if data is not None:
             with open(os.path.join(a.out, n), "wb") as f:
                 f.write(data)
@@ -307,16 +449,22 @@ def main():
     sub.add_parser("install")
     d = sub.add_parser("push-disc")
     d.add_argument("--disc")
+    d.add_argument("--sync", action="store_true", help="keep the disc there when it is this one (its digest)")
+    d.add_argument("--level", type=int, choices=range(0, 10), metavar="0-9",
+                   help="gzip level of the tar stream (default 6; 0 on an emulator)")
+    sub.add_parser("uninstall")
     r = sub.add_parser("run")
     r.add_argument("--out", required=True)
     r.add_argument("--env", action="append", help="NAME=value; $EXT is the app's external files folder")
     r.add_argument("--push", action="append", help="a file to copy to the external files folder first")
     r.add_argument("--fetch", action="append", help="another file of the app's files folder to copy back")
     r.add_argument("--timeout", type=int, default=600)
+    r.add_argument("--ext", action="store_true",
+                   help="the run files in the external files folder: no run-as, for a release APK")
     s = sub.add_parser("screenshot")
     s.add_argument("--out", required=True)
     a = ap.parse_args()
-    {"build": cmd_build, "install": cmd_install, "push-disc": cmd_push_disc, "run": cmd_run,
+    {"build": cmd_build, "install": cmd_install, "push-disc": cmd_push_disc, "uninstall": cmd_uninstall, "run": cmd_run,
      "screenshot": cmd_screenshot}[a.cmd](a)
 
 

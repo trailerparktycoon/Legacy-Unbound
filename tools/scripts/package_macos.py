@@ -18,7 +18,9 @@ of it must still pass codesign --verify):
     Contents/Resources/          app.icns (from launcher/app.ico), the licence
                                  texts (tools/release.py's list, SDL2's) and
                                  FFmpeg's source tarball for its LGPL,
-                                 README-macos.txt
+                                 README-macos.txt, and gdl.canon, the live
+                                 copy's symbol table (docs/livecopy.md),
+                                 which the build wrote beside gdl
 
 The executables are copied from the build, stripped of local symbols and
 their debug map (which names the builder's object files), and get one
@@ -53,7 +55,8 @@ ZIP = "legacy-unbound-macos-arm64.zip"   # LC_MAC_ASSET
 BUNDLE_ID = "io.github.trailerparktycoon.legacy-unbound"
 EXECUTABLES = ("gdl-launcher", "gdl")
 README = "README-macos.txt"
-RESOURCES = set(release.LICENCES) | {release.SDL_LICENCE, release.FFMPEG_SOURCE, README, "app.icns"}
+CANON = "gdl.canon"  # src/game/canon.c looks in ../Resources beside the game
+RESOURCES = set(release.LICENCES) | {release.SDL_LICENCE, release.FFMPEG_SOURCE, README, "app.icns", CANON}
 DYLIB_RE = re.compile(r"^lib[A-Za-z0-9_+-]+\.[0-9]+\.dylib$")
 NEVER = [os.path.join(ROOT, "assets"), os.path.join(ROOT, "orig")]
 SYSTEM = ("/usr/lib/", "/System/Library/")
@@ -158,7 +161,7 @@ def check_build(build):
     if not on(c.get("GDL_DATA_AT_RUNTIME")):
         raise PackageError("%s was configured without -DGDL_DATA_AT_RUNTIME=ON: its gdl holds the "
                            "game's data tables and is never packaged" % build)
-    for n in EXECUTABLES:
+    for n in EXECUTABLES + (CANON,):
         if not os.path.isfile(os.path.join(build, n)):
             raise PackageError("%s/%s isn't built" % (build, n))
     return c
@@ -314,7 +317,10 @@ def package(build, out):
             run("strip", "-S", "-x", dst)
             todo.append(dst)
 
-    # 3. Resources: the icon, the licences, FFmpeg's source, the readme.
+    # 3. Resources: the icon, the licences, FFmpeg's source, the readme,
+    #    the symbol table (the game's addresses don't move when it is
+    #    stripped and signed).
+    shutil.copyfile(source_ok(os.path.join(build, CANON)), os.path.join(res, CANON))
     make_icns(os.path.join(ROOT, "launcher", "app.ico"), os.path.join(res, "app.icns"))
     for name, rel in release.LICENCES.items():
         shutil.copyfile(source_ok(os.path.join(ROOT, rel)), os.path.join(res, name))
@@ -386,7 +392,8 @@ def self_test():
 
         good = make(["Contents/Info.plist", "Contents/MacOS/gdl", "Contents/MacOS/gdl-launcher",
                      "Contents/Frameworks/libavcodec.61.dylib", "Contents/Resources/LICENSE.txt",
-                     "Contents/Resources/app.icns", "Contents/Resources/" + README])
+                     "Contents/Resources/app.icns", "Contents/Resources/" + README,
+                     "Contents/Resources/" + CANON])
         check_staging(good)
         for files in (["Contents/MacOS/default.xbe"], ["Contents/Resources/gdl.iso"],
                       ["Contents/MacOS/disc/default.xbe"], ["disc/x"], ["Contents/Resources/notes.txt"],

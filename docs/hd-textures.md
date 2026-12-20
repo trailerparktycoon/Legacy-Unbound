@@ -294,11 +294,21 @@ to RGBA8 as they load (docs/macos.md has the numbers).
   `GDL_USER_DIR` at another settings folder (the work folder and the packs
   go there). They read the disc the launcher finds, `GDL_DISC_DIR` or
   `GDL_DISC_IMAGE` as for Play.
+- A model gone from the upscaler folder (a cleanup, a half-copied cache)
+  is fetched again: `texpack fetch` gets the release zip again when one of
+  its models is missing, and a pack build that finds one missing fetches
+  and looks once more before it fails. `GDL_UPSCALER_ZIP` points the fetch
+  at another copy of the zip (ci.py's HD check uses a `file://` one made
+  from its cache, a model deleted from a copy of the folder).
 - `GDL_TEX_DUMP=<dir>` makes the game write each texture's top level once,
   as `<key>_<w>x<h>_<format>.tga` with its alpha: to check keys, or to
   look at what a level uses. Never commit what it writes.
 - `GDL_HD_TEXTURES=<pack>` with `GDL_SHOT` compares a frame with and
   without a pack headless.
+- CI builds a small pack of eight textures from the disc, Classic and
+  Detailed, and loads it on the Mac, the PC and (through Import HD
+  textures) the Android emulator: `tools/scripts/hdpack_check.py`,
+  docs/screen-tour.md "HD packs".
 
 ## Third-party code
 
