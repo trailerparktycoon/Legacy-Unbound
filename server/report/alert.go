@@ -181,7 +181,7 @@ func (a *Alerter) Report(code, platform, version string, size int64) {
 }
 
 // Notice sends a warning at once, at most once a UTC day for its key (the
-// cross-save caps, sync.go).
+// cross-save caps, sync.go, and a full report store, server.go).
 func (a *Alerter) Notice(key, title, body string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

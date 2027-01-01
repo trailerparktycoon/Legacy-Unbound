@@ -83,6 +83,18 @@ if(NOT NINTENDO_SWITCH)
   endif()
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test_update_data")
   add_test(NAME update_core COMMAND test_update "${CMAKE_CURRENT_BINARY_DIR}/test_update_data")
+  # The steps over HTTP, from a release server in memory: the look for an
+  # update, SHA256SUMS, a download checked, and the running file replaced.
+  add_executable(test_update_flow tests/test_update_flow.c)
+  target_include_directories(test_update_flow PRIVATE "${PROJECT_SOURCE_DIR}/launcher/tests") # lc_test.h
+  target_link_libraries(test_update_flow PRIVATE gdl_update)
+  if(MSVC)
+    target_compile_definitions(test_update_flow PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test_update_flow_data")
+  add_test(NAME update_flow COMMAND test_update_flow "${CMAKE_CURRENT_BINARY_DIR}/test_update_flow_data")
+  set_tests_properties(update_flow PROPERTIES
+    PASS_REGULAR_EXPRESSION "update_flow: ok" FAIL_REGULAR_EXPRESSION "CHECK failed")
   # tools/release.py's allow-list and version checks, on fake builds.
   add_test(NAME release_selftest COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/release.py" --self-test)
   set_tests_properties(release_selftest PROPERTIES PASS_REGULAR_EXPRESSION "self-test: PASS")
@@ -101,5 +113,14 @@ if(NOT NINTENDO_SWITCH)
               --test-update "$<TARGET_FILE:test_update>" --work "${CMAKE_CURRENT_BINARY_DIR}/update_e2e_linux")
     set_tests_properties(update_e2e_linux PROPERTIES PASS_REGULAR_EXPRESSION "update_e2e_linux: PASS"
       FAIL_REGULAR_EXPRESSION "update_e2e_linux: FAIL")
+    # The start screen's Game files page, with no game files: it offers a
+    # newer release too, and says what is wrong with the files
+    # (tools/scripts/disc_page_check.py). Skipped where gdl has no GL.
+    if(GDL_GAME_C)
+      add_test(NAME disc_page_e2e
+        COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/disc_page_check.py"
+                --gdl "$<TARGET_FILE:gdl>" --work "${CMAKE_CURRENT_BINARY_DIR}/disc_page_e2e")
+      set_tests_properties(disc_page_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
+    endif()
   endif()
 endif()

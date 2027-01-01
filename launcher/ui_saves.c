@@ -3,6 +3,7 @@
 #include "ui_saves.h"
 
 #include "ui_font.h"
+#include "gdl_disc_pick.h"
 #include "gdl_platform.h"
 
 #include <SDL.h>
@@ -53,11 +54,12 @@ void ui_saves_open(UiSaves *s, const char *user, const GdlSaveIo *io, int item)
     s->io = io;
     snprintf(s->user, sizeof s->user, "%s", user ? user : ".");
     snprintf(s->url, sizeof s->url, "%s", gdl_sync_url(gdl_setting("GDL_SYNC_URL"), gdl_setting("GDL_REPORT_URL")));
-    s->step = UI_SAVES_MENU;
+    s->step = s->drawn = UI_SAVES_MENU;
     if (item >= 0 && item < UI_SAVES_ITEMS) {
         s->sel = item;
         ui_saves_input(s, UI_SAVES_B_OK);
     }
+    s->drawn = -1; /* nothing shows yet */
 }
 
 int ui_saves_busy(const UiSaves *s)
@@ -235,6 +237,19 @@ static int SDLCALL work_thread(void *u)
         if (saves_sync_turn_on(r) == SAVES_SYNC_PUSHED &&
             gdl_sync_pair(s->url, r->key, s->code, &s->expires, &r->cancel, r->err, sizeof r->err) != GDL_SYNC_OK)
             s->code[0] = 0; /* on, but no pairing code: the key can be typed */
+        /* Cancelled after the saves went up: off again, also when gdl.ini
+         * can't be written now. With no answer from the server sync stays
+         * on, but without a code: the saves may be gone there, and another
+         * device would start the key again with its own. */
+        if (r->cancel && r->result == SAVES_SYNC_PUSHED) {
+            if (saves_sync_turn_off(r) == SAVES_SYNC_SAME || !saves_sync_key()[0]) {
+                snprintf(r->err, sizeof r->err, "Cancelled.");
+                r->result = SAVES_SYNC_FAILED;
+            } else {
+                r->result = SAVES_SYNC_PUSHED;
+                s->code[0] = 0;
+            }
+        }
         break;
     case W_PAIR:
         rc = gdl_sync_pair(s->url, r->key, s->code, &s->expires, &r->cancel, r->err, sizeof r->err);
@@ -277,6 +292,14 @@ static void work_start(UiSaves *s, int what)
     }
 }
 
+/* The answer picked when the question opens: this device's saves, unless
+ * it is the one that may have lost some. */
+static int ask_first(const SavesSync *r)
+{
+    return r->why != SAVES_SYNC_WHY_NONE_HERE && r->why != SAVES_SYNC_WHY_NONE_KEPT &&
+           r->why != SAVES_SYNC_WHY_UNREADABLE;
+}
+
 static void sync_done(UiSaves *s, const char *title)
 {
     SavesSync *r = &s->sync;
@@ -284,7 +307,7 @@ static void sync_done(UiSaves *s, const char *title)
 
     switch (r->result) {
     case SAVES_SYNC_ASK:
-        s->ask_keep = 1;
+        s->ask_keep = ask_first(r);
         s->step = UI_SAVES_ASK;
         return;
     case SAVES_SYNC_TOOK:
@@ -317,6 +340,7 @@ void ui_saves_poll(UiSaves *s)
         return;
     SDL_WaitThread((SDL_Thread *)s->thread, NULL);
     s->thread = NULL;
+    s->drawn = -1; /* a new page, also when it asks the same again */
     printf("gdl: saves: request %d: result %d%s%s\n", s->work, r->result, r->err[0] ? ": " : "", r->err);
     fflush(stdout);
     switch (s->work) {
@@ -365,7 +389,7 @@ void ui_saves_poll(UiSaves *s)
             done(s, 0, "No pairing code", r->err, NULL);
         break;
     case W_JOIN:
-        if (r->result == SAVES_SYNC_FAILED && !r->key[0]) {
+        if ((r->result == SAVES_SYNC_FAILED || r->result == SAVES_SYNC_GONE) && !r->key[0]) {
             s->note = r->err[0] ? r->err : "That didn't work.";
             s->step = UI_SAVES_ENTRY;
         } else if (r->result == SAVES_SYNC_GONE)
@@ -377,6 +401,8 @@ void ui_saves_poll(UiSaves *s)
         if (r->result == SAVES_SYNC_SAME)
             done(s, 1, "Sync is off", "The server's copy is deleted. Your saves on this device stay as they are.",
                  NULL);
+        else if (!saves_sync_key()[0])
+            done(s, 0, "Sync is off", "The server's copy is deleted, but gdl.ini couldn't be written.", NULL);
         else
             done(s, 0, "Sync is still on", r->err, NULL);
         break;
@@ -391,7 +417,7 @@ void ui_saves_open_ask(UiSaves *s, const char *user, const GdlSaveIo *io, SavesS
     r->here = r->theirs = NULL;
     sync_setup(s);
     s->sync.result = SAVES_SYNC_ASK;
-    s->ask_keep = 1;
+    s->ask_keep = ask_first(&s->sync);
     s->step = UI_SAVES_ASK;
 }
 
@@ -403,6 +429,7 @@ static void entry_open(UiSaves *s, int n, int what)
     s->entry_for = what;
     s->note = NULL;
     s->step = UI_SAVES_ENTRY;
+    s->drawn = -1; /* a new page, also from a code to a key */
 }
 
 void ui_saves_type(UiSaves *s, int c)
@@ -508,6 +535,10 @@ static void sync_input(UiSaves *s, unsigned b)
 
 int ui_saves_input(UiSaves *s, unsigned b)
 {
+    /* A press made before the page shows was for the one before it. Only
+     * Back is taken then, to stop a request or close the menu. */
+    if (s->drawn != s->step)
+        b &= s->step == UI_SAVES_WORK || s->step == UI_SAVES_MENU ? UI_SAVES_B_BACK : 0;
     switch (s->step) {
     case UI_SAVES_WORK:
         /* B stops a proof of work; a request already sent finishes. */
@@ -589,6 +620,8 @@ int ui_saves_input(UiSaves *s, unsigned b)
 
 int ui_saves_click(UiSaves *s, float x, float y)
 {
+    if (s->drawn != s->step)
+        return UI_SAVES_KEEP; /* the hits are another page's */
     for (int i = s->nhits - 1; i >= 0; i--)
         if (x >= s->hits[i].x && x < s->hits[i].x + s->hits[i].w && y >= s->hits[i].y &&
             y < s->hits[i].y + s->hits[i].h) {
@@ -697,7 +730,7 @@ static void page_menu(UiCanvas *c, UiSaves *s, float w, float h)
         "Type the code your other device showed. Your saves are backed up first.",
         "Keeps your devices' saves in step with a sync key, each time the game starts and closes."};
     float y = 128, bw = w - 2 * X0;
-    char line[GDL_LUS_PATH + 80], fit[400];
+    char line[GDL_LUS_PATH + 80], shown[GDL_LUS_PATH], fit[400];
 
     heading(c, "SAVES", "Move your saves");
     for (int i = 0; i < UI_SAVES_ITEMS; i++) {
@@ -713,7 +746,7 @@ static void page_menu(UiCanvas *c, UiSaves *s, float w, float h)
         hit(s, ROW_HIT + i, X0, y, bw, 44);
         y += 50;
     }
-    snprintf(line, sizeof line, "Saves and .lus files are in %s", s->user);
+    snprintf(line, sizeof line, "Saves and .lus files are in %s", gdl_disc_shown(s->user, shown, sizeof shown));
     ui_text(c, UI_REGULAR, 12, X0, y + 14, MUTED, ui_fit_mid(c, UI_REGULAR, 12, bw, line, fit, sizeof fit));
     if (s->phone)
         ui_text(c, UI_REGULAR, 12, X0, y + 32, MUTED,
@@ -741,7 +774,8 @@ static void page_pick(UiCanvas *c, UiSaves *s, float w, float h)
             if (s->phone) /* the app's private folder: nothing else can put a file there */
                 snprintf(line, sizeof line, "To bring saves from another device, use Download saves or Sync.");
             else
-                snprintf(line, sizeof line, "Put the file from your other device in %s%s%s.", s->user,
+                snprintf(line, sizeof line, "Put the file from your other device in %s%s%s.",
+                         gdl_disc_shown(s->user, wh, sizeof wh),
                          *dl ? " or " : "", *dl ? dl : "");
             ui_text(c, UI_REGULAR, 13, X0, y + 42, MUTED, ui_fit_mid(c, UI_REGULAR, 13, bw, line, fit, sizeof fit));
         }
@@ -1051,10 +1085,14 @@ static void page_ask(UiCanvas *c, UiSaves *s, float w, float h)
     float top = 164, rh = 26, cx1 = X0 + 70, cx2 = X0 + 70 + (w - 2 * X0 - 70) / 2, cw = (w - 2 * X0 - 70) / 2 - 12;
     const GdlLus *a = s->sync.here, *b = s->sync.theirs;
     float bw = (w - 2 * X0 - 16) / 2, by;
+    char why[300];
 
     heading(c, "SYNC", "Which saves do you keep?");
-    ui_text(c, UI_REGULAR, 13, X0, 132, TEXT2,
-            "Both devices changed these saves since they last synced. Pick one set: the other is kept in backups.");
+    snprintf(why, sizeof why, "%s Pick one set: the other is kept in backups.", saves_sync_text(&s->sync));
+    if (ui_text_width(c, UI_REGULAR, 13, why) <= w - 2 * X0)
+        ui_text(c, UI_REGULAR, 13, X0, 132, TEXT2, why);
+    else
+        ui_text_wrap(c, UI_REGULAR, 13, X0, 124, w - 2 * X0, 17, TEXT2, why);
     ui_text(c, UI_BOLD, 12, X0, top - 6, MUTED, "SLOT");
     ui_text(c, UI_BOLD, 12, cx1, top - 6, MUTED, "THIS DEVICE");
     ui_text(c, UI_BOLD, 12, cx2, top - 6, MUTED, "OTHER DEVICE");
@@ -1094,6 +1132,7 @@ void ui_saves_draw(UiCanvas *c, const UiSaves *cs, float w, float h)
     UiSaves *s = (UiSaves *)cs; /* the hit list is the draw's output */
 
     s->nhits = 0;
+    s->drawn = s->step;
     ui_rect(c, 0, 0, w, h, UI_RGB(18, 19, 28));
     ui_rect(c, 0, 112, w, 1, LINE);
     switch (s->step) {
@@ -1200,6 +1239,7 @@ void ui_saves_sample(UiSaves *s, int step)
         s->sync.here = s->here;
         s->sync.theirs = s->incoming;
         s->here = s->incoming = NULL;
+        s->sync.result = SAVES_SYNC_ASK;
         s->ask_keep = 1;
     }
 }

@@ -59,8 +59,11 @@ player 1's D-pad: a typed T stays T (LU #11; `include/gdl_room_keys.h`,
 ctest `platform_room_keys`). Keys with Alt, or with Ctrl or Cmd other than
 V for pasting, pass through, so Alt+Enter still toggles fullscreen. Codes use 31
 letters and numbers without the ones that read alike (no I, L, O, 0 or
-1). Everything else is as on a LAN: the host starts with START once the
-others are in, and plays from its saves.
+1). A code no room has, an old invite link's too, comes back to the code
+page, which says so, with the code still in it. Everything else that stops a
+game from starting says why on a page of its own (ctest `start_screen`).
+Everything else is as on a LAN: the host starts with START once the others
+are in, and plays from its saves.
 
 The lobby's player cards say how each player is connected: "direct",
 "relayed", or "connecting" while the punch is still trying.
@@ -121,16 +124,27 @@ Headless and in tests: `GDL_NET=host-online` or `GDL_NET=join-online` with
 
 ### Invite links
 
-On the PC, Mac and Linux, an online host's lobby says **Ctrl+C Copy an
-invite link** (Cmd+C on a Mac): the clipboard gets
-`https://legacy-unbound.duckdns.org/join/K7QX2M`. A friend who clicks it
-gets a small page (server/report/join.go, behind the same Caddy as problem
-reports) with the code in large letters and an **Open in Legacy Unbound**
-button, which opens `legacy-unbound://join/K7QX2M`. The launcher is the
-system's handler for that scheme, and starts the game straight into the
-room (`GDL_NET=join-online`, `GDL_NET_ROOM=K7QX2M`, which last one session
-as the start screen's own join does). If the room is gone, full or
-closed, the game says why and goes to its start screen.
+An online host's lobby has **Invite friends** on the right shoulder button (RB,
+R on the Switch, `S` on a keyboard). It shows the room's code, its invite link,
+and the link as a QR code for a phone's camera (`invite_panel` in
+launcher/ui_net.c). What else it offers depends on the device:
+
+| Device | Invite friends |
+| --- | --- |
+| PC, Mac, Linux, Steam Deck | **A** copies the link. Ctrl+C (Cmd+C on a Mac) copies it anywhere in the lobby |
+| Android | **A** opens Android's share menu, **Y** copies the link |
+| Switch | the QR code alone: homebrew has no clipboard and no share menu. Scan it, and send the page from the phone |
+
+The link is `https://legacy-unbound.duckdns.org/join/K7QX2M`: a small page
+(server/report/join.go, behind the same Caddy as problem reports) with the code
+in large letters and an **Open in Legacy Unbound** button, which opens
+`legacy-unbound://join/K7QX2M`.
+
+**On the PC, Mac and Linux** the launcher is the system's handler for that
+scheme. It starts the game straight into the room (`GDL_NET=join-online`,
+`GDL_NET_ROOM=K7QX2M`, which last one session as the start screen's own join
+does). If the room is gone, full or closed, the game says why and goes to its
+start screen.
 
 - Windows: the launcher of a release registers itself per user under
   `HKEY_CURRENT_USER\Software\Classes\legacy-unbound` each time its window
@@ -145,24 +159,30 @@ closed, the game says why and goes to its start screen.
 - A dev build registers only with `gdl-launcher --cli links on` (and
   `off`; `--cli links` says which launcher has it). `GDL_NO_LINKS=1` stops
   a release from registering.
-- The Switch has no browser links and no clipboard: its host reads the code
-  out, as before. Anyone can still type the code under Join online, and
-  Join online takes a pasted code, link or page address (Ctrl+V).
+
+**On Android** the app opens the link itself and fills the room in under Join
+online; the player chooses **Join** ([android.md](android.md), "Invite links").
+A game or a lobby in progress is left as it is.
+
+**On the Switch** nothing can open a link. The player types the code.
+
+**Join online** also takes a pasted code, link or page address: Ctrl+V, or **Y**
+on a pad (**X** with Switch pictures) wherever there is a clipboard.
 
 Only a link of exactly the shape `legacy-unbound://join/` and six code
 letters (and at most one `/` after) is used, case aside
-(include/gdl_invite.h, ctest `platform_invite` and `launcher_invite*`);
-anything else opens the launcher's window with "That invite link isn't
-right". Nothing else from a link reaches the game. The page checks the
-code the same way, answers 404 for anything else, runs no script but its
-own (by hash, in its Content-Security-Policy), and stores and logs
-nothing; it works while problem reports are switched off.
+(include/gdl_invite.h, ctest `platform_invite`, `launcher_invite*` and
+`android_invite`); anything else opens the launcher's window, or a box on
+Android, with "That invite link isn't right". Nothing else from a link reaches
+the game. The page checks the code the same way, answers 404 for anything
+else, runs no script but its own (by hash, in its Content-Security-Policy),
+and stores and logs nothing; it works while problem reports are switched off.
 
-The copy is a link only when the game's server is the build's own
+There is a link only when the game's server is the build's own
 (`GDL_DEFAULT_SERVER`): the page and a friend's game both mean that one.
-Against another server, Ctrl+C copies the bare code as before. A build
-with its own server changes `GDL_INVITE_WEB` in include/gdl_invite.h with
-`GDL_DEFAULT_SERVER`.
+Against another server the panel and Ctrl+C give the bare code with no QR
+code, and the Switch has no panel. A build with its own server changes
+`GDL_INVITE_WEB` in include/gdl_invite.h with `GDL_DEFAULT_SERVER`.
 
 ## The server
 
@@ -188,9 +208,11 @@ packet), expiry, keepalives moving a member whose port changed, the
 per-address limits and those for a public server (limits_test.go), a
 reconnect's introductions (REINTRO), host migration (migrate_test.go: PROMOTE, a
 hostless room's 30 seconds, the moved host's duties, REINTRO between
-joiners, and version 1 consoles getting what they got before), the cookies,
+joiners, and version 1 consoles getting what they got before), who may
+take a place with the room's key and what a forged address can't do
+(takeover_test.go), the cookies,
 that no answer is larger than its request, and a run over real sockets;
-`FuzzHandle` runs its seeds as a test (fuzzing, below). `python
+the fuzz tests run their seeds as tests (fuzzing, below). `python
 tools/ci.py` runs gofmt, go vet and go test (step `server`, on the Mac in CI; skipped when Go
 isn't installed).
 
@@ -200,10 +222,47 @@ isn't installed).
   from anyone; a member silent for two minutes is dropped. Consoles send a
   keepalive every 15 seconds (every 3 while a link is lost).
 - **Rejoining** (docs/netplay.md): a joiner its host dropped (DROP) or
-  that left (LEAVE) keeps its place for its address for `-rejoin-for` (5
-  minutes; 0 keeps none), so joining again by the code makes it the same
-  player. A kept place is a preference, not a lock: when no other place is
-  free a newcomer takes it, so a room never looks full while it has room.
+  that left (LEAVE) keeps its place for `-rejoin-for` (5 minutes; 0 keeps
+  none), so joining again by the code makes it the same player. It is kept
+  for that console: its public address and the address on its own network
+  that its JOIN gave, so two consoles in one house keep a place each. (A
+  JOIN without the second counts as any console in the house.) A kept place
+  is a preference, not a lock: when no other place is free a newcomer takes
+  it, so a room never looks full while it has room.
+
+  A LEAVE doesn't say why: a console sends it when its player chose to
+  leave, and also after "Connection lost", when the game still holds the
+  seat. So the place is kept either way, unless the host's DROP says that
+  its game keeps the seat for nobody: its player left on purpose, or was
+  the host and another player took over. Then the place is anyone's again. An
+  older host doesn't say, and someone who left its game on purpose gets
+  another place in it only after `-rejoin-for`.
+
+  A joiner gets the first free place of these:
+
+  1. the one kept for it;
+  2. in a closed room, one kept for another console at its public address:
+     itself, perhaps, with a new address on its own network. The game lets
+     nobody but that player in there;
+  3. one kept for nobody and not played at in the game under way (SETTINGS'
+     in-game flag): every version of the game takes a newcomer there;
+  4. one kept for nobody;
+  5. one kept for another console at its public address, as in 2;
+  6. the one whose keeping ends first.
+
+  Of several that fit it gets the lowest, but in a game place 0 last: that is
+  the first host's, which the game gives to nobody once that host is gone.
+
+  A member that stayed under 30 seconds (one the game turned away) uses up
+  no place, and the place is kept again for the player it was kept for
+  before, until the same time. A console the server itself gives up on (120 s
+  of silence) is treated the same, in case its host's DROP was lost.
+
+  Once the game has moved to another host, SETTINGS' takes-newcomers flag
+  counts: 0.9.8 and older take nobody new then and would leave a newcomer
+  waiting for an answer, so without the flag it gets error 12, and such a room
+  counts as closed in 2 above.
+
   A host that ended a game starts its game again and takes its room back
   with a keepalive from its new address. An address the host removed
   (DROP with removed) gets error 10 for that room for the room's life
@@ -212,8 +271,20 @@ isn't installed).
   itself (the public address JOINED gave), so removing works with a server
   from before DROP too; with such a server a dropped joiner's place isn't
   kept, so it may come back as another player number.
+- **Moving**: a KEEPALIVE, REINTRO or PROMOTE with the room's key from a
+  new address moves the member there: its router gave it another port, or it
+  changed networks. The key is the whole room's, so on another network
+  (another IP address) three rules hold, and a move they refuse gets
+  error 5:
+  - An address the host removed gets no place.
+  - In the lobby the host's place moves only once the host has been quiet
+    for 20 seconds.
+  - A member that turns up again at the address it joined from gets its
+    place back at once. From then on the place moves only once the member
+    has been quiet for 20 seconds.
 - **Limits** per address: 5 rooms made and 10 joins a minute, 3 rooms
   open at once; past them the server answers "slow down" or "too many".
+  A member counts for the address it joined from, wherever it moved since.
 - **Limits for a public server**, each a flag (0 turns it off):
 
   | Flag | Default | What |
@@ -223,9 +294,9 @@ isn't installed).
   | `-packets-per-ip` | 200 | packets a second; past it (and the burst) dropped without an answer |
   | `-packet-burst` | 400 | packets at once past that rate |
   | `-relay-mbit` | 50 | Mbit/s relayed, all rooms, counting IP and UDP headers; past it dropped, and new rooms and joins get "busy" for 10 s |
-  | `-month-gb` | 9000 | GB relayed (headers too) in a calendar month, UTC; past it nothing is relayed and new rooms and joins are "busy" until the month ends |
-  | `-max-ips` | 20000 | addresses the per-address table holds |
-  | `-rejoin-for` | 5m | how long a room keeps a dropped joiner's place for its address |
+  | `-month-gb` | 9000 | GB sent (headers too) in a calendar month, UTC; past it nothing is relayed and new rooms and joins are "busy" until the month ends |
+  | `-max-ips` | 20000 | addresses the per-address table holds: those that showed their cookie |
+  | `-rejoin-for` | 5m | how long a room keeps a dropped joiner's place for it |
 
   The packet rate is per member (a host or joiner, by its address and
   port), and everything else from one address (requests, cookies,
@@ -237,17 +308,20 @@ isn't installed).
   up all month it would be 16 TB, past a free Oracle VM's 10 TB of traffic
   out, so `-month-gb` stops relaying at 9 TB; with `-state-file` the
   month's count survives restarts (without it a restart starts the count
-  again). The per-address table forgets an
-  address once its counts and packet rate are back to nothing (seconds
-  for one that only sent packets, a minute after a create or join); while
-  it is full (a flood from many addresses, most of them forged) new
-  addresses share one entry, and those already in it keep theirs. The
-  game shows "busy" and "too many from this address" as a message on the
-  start screen.
+  again). The game shows "busy" and "too many from this address" as a
+  message on the start screen.
+
+  Only an address that has shown its cookie gets an entry in the
+  per-address table. Packets and LISTs from any other count in one of
+  16,384 shared buckets, picked by a hash under a key of the server's own,
+  so forged addresses fill no table and lock no new player out. The table
+  forgets an address a minute after its last create or join. While it is
+  full, new addresses share one entry and those already in it keep theirs.
 - **No amplification**: a CREATE or JOIN must be padded to 64 bytes and a
   STATUS, ADDRS or REINTRO to 32; nothing the server sends back is larger
   (a request too short to read gets no answer at all), so a forged source
-  address gains an attacker nothing.
+  address gains an attacker nothing. A KEEPALIVE, SETTINGS or PROMOTE comes
+  back as it came, up to 64 bytes, and an ERROR never gets an answer.
 - **Cookies**: a CREATE or JOIN must carry the server's cookie for its
   address: the first 8 bytes of an HMAC-SHA256, under a secret the server
   makes at its start, of the minute and the address and port. Without it
@@ -374,8 +448,8 @@ of version 1 gets exactly what it got before.
 | 12 REINTRO | console | handle, its place, the other side's place, key; padded to 32: a link went quiet, introduce both again. In version 1 one side is the host; in version 2 two joiners that both speak it may ask too (their own link). With the key from a new address it moves the member there, as a keepalive does. Answered once a second per side and link at most. |
 | 13 INTRO | server, to both sides | handle, the other side's place, its public and local addresses |
 | 14 COOKIE | server | the cookie (8) for the address a CREATE or JOIN came from, which had none or a wrong one |
-| 15 DROP | host | handle, place, key, removed (0 or 1); padded to 32: the host took that joiner out of its game (dropped, left, or removed). Its member goes; its place is kept for its address for `-rejoin-for`, or, removed, that address may not join the room again. No answer. |
-| 16 SETTINGS | host, echoed | handle, key, flags (1 listed, 2 closed, 4 in a game), most players (2-4; anything else is 4), difficulty, shots, name (two 16-bit word numbers and a number), the host's round trip to the server (16 bits, ms; 0, as in an older host's padding, unknown); padded to 32. Echoed as it came. |
+| 15 DROP | host | handle, place, key, removed (0 or 1), gone (0 or 1; 0, as in an older host's padding, not said); padded to 32: the host took that joiner out of its game (dropped, left, or removed). Its member goes; its place is kept for that console for `-rejoin-for`, or, gone (the game keeps its seat for nobody), for nobody; removed, its address may not join the room again. No answer. |
+| 16 SETTINGS | host, echoed | handle, key, flags (1 listed, 2 closed, 4 in a game, 8 the game takes newcomers after its host changed too), most players (2-4; anything else is 4), difficulty, shots, name (two 16-bit word numbers and a number), the host's round trip to the server (16 bits, ms; 0, as in an older host's padding, unknown); padded to 32. Echoed as it came. |
 | 17 LIST | anyone | build, the first entry wanted (16 bits), want (optional: 1 asks for ROOMS_PING); padded to 64 or more: the answer is never larger than the LIST, so a console pads it to the size it wants back (the game: 731 bytes, 40 rooms with estimates). 30 a minute from one address, then "slow down". |
 | 18 ROOMS | server | how many public rooms of that build (16 bits), the first entry (16 bits), the count, then each: code (6), players, most, flags (2 closed, 4 in a game), difficulty, shots, name (5) |
 | 19 PROMOTE | member, echoed (version 2) | handle, its place, key; padded to 32: that member takes the host's place (host migration, below). Echoed as it came. |
@@ -411,7 +485,9 @@ The server's side, for rooms whose host spoke version 2:
   30 seconds for a PROMOTE, takes no newcomers meanwhile (error 12), and
   closes if none comes or every member has gone. In its lobby a room still
   closes with its host, as it does in version 1.
-- PROMOTE from any member with the key moves the host to its place. An old
+- In a game, PROMOTE from any member with the key moves the host to its
+  place. In its lobby a room keeps its host, and a PROMOTE from another
+  member gets error 5. An old
   host the server still has goes as a dropped joiner does: its address is
   no longer a member and its place is kept for it for `-rejoin-for`.
   The server takes the last claim it hears; the game's term numbers sort
@@ -527,19 +603,48 @@ server (src/platform/xdk/xapi/net.c, "Online").
   go test -run '^$' -fuzz FuzzHandle -fuzztime 5m ./...
   ```
 
+  `FuzzRelayState` (fuzz_state_test.go) plays runs of steps: every control
+  message, relayed packets, sweeps and time passing, from several addresses,
+  most of them with the right cookies, codes and keys. A model beside the
+  server says what each step may change, and every step is checked against
+  it. `FuzzLoadState` and `FuzzReader` (fuzz_parse_test.go) cover the state
+  file and the payload reader.
+
+  ```sh
+  go test -run '^$' -fuzz FuzzRelayState -fuzztime 10m -fuzzminimizetime 100x -parallel 2 .
+  ```
+
+- **What a console takes from another**. Every count, length and frame in
+  a packet is checked before it is used, and a packet that fails is
+  dropped. Past the sizes themselves:
+  - Through the server, a packet counts only as the player it came from:
+    the server says which place sent it, and the port in its header must be
+    that place's (`recv_one`), as on a direct path.
+  - A join that fails leaves nothing of the host's: its saves go from
+    memory (`gdl_store_end`) and the player's own are back.
+  - One pass of a frame's wait reads at most 1,000 datagrams (`READ_MAX`),
+    so a flood can't hold up the timeouts or the window.
+  - Text (a build, the settings, a refusal) is printable ASCII before it is
+    shown or logged.
+  - A live copy's digest and delta: docs/livecopy.md, "What a console
+    refuses".
+
+  `test_net_packets` (`src/platform/xdk/xapi/tests/`, run by ctest) builds
+  `net.c` in with a made-up network and clock and checks each of these.
 - **Fuzzing the game's packet handling**:
   `tools/scripts/netfuzz/fuzz_net.c` includes `net.c` whole and drives its
   handlers with datagrams over a real loopback socket, as a host or a
   joiner, on a LAN or online (from the server, relayed, or straight from
-  the other console), in a session and in both lobbies, with
-  AddressSanitizer and UBSan. On Linux or WSL:
+  the other console), in a session, in both lobbies, taking the host's
+  place, in a live copy and joining mid-game, with AddressSanitizer and
+  UBSan. On Linux or WSL:
 
   ```sh
   sh tools/scripts/netfuzz/netfuzz.sh 600     # seconds
   ```
 
-  With clang it is a libFuzzer target; with gcc, its own mutating loop
-  over built-in seeds of every packet type.
+  With clang it is a libFuzzer target; with gcc, its own mutating loop.
+  Both start from built-in seeds of every packet type.
 - **Load**: `server/loadtest` makes rooms against a server on this
   machine, a host and a joiner each from its own loopback address
   (127.0.x.y, so the per-address limits hold as for real players), and
@@ -575,6 +680,7 @@ server (src/platform/xdk/xapi/net.c, "Online").
 | 2026-11-27 | Load, 200 rooms, 60 s, with the default limits | All 705,600 packets came back; p50 1.8 ms, p99 5.0 ms, worst 15 ms; the server dropped nothing for rate or bandwidth (16 Mbit/s, under the 20). |
 | 2026-11-28 | `-limits` on the PC, server `-max-rooms 60 -relay-mbit 50` (the bandwidth stage now makes enough rooms to offer twice the cap: 31 here) | 8 members, the ninth "too many"; 599 of 30,400 packets through (400 and 200 a second); 87.1 Mbit/s offered, 66.5 relayed (50 for 3 s and a second's burst; at most 66.7), a new room meanwhile "busy"; 60 rooms, the 61st "busy". All ok. |
 | 2026-11-28 | Load on a spare A1 VM (1 OCPU: one vCPU, shared by the load and the relay), the unit's limits (50 Mbit/s) | 200 rooms, 60 s: 97.3% back, p50 5.3 ms, p99 9.8 ms; the relay used 6 s of CPU in the minute (a tenth of the core) and 9 MB. 500 rooms: 84% back, p99 26 ms: the generator takes the rest of the one core, so this is the load test's limit, not the relay's (500 rooms on the PC lost 0.37%). |
+| 2026-12-23 | netfuzz, clang ASan, UBSan and leak check on Linux, three runs of 4 minutes from the built-in seeds | 1,714,384 inputs over ten scenarios (the new ones: taking the host's place, a live copy, a late joiner catching up); no report. |
 
 ## Checking it headless
 

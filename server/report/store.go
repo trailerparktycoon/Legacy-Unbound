@@ -2,7 +2,7 @@ package main
 
 // Where accepted reports go. Each is a folder named by its code:
 //
-//	<dir>/LU-XXXXX-XXXXX/report.lur   the bundle, byte for byte as sent
+//	<dir>/LU-XXXXX-XXXXX/report.lur   the bundle, as Cleaner left it (clean.go)
 //	<dir>/LU-XXXXX-XXXXX/meta.json    {"code","received","version","platform","size"}
 //
 // A report is written into <dir>/.incoming-<code> and renamed into place,
@@ -24,6 +24,13 @@ import (
 
 // CodeAlphabet: 32 symbols, no I, L, O or U.
 const CodeAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+// KeepDays: how long a report is kept, as gdl-report-prune.service says too.
+// Players are promised 30 days in all. The prune runs daily, so a report can
+// be some hours past this, or a day when a run is missed, when the weekly
+// backup takes it; the backup is kept 21 days (server/deploy/
+// setup_backups.py). 8 + 1 + 21 = 30.
+const KeepDays = 8
 
 var codeRE = regexp.MustCompile(`^LU-[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$`)
 
@@ -200,7 +207,12 @@ func Prune(dir string, keep time.Duration, now time.Time) (int, error) {
 			}
 		}
 		if now.Sub(when) > keep {
-			if err := os.RemoveAll(p); err != nil {
+			err := os.RemoveAll(p)
+			for try := 0; err != nil && try < 10; try++ {
+				time.Sleep(10 * time.Millisecond) // CleanStored may be writing in it
+				err = os.RemoveAll(p)
+			}
+			if err != nil {
 				return n, err
 			}
 			n++

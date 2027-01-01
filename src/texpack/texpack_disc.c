@@ -35,6 +35,12 @@
 #define RT_HEIGHT 0x18
 #define RT_SKIP 0x100 /* Flags: no texture */
 
+/* The most a model's file can be: more than the memory of any console the
+ * game was made for. The disc's own are a few megabytes. */
+#define MAX_FILE (128u << 20)
+/* The most folders walked; the disc has a few hundred. */
+#define MAX_FOLDERS 16384
+
 /* pbLoadTex's tables (the game's data): the D3D format by pixel storage
  * (Format & 7), and by CLUT kind (Format >> 4): its size in bytes, whether
  * its entries are 16-bit, and the texture's format. 0x13 is 8-bit indexed,
@@ -94,7 +100,7 @@ static int decode(const unsigned char *rt, const unsigned char *tex, size_t tex_
             return -1;
         kind = texfmt_clut[cpsm];
         entries = kind == 0x13 ? 256 : 16;
-        if (base + (size_t)clut_size[cpsm] > tex_n)
+        if (base > tex_n || (size_t)clut_size[cpsm] > tex_n - base)
             return -1;
         for (i = 0; i < (size_t)entries; i++) {
             size_t j = entries == 256 ? clut_index((unsigned)i) : i;
@@ -116,7 +122,7 @@ static int decode(const unsigned char *rt, const unsigned char *tex, size_t tex_
     case 0: need = n * 4; break;
     default: return -1; /* 24-bit: the game makes no texture of it */
     }
-    if (base + need > tex_n)
+    if (base > tex_n || need > tex_n - base)
         return -1;
     tex += base;
     for (i = 0; i < n; i++) {
@@ -187,6 +193,8 @@ typedef struct {
     void *u;
     uint64_t *seen; /* open addressing; 0 is empty */
     size_t seen_cap, seen_n;
+    uint64_t *dirs; /* folder_id of each folder walked */
+    int ndirs, dirs_cap;
     int found, models, stop;
 } Walk;
 
@@ -289,7 +297,7 @@ static unsigned char *read_host(const char *path, size_t *n)
     *n = 0;
     if (!f)
         return NULL;
-    if (fseek(f, 0, SEEK_END) == 0 && (len = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0 &&
+    if (fseek(f, 0, SEEK_END) == 0 && (len = ftell(f)) > 0 && len <= (long)MAX_FILE && fseek(f, 0, SEEK_SET) == 0 &&
         (b = (unsigned char *)malloc((size_t)len)) != NULL && fread(b, 1, (size_t)len, f) != (size_t)len) {
         free(b);
         b = NULL;
@@ -314,7 +322,7 @@ static unsigned char *disc_read(Disc *d, const char *rel, size_t *n)
         return read_host(path, n);
     }
     if (gdl_xiso_lookup(&d->iso, rel, &e) != 0 || (e.attributes & GDL_XISO_ATTR_DIRECTORY) || e.size == 0 ||
-        !(b = (unsigned char *)malloc(e.size)))
+        e.size > MAX_FILE || !(b = (unsigned char *)malloc(e.size)))
         return NULL;
     if (gdl_xiso_read(&d->iso, &e, 0, b, e.size) != 0) {
         free(b);
@@ -456,6 +464,47 @@ static int read_model(Disc *d, const char *rel, char **names, int n, unsigned ch
     return -1;
 }
 
+/* Which folder rel is, however it is reached; 0 when the system can't say. */
+static uint64_t folder_id(Disc *d, const char *rel)
+{
+    GdlXisoEntry e;
+
+    if (d->is_iso)
+        return gdl_xiso_lookup(&d->iso, rel, &e) == 0 ? (uint64_t)e.sector + 1 : 0;
+#ifndef _WIN32
+    {
+        char path[1100];
+        struct stat sb;
+        disc_path(d, path, sizeof path, rel);
+        if (stat(path, &sb) == 0)
+            return ((uint64_t)sb.st_dev * 0x9E3779B97F4A7C15ull ^ (uint64_t)sb.st_ino) | 1ull << 63;
+    }
+#endif
+    return 0;
+}
+
+/* 1 the first time a folder is walked: a damaged image's folder can hold
+ * itself, and a player's folder a link to the one it is in. */
+static int first_visit(Walk *w, Disc *d, const char *rel)
+{
+    uint64_t id = folder_id(d, rel);
+    int i;
+
+    for (i = 0; id && i < w->ndirs; i++)
+        if (w->dirs[i] == id)
+            return 0;
+    if (w->ndirs == w->dirs_cap) {
+        int cap = w->dirs_cap ? w->dirs_cap * 2 : 256;
+        uint64_t *nd = cap <= MAX_FOLDERS ? (uint64_t *)realloc(w->dirs, sizeof *nd * (size_t)cap) : NULL;
+        if (!nd)
+            return 0;
+        w->dirs = nd;
+        w->dirs_cap = cap;
+    }
+    w->dirs[w->ndirs++] = id;
+    return 1;
+}
+
 static void walk_dir(Walk *w, Disc *d, const char *rel, int depth)
 {
     char **names;
@@ -463,7 +512,7 @@ static void walk_dir(Walk *w, Disc *d, const char *rel, int depth)
     size_t on, tn;
     unsigned char *ob, *tb;
 
-    if (depth > 8 || w->stop)
+    if (depth > 8 || w->stop || !first_visit(w, d, rel))
         return;
     names = list_dir(d, rel, &n);
     if (read_model(d, rel, names, n, &ob, &on, &tb, &tn) == 0) {
@@ -496,6 +545,7 @@ int tp_disc_walk(const char *disc, TpDiscFn fn, void *u)
     w.u = u;
     walk_dir(&w, &d, "", 0);
     free(w.seen);
+    free(w.dirs);
     disc_close(&d);
     return w.models ? w.found : -1;
 }

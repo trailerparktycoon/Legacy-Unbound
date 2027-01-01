@@ -399,7 +399,7 @@ char *__real_strncpy(char *d, const char *s, size_t n);
 char *__real_strcat(char *d, const char *s);
 char *__real_strncat(char *d, const char *s, size_t n);
 char *__real_stpcpy(char *d, const char *s);
-void __real_qsort(void *b, size_t n, size_t sz, int (*cmp)(const void *, const void *));
+void __real_gdl_qsort(void *b, uint32_t n, uint32_t sz, int (*cmp)(const void *, const void *));
 double __real_modf(double x, double *ip);
 
 int __wrap_vsprintf(char *s, const char *f, va_list ap)
@@ -472,10 +472,10 @@ char *__wrap_stpcpy(char *d, const char *s)
     return __real_stpcpy(d, s);
 }
 
-void __wrap_qsort(void *b, size_t n, size_t sz, int (*cmp)(const void *, const void *))
+void __wrap_gdl_qsort(void *b, uint32_t n, uint32_t sz, int (*cmp)(const void *, const void *))
 {
-    mark((uintptr_t)b, n * sz);
-    __real_qsort(b, n, sz, cmp);
+    mark((uintptr_t)b, (size_t)n * sz);
+    __real_gdl_qsort(b, n, sz, cmp);
 }
 
 double __wrap_modf(double x, double *ip)

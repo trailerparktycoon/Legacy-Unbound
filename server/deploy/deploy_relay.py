@@ -18,18 +18,20 @@ A deploy:
    until none are open. A relay that doesn't answer has no one on it.
 2. Builds server/ for linux/arm64 (VM.Standard.A1.Flex; --arch amd64 for an
    E2.1.Micro) with its build string (server/'s git tree hash, -dirty with
-   uncommitted changes) and copies the binary, gdl-relay.service, the
+   uncommitted changes), warns when this machine's Go is too old for security
+   fixes (vmenv.GO_FIXED), and copies the binary, gdl-relay.service, the
    health check (relay_health.py, gdl-relay-health.service and .timer) and
    the journal's limits over SSH (vmenv.py: straight, or through the Oracle
    Bastion once the env file names one). vm_install.sh installs them,
-   keeps the running binary as /opt/gdl-online/gdl-relay.prev, and
-   restarts gdl-relay.
+   keeps the running binary and unit as /opt/gdl-online/gdl-relay.prev and
+   gdl-relay.service.prev, and restarts gdl-relay.
 3. Post-check: gdl-relay active; -status at the VM answering with the new
    build; -status by the public DNS name (legacy-unbound.duckdns.org, a UDP
    round trip on 47475 the way consoles come) with the new build too; the
    health timer active.
-4. A failed post-check puts gdl-relay.prev back (the failed binary is kept
-   as gdl-relay.failed), restarts it and checks again.
+4. A failed post-check, or a new relay that doesn't start, puts
+   gdl-relay.prev and its unit back (the failed binary is kept as
+   gdl-relay.failed), restarts it and checks again.
 
 --check runs step 3 alone and changes nothing. --rollback runs step 4 alone.
 --no-dns-check leaves out the DNS name (a spare VM, or a rebuild before
@@ -50,18 +52,22 @@ sys.path.insert(0, HERE)
 import vmenv  # noqa: E402
 
 FILES = ["gdl-relay.service", "relay_health.py", "gdl-relay-health.service", "gdl-relay-health.timer",
-         "journald-gdl-online.conf", "vm_install.sh"]
+         "oci-requirements.txt", "journald-gdl-online.conf", "vm_install.sh"]
 PORT = 47475
 DNS_NAME = "legacy-unbound.duckdns.org"     # the game's default server (include/gdl_server.h)
 OPT = "/opt/gdl-online"
 POLL_S = 30
 STATUS_RE = re.compile(r"up (\d+) s, (\d+) rooms, (\d+) players, (\d+) packets relayed(?:; build (\w+))?")
 
-# On the VM: the previous binary back in, the failed one kept beside it.
+# On the VM: the previous binary and its unit back in, the failed binary kept
+# beside it.
 ROLLBACK_CMD = ("sudo sh -c 'set -e; test -x %(o)s/gdl-relay.prev; "
                 "cp -p %(o)s/gdl-relay %(o)s/gdl-relay.failed; "
                 "install -m 755 %(o)s/gdl-relay.prev %(o)s/gdl-relay.new; "
                 "mv -f %(o)s/gdl-relay.new %(o)s/gdl-relay; "
+                "if [ -e %(o)s/gdl-relay.service.prev ]; then install -m 644 %(o)s/gdl-relay.service.prev "
+                "/etc/systemd/system/gdl-relay.service; systemctl daemon-reload; fi; "
+                "systemctl reset-failed gdl-relay; "
                 "systemctl restart gdl-relay; sleep 1; systemctl is-active gdl-relay'") % {"o": OPT}
 
 
@@ -247,7 +253,10 @@ def deploy(remote, a, sleep=time.sleep, clock=time.time):
     want = build_id(version)
     with tempfile.TemporaryDirectory() as tmp:
         exe = os.path.join(tmp, "gdl-relay")
-        log("building gdl-relay %s (build %s) for linux/%s" % (version, want, a.arch))
+        go = vmenv.go_version(SERVER)
+        log("building gdl-relay %s (build %s) for linux/%s with %s" % (version, want, a.arch, go or "go"))
+        if vmenv.go_warning(go):
+            log("WARNING: " + vmenv.go_warning(go))
         rc, text = remote.build(a.arch, version, exe)
         if rc != 0:
             raise DeployError("the build failed:\n" + text)
@@ -263,7 +272,15 @@ def deploy(remote, a, sleep=time.sleep, clock=time.time):
     rc, text = remote.ssh("sudo sh /tmp/gdl-deploy/vm_install.sh" + (" --no-restart" if a.no_restart else ""))
     sys.stdout.write(text)
     if rc != 0:
-        raise DeployError("vm_install.sh failed (exit %d)" % rc)
+        # It stops at the first failure: before the restart, with the old
+        # relay still serving, or at it, because the new one doesn't start.
+        up = active(*remote.ssh("systemctl is-active gdl-relay"))
+        if up or a.no_rollback:
+            raise DeployError("vm_install.sh failed (exit %d); %s" % (
+                rc, "gdl-relay is still up" if up else "gdl-relay is down; --no-rollback: left as it is"))
+        log("vm_install.sh failed (exit %d) and gdl-relay is down" % rc)
+        rollback(remote, a, sleep)
+        raise DeployError("vm_install.sh failed; the previous relay is back")
     log("post-check")
     checks = postcheck(remote, a, None if a.no_restart else want, sleep)
     if all(ok for _, ok, _ in checks):

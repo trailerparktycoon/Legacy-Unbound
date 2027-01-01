@@ -45,7 +45,7 @@ static const char level[] = "LEVEL ONE DATA";
 
 /* Sector 32: volume descriptor. 33: root. 34: Data. 35: readme.txt.
  * 36-38: zeta.bin. 39: Data/Level1.Dat. 40: Data/Music/Track.wav.
- * 41: Data/Music. */
+ * 41: Data/Music. 47: zz.bin, two sectors of which the image has one. */
 static void build_image(const char *path)
 {
     static const char magic[] = "MICROSOFT*XBOX*MEDIA";
@@ -63,7 +63,8 @@ static void build_image(const char *path)
     memset(root, 0xFF, SECTOR);
     entry(root, 0, 24, 44, 35, sizeof(readme) - 1, 0, "readme.txt");
     entry(root, 24, 0, 0, 34, SECTOR, 1, "Data");
-    entry(root, 44, 0, 0, 36, BIG, 0, "zeta.bin");
+    entry(root, 44, 0, 68, 36, BIG, 0, "zeta.bin");
+    entry(root, 68, 0, 0, 47, 2 * SECTOR, 0, "zz.bin");
     /* Data, deliberately out of order (Music on the left of Level1.Dat),
      * so the binary search misses and the full walk has to find it. */
     memset(data, 0xFF, SECTOR);
@@ -304,6 +305,25 @@ static void test_disc(int from_image)
             CHECK(memcmp(buf, level, sizeof(level) - 1) == 0);
             fclose(f);
         }
+        /* All of a longer one, its length and its last byte, as xbe.c reads
+         * default.xbe. */
+        f = gdl_fopen("D:\\zeta.bin", "rb");
+        CHECK(f != NULL);
+        if (f) {
+            static unsigned char all[BIG + 1];
+            int same = 1;
+            CHECK_EQ(fseek(f, 0, SEEK_END), 0);
+            CHECK_EQ(ftell(f), BIG);
+            CHECK_EQ(fseek(f, 0, SEEK_SET), 0);
+            CHECK_EQ(fread(all, 1, sizeof(all), f), BIG);
+            CHECK(feof(f));
+            for (int i = 0; i < BIG; i++)
+                same &= all[i] == (unsigned char)(i * 7);
+            CHECK(same);
+            CHECK_EQ(fseek(f, -1, SEEK_END), 0);
+            CHECK_EQ(fgetc(f), (unsigned char)((BIG - 1) * 7));
+            fclose(f);
+        }
     }
 
     if (from_image) {
@@ -340,6 +360,10 @@ static void test_disc(int from_image)
             CHECK(memcmp(buf, level + 1, sizeof(level) - 2) == 0);
             CHECK(gdl_xiso_read(iso, &e, 1, buf, sizeof(level) - 1) != 0); /* past the end */
         }
+
+        /* A file the image has only the start of isn't opened: the game
+         * takes what it reads for all of it. */
+        CHECK(gdl_fopen("D:\\zz.bin", "rb") == NULL);
     }
 }
 

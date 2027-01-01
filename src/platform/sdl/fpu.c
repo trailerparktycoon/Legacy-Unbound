@@ -10,8 +10,9 @@
  * the platform layer sets it at start-up and puts it back at each frame
  * end. GDL_X87_CW=<hex> overrides it, for trying values recorded in xemu.
  *
- * Only 32-bit x86 builds have game code on the x87; elsewhere these do
- * nothing. */
+ * The 64-bit builds' game code is SSE2 or NEON, whose control word (MXCSR,
+ * FPCR) a library can change the same way: one built with -ffast-math turns
+ * denormals off for the thread that loads it. It's checked the same way. */
 #include "gdl_platform.h"
 
 #include <stdio.h>
@@ -41,6 +42,26 @@ static void write_cw(uint16_t cw)
 }
 #else
 #define HAVE_X87 0
+/* Round to nearest, denormals kept, every exception masked: the same on
+ * every console of a session. */
+#if defined(_M_X64) || defined(__x86_64__)
+#include <xmmintrin.h>
+#define SIMD_CW 0x1F80u /* MXCSR, less its status bits */
+static unsigned read_simd(void) { return _mm_getcsr() & ~0x3Fu; }
+static void write_simd(unsigned cw) { _mm_setcsr(cw); }
+#elif defined(__aarch64__)
+#define SIMD_CW 0u /* FPCR */
+static unsigned read_simd(void)
+{
+    uint64_t v;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(v));
+    return (unsigned)v;
+}
+static void write_simd(unsigned cw)
+{
+    __asm__ volatile("msr fpcr, %0" : : "r"((uint64_t)cw));
+}
+#endif
 #endif
 
 static uint16_t wanted = GDL_X87_CW_XBOX;
@@ -63,6 +84,7 @@ int gdl_fpu_init(void)
     write_cw(wanted);
     return read_cw();
 #else
+    gdl_fpu_check(NULL);
     return -1;
 #endif
 }
@@ -71,6 +93,8 @@ int gdl_fpu_control_word(void)
 {
 #if HAVE_X87
     return read_cw();
+#elif defined(SIMD_CW)
+    return (int)read_simd();
 #else
     return -1;
 #endif
@@ -88,6 +112,14 @@ int gdl_fpu_check(int *was)
     if (was)
         *was = cw;
     write_cw(wanted);
+    return 1;
+#elif defined(SIMD_CW)
+    unsigned cw = read_simd();
+    if (cw == SIMD_CW)
+        return 0;
+    if (was)
+        *was = (int)cw;
+    write_simd(SIMD_CW);
     return 1;
 #else
     (void)was;

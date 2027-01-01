@@ -9,11 +9,16 @@ import io
 import os
 import sys
 import unittest
+import unittest.mock
+from types import SimpleNamespace
 from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import bastion  # noqa: E402
 import deploy_relay as dr  # noqa: E402
+import udp_echo  # noqa: E402
+import vmenv  # noqa: E402
 
 ADDR = "198.51.100.23"          # the fake VM's address: must never be shown
 
@@ -220,6 +225,24 @@ class Test(unittest.TestCase):
         self.assertIn("left as it is", str(e))
         self.assertFalse(any(c == dr.ROLLBACK_CMD for c in r.cmds))
 
+    def test_a_relay_that_does_not_start_rolls_back(self):
+        # vm_install.sh stops at the restart, with the new unit in place.
+        r = FakeRemote(before=[st()], after=st(), rolled=st(build="old00000"), relay_active=False, install_rc=1)
+        e, out = self.run_quiet(dr.deploy, r, args(), sleep=lambda s: None)
+        self.assertIsInstance(e, dr.DeployError)
+        self.assertIn("previous relay is back", str(e))
+        self.assertTrue(any(c == dr.ROLLBACK_CMD for c in r.cmds), r.cmds)
+        r = FakeRemote(before=[st()], after=st(), relay_active=False, install_rc=1)
+        e, out = self.run_quiet(dr.deploy, r, args(no_rollback=True), sleep=lambda s: None)
+        self.assertIn("left as it is", str(e))
+        self.assertFalse(any(c == dr.ROLLBACK_CMD for c in r.cmds))
+
+    def test_an_install_that_fails_before_the_restart(self):
+        r = FakeRemote(before=[st()], after=st(), install_rc=1)
+        e, out = self.run_quiet(dr.deploy, r, args(), sleep=lambda s: None)
+        self.assertIn("still up", str(e))
+        self.assertFalse(any(c == dr.ROLLBACK_CMD for c in r.cmds))
+
     def test_check_changes_nothing(self):
         r = FakeRemote(before=[st(2, 5)])
         r.phase = "after"
@@ -233,6 +256,7 @@ class Test(unittest.TestCase):
         res, out = self.run_quiet(dr.rollback, r, args(), sleep=lambda s: None)
         self.assertIsNone(res, out)
         self.assertIn("gdl-relay.prev", dr.ROLLBACK_CMD)
+        self.assertIn("gdl-relay.service.prev", dr.ROLLBACK_CMD)
         self.assertIn("gdl-relay.failed", dr.ROLLBACK_CMD)
         self.assertTrue(dr.ROLLBACK_CMD.startswith("sudo sh -c 'set -e; test -x"))
 
@@ -252,6 +276,85 @@ class Test(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("dry run: ssh <the VM> sudo sh /tmp/gdl-deploy/vm_install.sh", buf.getvalue())
         self.assertNoAddress(buf.getvalue())
+
+
+class Echo(unittest.TestCase):
+    """The placeholder echo (udp_echo.py) answers echo_test.py and nothing else."""
+
+    def test_answers_the_test_once_and_no_larger(self):
+        ask = b"gdl-echo 3 1766534400.123456"
+        reply = udp_echo.answer(ask)
+        self.assertEqual(reply, b"gdl-back 3 1766534400.123456")
+        self.assertEqual(len(reply), len(ask))
+        self.assertIsNone(udp_echo.answer(reply))       # two echoes can't keep a packet going
+
+    def test_ignores_everything_else(self):
+        for data in (b"", b"x", b"gdl-echo", b"GDL-ECHO 1", b" gdl-echo 1", b"gdl-back 1", b"\0" * 32,
+                     b"gdl-echo " + b"a" * 56, b"gdl-echo " + b"a" * 1200):
+            self.assertIsNone(udp_echo.answer(data), data[:20])
+
+
+class GoVersion(unittest.TestCase):
+    """Both deploys warn about a Go that gets no security fixes."""
+
+    def test_warns_only_when_too_old(self):
+        with unittest.mock.patch.object(vmenv, "GO_FIXED", {(1, 26): 12, (1, 27): 5}):
+            for v in ("go1.26.12", "go1.27.5", "go1.27.9", "go1.28.0", "go1.28rc1", "go2.0.0"):
+                self.assertIsNone(vmenv.go_warning(v), v)
+            for v in ("go1.25.14", "go1.24", "go1.9.7"):
+                self.assertIn("no security fixes any more; build with 1.26", vmenv.go_warning(v), v)
+            for v in ("go1.26.11", "go1.27.0", "go1.27rc2"):
+                self.assertIn("lacks security fixes", vmenv.go_warning(v), v)
+            for v in ("", "devel"):
+                self.assertIn("can't tell", vmenv.go_warning(v), v)
+
+
+class SshRules(unittest.TestCase):
+    """bastion.py's TCP 22 rules, against a stand-in for Oracle's client."""
+
+    ANY, VCN = "0.0.0.0/0", bastion.VCN_CIDR
+
+    def rule(self, source, low=None, high=None, protocol="6"):
+        ports = SimpleNamespace(min=low, max=high) if low else None
+        return SimpleNamespace(protocol=protocol, source=source,
+                               tcp_options=SimpleNamespace(destination_port_range=ports) if ports else None)
+
+    def after(self, rules, public):
+        """(open to more than the VCN, the sources of TCP 22, all the rules, what it said)."""
+        sl = SimpleNamespace(id="sl", display_name="sl", ingress_security_rules=rules)
+        models = SimpleNamespace(IngressSecurityRule=SimpleNamespace, TcpOptions=SimpleNamespace,
+                                 PortRange=SimpleNamespace, UpdateSecurityListDetails=SimpleNamespace)
+        vn = SimpleNamespace(
+            get_subnet=lambda i: SimpleNamespace(data=SimpleNamespace(security_list_ids=["sl"])),
+            get_security_list=lambda i: SimpleNamespace(data=sl),
+            update_security_list=lambda i, d: setattr(sl, "ingress_security_rules", d.ingress_security_rules))
+        said = []
+        with unittest.mock.patch.object(bastion, "say", said.append):
+            wide = bastion.ssh_rules(SimpleNamespace(core=SimpleNamespace(models=models)), {}, vn, "sub", public)
+        now = sl.ingress_security_rules
+        return wide, sorted(r.source for r in now if bastion.lets_ssh_in(r)), now, " ".join(said)
+
+    def test_setup_leaves_it_as_it_is(self):
+        relay = SimpleNamespace(protocol="17", source=self.ANY, tcp_options=None)
+        wide, ssh, now, _ = self.after([self.rule(self.VCN, 22, 22), relay], None)
+        self.assertEqual((wide, ssh), (False, [self.VCN]))      # closed stays closed
+        self.assertIn(relay, now)
+        wide, ssh, _, _ = self.after([self.rule(self.ANY, 22, 22)], None)
+        self.assertEqual((wide, ssh), (True, sorted([self.ANY, self.VCN])))
+
+    def test_close_and_open(self):
+        web = self.rule(self.ANY, 443, 443)
+        wide, ssh, now, _ = self.after([self.rule(self.ANY, 22, 22), web], False)
+        self.assertEqual((wide, ssh), (False, [self.VCN]))
+        self.assertIn(web, now)
+        self.assertEqual(self.after([web], True)[:2], (True, sorted([self.ANY, self.VCN])))
+
+    def test_close_warns_of_a_wider_rule(self):
+        for other in (self.rule(self.ANY), self.rule(self.ANY, 1, 1024), self.rule(self.ANY, protocol="all")):
+            wide, _, now, said = self.after([self.rule(self.ANY, 22, 22), other], False)
+            self.assertTrue(wide)
+            self.assertIn(other, now)       # not ours to take out
+            self.assertIn("WARNING", said)
 
 
 if __name__ == "__main__":

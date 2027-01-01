@@ -27,7 +27,7 @@ extern "C" {
 /* A request's outcome. */
 enum {
     GDL_SYNC_OK,
-    GDL_SYNC_NONE,   /* no such code or key (404): wrong, expired or turned off */
+    GDL_SYNC_NONE,   /* the service has no such code or key: wrong, expired or turned off */
     GDL_SYNC_STALE,  /* a push from an old revision (409): the server's saves came back */
     GDL_SYNC_OFF,    /* cross-save is off here or at the service */
     GDL_SYNC_FAILED  /* why in err */
@@ -78,27 +78,38 @@ int gdl_sync_paired(const char *url, const char *code, char key[GDL_SYNC_KEY + 1
 typedef struct GdlSyncState {
     long long rev;      /* the server's revision this device last had (0: none yet) */
     unsigned long hash; /* gdl_lus_hash of the saves then */
+    unsigned long key;  /* gdl_sync_key_tag of the sync key it is about (0: an older version didn't say) */
 } GdlSyncState;
 
-/* A missing or unreadable file is revision 0. */
+/* A few digits that tell one key from another without being it. 0 for "". */
+unsigned long gdl_sync_key_tag(const char *key);
+
+/* A missing, damaged or cut short file is revision 0. */
 void gdl_sync_state_load(const char *user, GdlSyncState *st);
 int gdl_sync_state_save(const char *user, const GdlSyncState *st);
 /* The same with ren in place of rename(), for the tests: one that won't
  * replace an existing file, as the Switch's SD card's. */
 int gdl_sync_state_save_with(const char *user, const GdlSyncState *st, int (*ren)(const char *, const char *));
 
+/* One side's saves in a sync: their hash, and the hash 0.9.6 to 0.9.8 made
+ * of the same saves. Those versions cut what they sent and took, so a
+ * device updated from one may hold or have noted a cut copy. */
+typedef struct GdlSyncHash {
+    unsigned long hash;     /* gdl_lus_hash */
+    unsigned long hash_098; /* gdl_lus_hash_098 */
+} GdlSyncHash;
+
 /* What a sync does, from the last state, the server's revision (-1: the
- * key has no saves there) and hash, and this device's hash now. */
+ * key has no saves there) and saves, and this device's saves now. */
 enum {
     GDL_SYNC_DO_NOTHING, /* the same both sides */
     GDL_SYNC_DO_ADOPT,   /* the same saves under a newer revision: note it */
-    GDL_SYNC_DO_PUSH,    /* only this device changed (or the key is new) */
-    GDL_SYNC_DO_TAKE,    /* only the server's changed */
-    GDL_SYNC_DO_ASK,     /* both changed: the player picks */
+    GDL_SYNC_DO_PUSH,    /* only this device changed, the server's are a cut copy, or the key is new */
+    GDL_SYNC_DO_TAKE,    /* only the server's changed, or this device has a cut copy */
+    GDL_SYNC_DO_ASK,     /* both changed, or one side has none left: the player picks */
     GDL_SYNC_DO_GONE     /* the server had this key's saves and hasn't now */
 };
-int gdl_sync_decide(const GdlSyncState *last, long long server_rev, unsigned long server_hash,
-                    unsigned long here_hash);
+int gdl_sync_decide(const GdlSyncState *last, long long server_rev, GdlSyncHash server, GdlSyncHash here);
 
 #ifdef __cplusplus
 }

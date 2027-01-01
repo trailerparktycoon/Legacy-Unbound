@@ -5,6 +5,7 @@
 #include "gdl_update.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -163,6 +164,17 @@ static void join(char *out, size_t n, const char *url, const char *path)
     snprintf(out, n, "%.*s%s", (int)ul, url, path);
 }
 
+/* An answer from something else on the way: a Wi-Fi sign-in page, a proxy,
+ * a server that isn't the service. It says nothing about the saves. */
+static int not_ours(int status, char *err, size_t errsz)
+{
+    snprintf(err, errsz,
+             "The answer (HTTP %d) didn't come from the cross-save service. If this network has a sign-in page, sign "
+             "in there first, then try again.",
+             status);
+    return GDL_SYNC_FAILED;
+}
+
 /* The outcome of an answer that isn't the one wanted, with the service's
  * own words in err. */
 static int refused(int status, const char *body, char *err, size_t errsz)
@@ -170,16 +182,21 @@ static int refused(int status, const char *body, char *err, size_t errsz)
     char msg[240];
 
     if (json_str(body, "error", msg, sizeof msg) != 0 || !msg[0])
-        snprintf(msg, sizeof msg, "HTTP %d", status);
+        return not_ours(status, err, errsz);
     if (status == 503 && strstr(msg, "off")) {
         snprintf(err, errsz, "The cross-save service is off right now.");
         return GDL_SYNC_OFF;
     }
-    if (status == 404) {
+    /* Only the service's own words mean the saves are gone: any other 404
+     * (a wrong address, an older service) must not turn sync off. */
+    if (status == 404 && (!strncmp(msg, "no saves for", 12) || !strncmp(msg, "no pairing for", 14))) {
         snprintf(err, errsz, "%c%s.", toupper((unsigned char)msg[0]), msg + 1);
         return GDL_SYNC_NONE;
     }
-    snprintf(err, errsz, "The service said: %s.", msg);
+    if (status == 404)
+        snprintf(err, errsz, "This address has no cross-save service: check url under [sync] in gdl.ini.");
+    else
+        snprintf(err, errsz, "The service said: %s.", msg);
     return GDL_SYNC_FAILED;
 }
 
@@ -189,6 +206,28 @@ typedef struct Answer {
     size_t len;
     char header[64];
 } Answer;
+
+/* The HTTP layer's reason mostly holds the URL, and here that ends with the
+ * player's sync key or code, which opens their saves to anyone who has it.
+ * The reason is shown and logged, and logs go out with problem reports, so
+ * the key or code in it becomes stars: also the first part of one, where a
+ * long URL was cut short (Android's reasons, and the buffer below). */
+static void star_out(char *reason, const char *path)
+{
+    size_t folder = (size_t)(strrchr(path, '/') + 1 - path), n = strlen(path + folder);
+    char dir[40], *p = reason;
+
+    if ((n != GDL_SYNC_KEY && n != GDL_SYNC_CODE) || folder >= sizeof dir)
+        return; /* "/v1/challenge", "/v1/sync" or "/v1/pair" */
+    memcpy(dir, path, folder); /* "/v1/key/" */
+    dir[folder] = 0;
+    while ((p = strstr(p, dir)) != NULL) {
+        size_t k;
+        p += folder;
+        for (k = 0; k < n && p[k] == path[folder + k]; k++)
+            p[k] = '*';
+    }
+}
 
 static int ask(const char *method, const char *url, const char *path, const char *headers, const void *data,
                size_t n, const char *want, Answer *a, char *err, size_t errsz)
@@ -208,6 +247,7 @@ static int ask(const char *method, const char *url, const char *path, const char
     join(full, sizeof full, url, path);
     if (gdl_http_request(method, full, headers, data, n, GDL_SYNC_BODY_MAX, want, a->header, sizeof a->header,
                          &a->status, &a->body, &a->len, e, (int)sizeof e) != 0) {
+        star_out(e, path);
         snprintf(err, errsz, "The cross-save service couldn't be reached (%s).", e);
         return GDL_SYNC_FAILED;
     }
@@ -227,9 +267,7 @@ static int proof(const char *url, char *headers, size_t hn, volatile int *cancel
     if (a.status != 200 || json_str(a.body, "challenge", challenge, sizeof challenge) != 0 ||
         (bits = (int)json_ll(a.body, "bits")) < 0 || bits > 32 ||
         strspn(challenge, "0123456789abcdef") != strlen(challenge)) {
-        r = a.status == 200 ? GDL_SYNC_FAILED : refused(a.status, a.body, err, errsz);
-        if (a.status == 200)
-            snprintf(err, errsz, "The service's challenge didn't read right.");
+        r = a.status == 200 ? not_ours(a.status, err, errsz) : refused(a.status, a.body, err, errsz);
         free(a.body);
         return r;
     }
@@ -251,8 +289,8 @@ static int code_answer(Answer *a, char code[GDL_SYNC_CODE + 1], long long *expir
     if (a->status != 200)
         r = refused(a->status, a->body, err, errsz);
     else if (json_str(a->body, "code", got, sizeof got) != 0 || !gdl_sync_norm(got, GDL_SYNC_CODE, code)) {
-        snprintf(err, errsz, "The service's answer didn't read right.");
-        r = GDL_SYNC_FAILED;
+        code[0] = 0;
+        r = not_ours(a->status, err, errsz);
     } else if (expires)
         *expires = json_ll(a->body, "expires");
     free(a->body);
@@ -313,7 +351,7 @@ static int delete_at(const char *url, const char *path, char *err, size_t errsz)
 
     if ((r = ask("DELETE", url, path, NULL, NULL, 0, NULL, &a, err, errsz)) != GDL_SYNC_OK)
         return r;
-    r = a.status == 204 || a.status == 200 ? GDL_SYNC_OK : refused(a.status, a.body, err, errsz);
+    r = a.status == 204 ? GDL_SYNC_OK : refused(a.status, a.body, err, errsz);
     free(a.body);
     return r;
 }
@@ -361,6 +399,10 @@ int gdl_sync_push(const char *url, const char *key, long long rev, const void *l
         return r;
     if (a.status == 409) {
         *new_rev = strtoll(a.header, NULL, 10);
+        if (*new_rev <= 0) {
+            free(a.body);
+            return not_ours(a.status, err, errsz);
+        }
         if (theirs && theirs_n) {
             *theirs = (unsigned char *)a.body;
             *theirs_n = a.len;
@@ -376,10 +418,8 @@ int gdl_sync_push(const char *url, const char *key, long long rev, const void *l
     }
     *new_rev = json_ll(a.body, "revision");
     free(a.body);
-    if (*new_rev <= 0) {
-        snprintf(err, errsz, "The service's answer didn't read right.");
-        return GDL_SYNC_FAILED;
-    }
+    if (*new_rev <= rev) /* it always goes up */
+        return not_ours(a.status, err, errsz);
     return GDL_SYNC_OK;
 }
 
@@ -403,8 +443,8 @@ int gdl_sync_pull(const char *url, const char *key, unsigned char **lus, size_t 
     if (r == GDL_SYNC_OK && *rev <= 0) {
         free(*lus);
         *lus = NULL;
-        snprintf(err, errsz, "The service's answer didn't read right.");
-        return GDL_SYNC_FAILED;
+        *n = 0;
+        return not_ours(a.status, err, errsz);
     }
     return r;
 }
@@ -457,8 +497,7 @@ int gdl_sync_paired(const char *url, const char *code, char key[GDL_SYNC_KEY + 1
         r = refused(a.status, a.body, err, errsz);
     else if (json_str(a.body, "key", got, sizeof got) != 0 || !gdl_sync_norm(got, GDL_SYNC_KEY, key)) {
         key[0] = 0;
-        snprintf(err, errsz, "The service's answer didn't read right.");
-        r = GDL_SYNC_FAILED;
+        r = not_ours(a.status, err, errsz);
     }
     free(a.body);
     return r;
@@ -471,25 +510,64 @@ static void state_path(const char *user, char *out, size_t n)
     snprintf(out, n, "%s/sync-state.txt", user);
 }
 
+unsigned long gdl_sync_key_tag(const char *key)
+{
+    unsigned long h = 2166136261ul;
+
+    for (const char *p = key ? key : ""; *p; p++)
+        h = ((h ^ (unsigned char)*p) * 16777619ul) & 0xFFFFFFFFul;
+    return key && *key ? (h ? h : 1ul) : 0ul;
+}
+
+/* A whole "<name> <number>" line's number, or -1. */
+static long long line_number(const char *line, const char *name, int base)
+{
+    size_t k = strlen(name);
+    char *end;
+    long long v;
+
+    if (strncmp(line, name, k) != 0 || line[k] != ' ' || !isxdigit((unsigned char)line[k + 1]))
+        return -1;
+    errno = 0;
+    v = strtoll(line + k + 1, &end, base);
+    return errno || *end || v < 0 ? -1 : v;
+}
+
 void gdl_sync_state_load(const char *user, GdlSyncState *st)
 {
-    char path[1100], line[128];
+    char path[1100], buf[1024], *line, *end;
+    long long rev = -1, hash = -1, key = 0;
+    size_t n;
     FILE *f;
 
-    st->rev = 0;
-    st->hash = 0;
+    memset(st, 0, sizeof *st);
     state_path(user, path, sizeof path);
-    if (!(f = fopen(path, "r")))
+    gdl_replace_recover(path);
+    if (!(f = fopen(path, "rb")))
         return;
-    while (fgets(line, sizeof line, f)) {
-        long long v;
-        unsigned long h;
-        if (sscanf(line, "revision %lld", &v) == 1 && v >= 0)
-            st->rev = v;
-        else if (sscanf(line, "saves %lx", &h) == 1)
-            st->hash = h;
-    }
+    n = fread(buf, 1, sizeof buf - 1, f);
     fclose(f);
+    buf[n] = 0;
+    /* Whole lines only: what a cut write left of one could read as another
+     * number. */
+    for (line = buf; (end = strchr(line, '\n')) != NULL; line = end + 1) {
+        *end = 0;
+        if (end > line && end[-1] == '\r')
+            end[-1] = 0;
+        if (!strncmp(line, "revision ", 9))
+            rev = line_number(line, "revision", 10);
+        else if (!strncmp(line, "saves ", 6))
+            hash = line_number(line, "saves", 16);
+        else if (!strncmp(line, "key ", 4))
+            key = line_number(line, "key", 16);
+    }
+    /* Any part missing or wrong: as if this device never synced. The next
+     * sync then notes the same saves again, or asks. */
+    if (rev <= 0 || hash < 0 || hash > 0xFFFFFFFFll || key < 0 || key > 0xFFFFFFFFll)
+        return;
+    st->rev = rev;
+    st->hash = (unsigned long)hash;
+    st->key = (unsigned long)key;
 }
 
 int gdl_sync_state_save(const char *user, const GdlSyncState *st)
@@ -499,41 +577,48 @@ int gdl_sync_state_save(const char *user, const GdlSyncState *st)
 
 int gdl_sync_state_save_with(const char *user, const GdlSyncState *st, int (*ren)(const char *, const char *))
 {
-    char path[1100], tmp[1110];
-    FILE *f;
-    int ok;
+    char path[1100], text[256];
+    int n;
 
     state_path(user, path, sizeof path);
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    if (!(f = fopen(tmp, "w")))
-        return -1;
-    ok = fprintf(f, "# Cross-save (docs/cross-save.md): what this device last synced.\n"
-                    "revision %lld\nsaves %08lx\n",
-                 st->rev, st->hash & 0xFFFFFFFFul) > 0;
-    ok = fclose(f) == 0 && ok;
-    if (!ok) {
-        remove(tmp);
-        return -1;
-    }
-    /* Over the last one: on the Switch a plain rename can't (gdl_replace.h),
-     * and a state that never moves on makes every later sync wrong. */
-    if ((ren ? gdl_replace_with(tmp, path, ren) : gdl_replace_file(tmp, path)) != 0) {
-        remove(tmp);
-        return -1;
-    }
-    return 0;
+    n = snprintf(text, sizeof text,
+                 "# Cross-save (docs/cross-save.md): what this device last synced.\n"
+                 "revision %lld\nsaves %08lx\n",
+                 st->rev, st->hash & 0xFFFFFFFFul);
+    if (st->key)
+        n += snprintf(text + n, sizeof text - (size_t)n, "key %08lx\n", st->key & 0xFFFFFFFFul);
+    /* Over the last one: a state that never moves on makes every later sync
+     * wrong (gdl_replace.h: the Switch's rename can't replace). */
+    return gdl_replace_write(path, text, (size_t)n, ren);
 }
 
-int gdl_sync_decide(const GdlSyncState *last, long long server_rev, unsigned long server_hash,
-                    unsigned long here_hash)
+/* What may happen without asking keeps to three rules, whatever the state
+ * file or the server says (test_sync.c walks them all): saves here are only
+ * replaced when they are the ones last synced and the server moved on, or
+ * a copy 0.9.8 cut of the server's; the server's only when they are the
+ * ones last synced; and no saves at all never replace some. */
+int gdl_sync_decide(const GdlSyncState *last, long long server_rev, GdlSyncHash server, GdlSyncHash here)
 {
+    /* The ones last synced, whichever version noted them: 0.9.8 noted a cut
+     * copy's hash. */
+    int server_same = server.hash == last->hash || server.hash_098 == last->hash;
+    int here_same = here.hash == last->hash || here.hash_098 == last->hash;
+
     if (server_rev < 0)
         return last->rev == 0 ? GDL_SYNC_DO_PUSH : GDL_SYNC_DO_GONE;
-    if (server_rev == last->rev)
-        return here_hash == last->hash ? GDL_SYNC_DO_NOTHING : GDL_SYNC_DO_PUSH;
-    if (server_hash == here_hash)
-        return GDL_SYNC_DO_ADOPT;
-    /* A device new to the key with no saves of its own takes the server's
-     * (its state's hash is 0, as gdl_lus_hash of no saves). */
-    return here_hash == last->hash ? GDL_SYNC_DO_TAKE : GDL_SYNC_DO_ASK;
+    if (server.hash == here.hash)
+        return server_rev == last->rev && here.hash == last->hash ? GDL_SYNC_DO_NOTHING : GDL_SYNC_DO_ADOPT;
+    /* None here. A device new to the key takes the server's; one that had
+     * some may have lost its folder rather than deleted them. */
+    if (here.hash == 0)
+        return last->hash == 0 ? GDL_SYNC_DO_TAKE : GDL_SYNC_DO_ASK;
+    if (server.hash == 0)
+        return last->hash == 0 ? GDL_SYNC_DO_PUSH : GDL_SYNC_DO_ASK;
+    if (server_rev == last->rev && server_same)
+        /* 0.9.8 cut the server's on their way here, and nothing was played
+         * since; or played here, or 0.9.8 cut these on their way there. */
+        return here.hash == last->hash && here.hash == server.hash_098 ? GDL_SYNC_DO_TAKE : GDL_SYNC_DO_PUSH;
+    if (here_same && server_rev > last->rev)
+        return GDL_SYNC_DO_TAKE;
+    return GDL_SYNC_DO_ASK;
 }

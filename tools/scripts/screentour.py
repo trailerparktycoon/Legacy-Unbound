@@ -90,10 +90,14 @@ GRID, TOL, LIMIT = (80, 60), 16, 4
 # What every tour's pictures must be drawn with, on any platform, for them
 # to compare (the game's "draw settings" line in each run's gdl.log,
 # tour_settings): 720 lines or more (0.9.8's gate: the PC at 480 lines was
-# 56-456 cells off everyone else), the game's 4:3 and the Xbox's signs.
+# 56-456 cells off everyone else), the game's 4:3, the Xbox's signs, and
+# gamecheck.LOOK's internal resolution, anisotropy and MSAA (0.9.8's Switch
+# drew at 2x with 16x anisotropy, its own defaults, and its shop scroll
+# came out 10% brighter than every other platform's).
 # Not one size: a desktop draws 1280x960, a Switch 1280x720 or 1920x1080.
 MIN_LINES, ASPECT, SIGNS = 720, "4:3", "xbox"
-SETTINGS = re.compile(r"gdl: draw settings: window (\d+)x(\d+), aspect (\S+), signs (\S+)")
+SETTINGS = re.compile(r"gdl: draw settings: window (\d+)x(\d+), aspect (\S+), signs (\S+), scale (-?\d+), "
+                      r"anisotropy (\d+), msaa (\d+)")
 # Checks that fail on main today, each with its issue: reported, not a
 # failure, until the fix lands (then the check says to take it out of here).
 KNOWN = {}
@@ -249,7 +253,8 @@ def save_diff(path, img, mask):
 
 def tour_settings(d, name):
     """Why the run in d didn't draw as every tour must (MIN_LINES, ASPECT,
-    SIGNS), from the draw settings line in its gdl.log, or None."""
+    SIGNS, gamecheck.LOOK), from the draw settings line in its gdl.log, or
+    None."""
     path = os.path.join(d, "gdl.log")
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -259,6 +264,7 @@ def tour_settings(d, name):
     if not m:
         return "%s: no draw settings line in %s (a build from before it?)" % (name, path)
     w, h, aspect, signs = int(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
+    look = m.group(5, 6, 7)
     wrong = []
     if h < MIN_LINES:
         wrong.append("%dx%d, under %d lines" % (w, h, MIN_LINES))
@@ -266,6 +272,9 @@ def tour_settings(d, name):
         wrong.append("aspect %s, not %s" % (aspect, ASPECT))
     if signs != SIGNS:
         wrong.append("signs %s, not %s" % (signs, SIGNS))
+    for what, got, want in zip(("scale", "anisotropy", "msaa"), look, gamecheck.LOOK):
+        if got != want:
+            wrong.append("%s %s, not %s" % (what, got, want))
     if wrong:
         return ("%s: drawn with other settings than every tour's (%s), so its pictures don't compare with other "
                 "platforms': %s" % (name, "; ".join(wrong), path))
@@ -344,17 +353,24 @@ def self_test():
         if len(f) != want:
             fails.append("pictures %s: %s" % (name, f or "passed"))
     # The draw settings line: right at 1280x960 or 1280x720, wrong at the
-    # old 640x480 or with other signs, and missing.
-    for line, ok in (("window 1280x960, aspect 4:3, signs xbox", True),
-                     ("window 1280x720, aspect 4:3, signs xbox", True),
-                     ("window 640x480, aspect 4:3, signs xbox", False),
-                     ("window 1280x960, aspect auto, signs switch", False), (None, False)):
+    # old 640x480, with other signs, at the Switch's own 2x and 16x
+    # anisotropy (0.9.8), with MSAA, from a build before the look was
+    # logged, and missing.
+    look = ", scale 1, anisotropy 1, msaa 0"
+    for line, ok in (("window 1280x960, aspect 4:3, signs xbox" + look, True),
+                     ("window 1280x720, aspect 4:3, signs xbox" + look, True),
+                     ("window 640x480, aspect 4:3, signs xbox" + look, False),
+                     ("window 1280x960, aspect auto, signs switch" + look, False),
+                     ("window 1280x720, aspect 4:3, signs xbox, scale 0, anisotropy 16, msaa 0", False),
+                     ("window 1280x960, aspect 4:3, signs xbox, scale 1, anisotropy 1, msaa 4", False),
+                     ("window 1280x960, aspect 4:3, signs xbox", False), (None, False)):
         sd = os.path.join(d, "settings")
         os.makedirs(sd, exist_ok=True)
         with open(os.path.join(sd, "gdl.log"), "w") as f:
             f.write("gdl: GL 4.3\n" + ("gdl: draw settings: %s\n" % line if line else ""))
         why = tour_settings(sd, "level")
-        if (why is None) != ok or (line and "640x480" in line and "under 720 lines" not in why):
+        if ((why is None) != ok or (line and "640x480" in line and "under 720 lines" not in why) or
+                (line and "anisotropy 16" in line and "anisotropy 16, not 1" not in why)):
             fails.append("draw settings %r: %s" % (line, why or "passed"))
     shutil.rmtree(d, ignore_errors=True)
     for f in fails:

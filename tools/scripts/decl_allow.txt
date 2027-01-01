@@ -15,3 +15,9 @@ implicit-function-declaration init_screen2d     # attract.3.c: (int, int), int, 
 implicit-function-declaration init_titlescreen  # attract.3.c: (void), void
 implicit-function-declaration memset            # enemy.2.c: (pointer, int, size), result unused
 implicit-function-declaration stricmp           # btext.c, items.*.c: (const char *, const char *), int
+
+# bsearch's compare functions take the table's own type (struct OBJDEF *,
+# struct TEXDEF *) where it declares const void *: the same call everywhere.
+incompatible-function-pointer-types mb_model.c
+incompatible-function-pointer-types mb_model.5.c
+incompatible-function-pointer-types mb_model.6.c

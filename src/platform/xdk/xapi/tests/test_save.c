@@ -240,7 +240,9 @@ int main(int argc, char **argv)
     CHECK(!XFindNextSaveGame(find, &fd));
     XFindClose(find);
 
-    /* A tampered save no longer loads. */
+    /* A tampered save no longer loads: the one before it does, here the
+     * same character (its slot was saved once before). */
+    game_save(name0, "ARCHER", data, sizeof(data));
     {
         HANDLE h = CreateFileA("U:\\000000000030\\Game.xsv", GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
                                0, NULL);
@@ -248,29 +250,36 @@ int main(int argc, char **argv)
         SetFilePointer(h, 100, NULL, FILE_BEGIN);
         WriteFile(h, "x", 1, &put, NULL);
         CloseHandle(h);
+        memset(back, 0, sizeof(back));
+        CHECK(game_load("U:\\000000000030\\", back, sizeof(back)));
+        CHECK(memcmp(back, data, sizeof(data)) == 0);
+        /* With no whole copy left, it is an empty slot. */
+        snprintf(p, sizeof(p), "%s/user/U/000000000030/Game.xsv.bak", test_root);
+        remove(p);
+        gdl_xapi_saves_changed();
         CHECK(!game_load("U:\\000000000030\\", back, sizeof(back)));
     }
 
-    /* Delete both; the folders are gone from the game's view, kept as
-     * <folder>.old backups. */
+    /* Delete both: gone from the game's view, still on the disk until they
+     * are saved again (tests/test_save_safety.c). */
     CHECK_EQ(XDeleteSaveGame("U:\\", name0), ERROR_SUCCESS);
+    CHECK_EQ(XDeleteSaveGame("U:\\", name0), ERROR_PATH_NOT_FOUND);
     CHECK_EQ(XDeleteSaveGame("U:\\", name1), ERROR_SUCCESS);
     CHECK(XFindFirstSaveGame("U:\\", &fd) == INVALID_HANDLE_VALUE);
-    snprintf(p, sizeof(p), "%s/user/U/000000000030", test_root);
-    CHECK(!gdl_host_is_dir(p));
-    snprintf(p, sizeof(p), "%s/user/U/000000000030.old/Game.xsv", test_root);
+    CHECK_EQ(XCreateSaveGame("U:\\", name1, OPEN_EXISTING, 0, NULL, 0), ERROR_PATH_NOT_FOUND);
+    snprintf(p, sizeof(p), "%s/user/U/000000000031/Game.xsv", test_root);
     CHECK(gdl_host_is_file(p));
-
-    /* A save cut off after the game deleted the slot and made it again:
-     * its Game.xsv comes back from the backup when the game loads it. */
-    CHECK_EQ(XCreateSaveGame("U:\\", name0, CREATE_NEW, 0, NULL, 0), ERROR_SUCCESS);
+    /* A longer name before leaves nothing of itself in SaveMeta.xbx. */
+    game_save(name1, "BO", data, sizeof(data));
+    snprintf(p, sizeof(p), "%s/user/U/000000000031/SaveMeta.xbx", test_root);
     {
-        HANDLE h = CreateFileA("U:\\000000000030\\Game.xsv", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
-        CHECK(h != INVALID_HANDLE_VALUE);
-        if (h != INVALID_HANDLE_VALUE)
-            CloseHandle(h);
+        FILE *f = fopen(p, "rb");
+        CHECK(f != NULL);
+        if (f) {
+            CHECK_EQ(gdl_host_size(f), 2 * (1 + 5 + 2 + 2));
+            fclose(f);
+        }
     }
-    CHECK_EQ(XDeleteSaveGame("U:\\", name0), ERROR_SUCCESS);
 
     /* Free space: fixed, enough for the game's 7 blocks, overridable. */
     CHECK(GetDiskFreeSpaceExA("U:\\", &freeb, &total, &totalfree));

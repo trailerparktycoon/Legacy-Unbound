@@ -331,6 +331,19 @@ unsigned gdl_pad_left;
 
 /* Live pads --------------------------------------------------------------- */
 
+/* *state: 0 waits for both to be up, 1 the next press of both opens the
+ * screen, 2 it did. */
+int gdl_pad_setup_opens(int *state, int minus, int plus, int net)
+{
+    int both = minus && plus, open = both && *state == 1 && !net;
+
+    if (net)
+        *state = 0;
+    else if (*state || (!minus && !plus))
+        *state = both ? 2 : 1;
+    return open;
+}
+
 #ifdef __SWITCH__
 /* src/platform/switch/nx_pad.c: switch-sdl2 opens every Npad slot as a
  * controller whether or not one is attached, so libnx says which are. */
@@ -340,16 +353,17 @@ int gdl_nx_pad_setup(void);
 
 /* Minus and plus held together on any pad open the controller screen
  * (docs/switch.md, "Pads"), once per press: the way to pair a third and
- * fourth controller, or split a Joy-Con pair, during a game. */
+ * fourth controller, or split a Joy-Con pair, during a game. Not in a LAN
+ * or online game, from its lobby to the page that says it ended: nothing
+ * is sent while that screen is open, so the others would drop this
+ * console, and there the two held are the way out (net.c, leave_wanted). */
 static void nx_setup_combo(int port, SDL_GameController *gc)
 {
-    static int held[PORTS];
-    int both = SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_BACK) &&
-               SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_START);
+    static int state[PORTS];
 
-    if (both && !held[port])
+    if (gdl_pad_setup_opens(&state[port], SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_BACK),
+                            SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_START), gdl_net_configured()))
         gdl_nx_pad_setup();
-    held[port] = both;
 }
 #endif
 
@@ -927,6 +941,17 @@ static void local_state(Port *p, int player, PadState *st)
                 st->ry = kb.ry;
         }
     }
+}
+
+int gdl_pad_has_controller(int port)
+{
+    pad_init();
+    return port >= 0 && port < PORTS && (script_on || ports[port].gc != NULL);
+}
+
+int gdl_pad_system_back_leave(uint64_t *armed, int pressed)
+{
+    return system_back_on && live && gdl_system_back_leave(&system_back, armed, pressed, SDL_GetTicks64());
 }
 
 /* Netplay's local player: pad 0 and the keyboard, or the script's port 0,

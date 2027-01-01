@@ -186,12 +186,10 @@ static float flicker(double t, int i)
 
 static void torch(UiCanvas *c, float x, float y, double t, int i, float night)
 {
-    float f = flicker(t, i), hgt = 13.0f * f, r;
+    float f = flicker(t, i), hgt = 13.0f * f, wide = 0.92f + 0.08f * f;
     float glow = 0.35f + 0.65f * night;
 
-    /* Glow: stacked low-alpha discs. */
-    for (r = 34.0f; r >= 6.0f; r -= 4.0f)
-        ui_circle(c, x, y - 4, r * (0.92f + 0.08f * f), ui_alpha(UI_RGB(255, 150, 60), 0.035f * glow));
+    ui_glow(c, x, y - 4, 36 * wide, 4 * wide, ui_alpha(UI_RGB(255, 150, 60), 0.25f * glow));
     /* The bracket and the cup. */
     ui_rect(c, x - 1.2f, y, 2.4f, 14, UI_RGB(30, 24, 22));
     ui_begin(c);
@@ -283,8 +281,7 @@ static void party(UiCanvas *c, double t, uint32_t col, float night)
         float glow = 0.5f + 0.5f * night, pulse = 0.85f + 0.15f * sinf((float)t * 2.3f);
         body(c, x, y, 52, 0.95f, 1, col);
         ui_polyline(c, staff, 2, 1.8f, col);
-        ui_circle(c, staff[0], staff[1], 9 * pulse, ui_alpha(UI_RGB(140, 190, 255), 0.18f * glow));
-        ui_circle(c, staff[0], staff[1], 5 * pulse, ui_alpha(UI_RGB(160, 210, 255), 0.35f * glow));
+        ui_glow(c, staff[0], staff[1], 11 * pulse, 2 * pulse, ui_alpha(UI_RGB(155, 205, 255), 0.47f * glow));
         ui_circle(c, staff[0], staff[1], 2.2f, ui_mix(col, UI_RGB(200, 230, 255), glow));
     }
     { /* the lantern-bearer, nearer on the left, the lantern held out */
@@ -294,8 +291,7 @@ static void party(UiCanvas *c, double t, uint32_t col, float night)
         float glow = 0.4f + 0.6f * night;
         body(c, x, y, 60, 1.05f, 1, col);
         ui_polyline(c, arm, 3, 2.2f, col);
-        ui_circle(c, lx + sway, ly, 14, ui_alpha(UI_RGB(255, 170, 70), 0.10f * glow));
-        ui_circle(c, lx + sway, ly, 7, ui_alpha(UI_RGB(255, 190, 90), 0.25f * glow));
+        ui_glow(c, lx + sway, ly, 17, 3, ui_alpha(UI_RGB(255, 185, 85), 0.33f * glow));
         ui_round_rect(c, lx + sway - 3, ly - 4, 6, 8, 1.5f, ui_mix(col, UI_RGB(255, 210, 120), glow));
     }
     { /* the warrior, nearest on the right, a broad blade raised */
@@ -499,18 +495,17 @@ static void fire_glow(UiCanvas *c, double t, float night)
 {
     static const float cx[] = {390, 520, 650, 740};
     float f = 0.9f + 0.1f * sinf((float)t * 1.7f);
-    float a = (0.018f + 0.03f * night) * f, r;
+    float a = 1.0f - powf(1.0f - (0.018f + 0.03f * night) * f, 14);
     int i, x0 = c->cx0, y0 = c->cy0, x1 = c->cx1, y1 = c->cy1;
 
-    /* Stacked soft discs on the roofline, cut off at the wall's foot. */
+    /* Soft light on the roofline, cut off at the wall's foot. */
     ui_clip(c, 0, 0, SW, 214);
     if (c->cx0 < x0) c->cx0 = x0;
     if (c->cy0 < y0) c->cy0 = y0;
     if (c->cx1 > x1) c->cx1 = x1;
     if (c->cy1 > y1) c->cy1 = y1;
     for (i = 0; i < 4; i++)
-        for (r = 110.0f; r >= 30.0f; r -= 6.0f)
-            ui_circle(c, cx[i], 214, r, ui_alpha(UI_RGB(255, 120, 40), a));
+        ui_glow(c, cx[i], 214, 113, 29, ui_alpha(UI_RGB(255, 120, 40), a));
     c->cx0 = x0;
     c->cy0 = y0;
     c->cx1 = x1;

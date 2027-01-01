@@ -119,7 +119,9 @@ static int sound_open(MovieSound *s, int rate)
     DSBUFFERDESC d;
 
     memset(s, 0, sizeof(*s));
-    if (rate <= 0)
+    /* WMA starts at 8,000 Hz. Less is a damaged file: under 10 Hz there would
+     * be no whole frame to write at a time, and sound_feed would never end. */
+    if (rate < 1000)
         return -1;
     memset(&wf, 0, sizeof(wf));
     wf.wFormatTag = WAVE_FORMAT_PCM;

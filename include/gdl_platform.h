@@ -129,8 +129,9 @@ const GdlSetting *gdl_setting_at(int i);
 /* The file's value, ignoring the environment, else the default; NULL for
  * an unknown name. */
 const char *gdl_setting_saved(const char *env);
-/* Sets one setting and writes the whole file (through a temporary file, so
- * a crash never leaves half of one). 0 on success. */
+/* Sets one setting and writes it to the file, which is read again first:
+ * whatever else is in it now stays (through a temporary file, so a crash
+ * never leaves half of one). 0 on success. */
 int gdl_setting_save(const char *env, const char *value);
 /* The same for n settings at once, with one write. */
 int gdl_setting_save_many(const char *const *envs, const char *const *values, int n);
@@ -143,6 +144,12 @@ void gdl_platform_shutdown(void);
 /* Pumps events; returns 0 once the window is closed. Alt+Enter and F11
  * toggle fullscreen here and never reach the pad layer. */
 int gdl_platform_poll(void);
+/* For the Switch's watchdog (src/game/watchdog.c): the passes of
+ * gdl_platform_poll so far, since a netplay wait and a page that waits for a
+ * button poll but end no frame; and nonzero while the game's thread is with
+ * the system, which may have a screen of its own up. */
+extern volatile uint32_t gdl_platform_polls;
+extern volatile int gdl_platform_away;
 /* Sees each event gdl_platform_poll pumps (an SDL_Event pointer) before
  * anything else; nonzero keeps it from the pads. The start screen's text
  * box takes typed text this way (src/game/net_screen.c). NULL: none. */
@@ -229,6 +236,14 @@ void gdl_capture_audio(const int16_t *frames, unsigned count);
  * internal scale. Returns 0 when there is no device. */
 int gdl_gl_back_buffer_size(int *w, int *h);
 
+/* Ticks of a counter that makes freq a second (SDL_GetPerformanceCounter's)
+ * in us. ticks * 1000000 passes 64 bits after 5 hours of a 1 GHz counter,
+ * which is Linux's and Android's and counts from the system's start. */
+static inline uint64_t gdl_ticks_us(uint64_t ticks, uint64_t freq)
+{
+    return ticks / freq * 1000000u + ticks % freq * 1000000u / freq;
+}
+
 /* Game time. With the fixed clock every frame is exactly 1/60 s, so the
  * same input always gives the same run. */
 #define GDL_FRAME_RATE 60
@@ -275,8 +290,8 @@ int gdl_clock_last_vblank_us(uint64_t *us);
 /* The x87 control word game code runs under (src/platform/sdl/fpu.c):
  * 53-bit precision, round to nearest, every exception masked, as the Xbox
  * C runtime sets it. gdl_platform_init sets it on the calling thread, and
- * gdl_platform_end_frame puts it back if something changed it. Each
- * returns -1 / does nothing on builds without game code on the x87. */
+ * gdl_platform_end_frame puts it back if something changed it. On the
+ * 64-bit builds the word is SSE's or NEON's, and gdl_fpu_init returns -1. */
 #define GDL_X87_CW_XBOX 0x027F
 int gdl_fpu_init(void);           /* sets it (or GDL_X87_CW); returns the word read back */
 int gdl_fpu_control_word(void);   /* this thread's word */
@@ -319,6 +334,9 @@ extern unsigned gdl_pad_left;
 
 /* pad: every SDL event gdl_platform_poll sees (an SDL_Event pointer). */
 void gdl_pad_event(const void *sdl_event);
+/* 1 while the port (0-3) has a controller, the keyboard not counted;
+ * follows one plugged in or out. A pad script counts as one. */
+int gdl_pad_has_controller(int port);
 
 /* GDL_VPAD (src/platform/sdl/vpad.c): virtual controllers and keys for
  * tests. gdl_vpad_keys is the keyboard state for player 1 while it runs
@@ -336,8 +354,9 @@ void gdl_timer_frame(void);
 /* timer: MBEndFrame (src/game/patches.txt) is about to wait for the tick
  * count to reach target, its 34-tick frame. On the live clock on a PC, Mac
  * or Linux the tick count sleeps through most of that wait in place of the
- * game's spin (GDL_FRAME_SLEEP=0 spins as before); elsewhere it does
- * nothing. */
+ * game's spin (GDL_FRAME_SLEEP=0 spins as before). On the Switch the wait's
+ * end is where a frame's draws are timed from, to end the next ones in time
+ * for them (vblank_frame). On Android it does nothing. */
 void gdl_timer_frame_wait(uint32_t target);
 /* Sleeps about us microseconds, finer than SDL_Delay where the host can
  * (src/platform/sdl/sleep.c); it may wake late, never early. */
@@ -352,6 +371,33 @@ void gdl_timer_sleep_stats(uint64_t *count, uint64_t *total_us, uint64_t *margin
  * held. In a netplay session the frame's hold (net.c) calls this half way,
  * in real time, in place of the tick count's half way. */
 void gdl_timer_mid_frame_now(void);
+
+/* The draws that follow are of the object `id`, of shape `model`, carried by
+ * the joint `parent` (0: by none), all three any numbers that stay the same
+ * from frame to frame: world[row][column] places it, cam goes on to the
+ * positions drawn (both take a column). id 0: nobody's. For the in-between
+ * pictures (GDL_INTERPOLATE); d3d_device.c. */
+void gdl_draw_owner(unsigned long long id, unsigned long long parent, unsigned long long model,
+                    const float world[3][4], const float cam[3][4]);
+/* A joint this frame, before the first draw it carries: where it is on the
+ * joint `parent` (0: in the world), which was told before it. */
+void gdl_draw_joint(unsigned long long id, unsigned long long parent, const float on_parent[3][4]);
+/* An object drawn in the frame before that is there still, of this shape and
+ * at this place, but outside the view: the in-between picture can need it at
+ * the screen's edge. */
+void gdl_draw_left(unsigned long long id, unsigned long long model, const float world[3][4]);
+/* The frame's solid things are drawn: its see-through ones follow. */
+void gdl_draw_through(void);
+/* The same for a flat piece, a letter or a picture on the screen: it goes
+ * half way from the piece with that id in the frame before, or, with none,
+ * it is where it is. id 0: nobody's. */
+void gdl_draw_flat(unsigned long long id);
+/* The same for a particle, a little picture that faces the camera in the
+ * world. With none before, it was born since: it goes with the joint
+ * `parent`, what gave it off. cam as gdl_draw_owner's. */
+void gdl_draw_particle(unsigned long long id, unsigned long long parent, const float cam[3][4]);
+/* 0: nobody asks for any of it; else a number of this frame's own. */
+unsigned gdl_draw_owners(void);
 /* timer: the frame end's picture of frame goes out now (platform.c, before
  * its swap, on the thread the swaps are on): on the live clock without the
  * vblanks, GDL_INTERPOLATE's held frame goes out half a period after it. */
@@ -379,9 +425,46 @@ uint64_t gdl_vsync_next_start_us(uint64_t start_us, uint64_t now_us, uint64_t pe
 /* The first vblank after now_us on the grid of vblank_us plus whole
  * intervals (interval 0: now_us). */
 uint64_t gdl_vsync_next_vblank(uint64_t now_us, uint64_t vblank_us, uint64_t interval_us);
+/* next_us, or the first vblank after it (display_us apart) that is a whole
+ * period after start_us: no frame is shorter, however early it ended (the
+ * Switch). */
+uint64_t gdl_vsync_least_start_us(uint64_t start_us, uint64_t next_us, uint64_t period_us, uint64_t display_us);
 /* GDL_INTERPOLATE paced by the vblanks (the Switch): how long before the
  * vblank the game's wait ends now, or 0 when not paced that way. */
 uint64_t gdl_vsync_lead_us(void);
+/* Paced that way, with frames that keep coming late (timer.c): the frame end
+ * is to let the GPU work on while the next frame is drawn. 0 when not, else
+ * a number of its own for each time it starts. */
+int gdl_vsync_behind(void);
+/* The render thread, at each frame end then: how long to wait for this
+ * frame's GPU work too, to see whether the scene has room for that again
+ * (work_us: the thread's own time on the frame, without its waits), or 0
+ * not to; and whether the GPU was done by then. */
+uint64_t gdl_vsync_probe_us(int which, uint64_t work_us);
+void gdl_vsync_probed(int fits);
+/* The game has just changed its scene: a level, the Tower, the shop or the
+ * select screen is in (ResetModels, src/game/patches.txt). gdl_vsync_behind
+ * is decided anew from here. */
+void gdl_timer_new_scene(void);
+/* A level that can't keep up even so (Cloud9): 1 from when its frames came
+ * a quarter too slow on average for SLOW_FRAMES, until the next scene or
+ * load. No picture in between is made then (gl_d3d.c), as its drawing is
+ * what the time goes into. */
+int gdl_vsync_single(void);
+/* What decides it, a frame at a time. frame_us: how long the frame took;
+ * play: 0 for one that says nothing about the level (a load, a menu, a
+ * scripted scene, a freeze), which starts the count again. */
+#define SLOW_FRAMES 128
+typedef struct GdlSlow {
+    uint32_t us[SLOW_FRAMES], sum;
+    unsigned n;
+} GdlSlow;
+int gdl_slow_level(GdlSlow *s, uint64_t frame_us, uint64_t period_us, int play);
+/* The game's word for play, at each frame end (src/game/entry.c). */
+void gdl_timer_play(int on);
+/* The next frame's start then: the vblank just past (next_us is the one to
+ * come, display_us apart), but never under a period after start_us. */
+uint64_t gdl_vsync_behind_start_us(uint64_t start_us, uint64_t next_us, uint64_t period_us, uint64_t display_us);
 /* Paced that way: the vblank this frame's in-between picture shows at, on
  * the clock (0 when not), and in *late how many held pictures so far went
  * out a vblank late, a sign the in-between one before missed its vblank. */

@@ -1,0 +1,20 @@
+# Pad script for feature_check.py's restart run, after the restart (format:
+# docs/xapi.md): feature_restart_pad.txt's way to Options > Graphics, left
+# open.
+0 0 NONE
+200 0 START
+260 0 NONE
+300 0 DOWN
+306 0 NONE
+340 0 A
+346 0 NONE
+400 0 DOWN
+406 0 NONE
+440 0 DOWN
+446 0 NONE
+480 0 DOWN
+486 0 NONE
+520 0 DOWN
+526 0 NONE
+560 0 A
+566 0 NONE

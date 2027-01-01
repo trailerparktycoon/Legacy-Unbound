@@ -13,7 +13,8 @@ package main
 //
 // A report goes through, in order: the address's limits, a free upload
 // slot, the challenge and its proof of work, the body read to at most 2 MB,
-// the bundle's rules, the day's global limit, and the store.
+// the bundle's rules, the day's global limit, the cleaning (clean.go), and
+// the store.
 
 import (
 	"encoding/json"
@@ -42,12 +43,15 @@ type Server struct {
 	enabled    atomic.Bool
 	slots      chan struct{}
 	accepted   atomic.Int64
+	clean      func(b []byte, m *Manifest) (out []byte, hit bool, err error) // Cleaner.Clean
+	cleaned    atomic.Int64
 }
 
 // NewServer makes a server with lim's limits, on.
 func NewServer(lim Limits, st *Store, al *Alerter, now func() time.Time) *Server {
 	s := &Server{Lim: lim, Store: st, Alert: al, Now: now, Challenges: NewChallenges(lim.MaxChallenges),
-		ChalRates: NewRates(lim.MaxAddrs), RepRates: NewRates(lim.MaxAddrs), slots: make(chan struct{}, lim.Uploads)}
+		ChalRates: NewRates(lim.MaxAddrs), RepRates: NewRates(lim.MaxAddrs), slots: make(chan struct{}, lim.Uploads),
+		clean: new(Cleaner).Clean}
 	s.enabled.Store(true)
 	return s
 }
@@ -114,19 +118,25 @@ func (s *Server) info(w http.ResponseWriter) {
 		"sync": s.Sync != nil && s.Sync.Enabled()})
 }
 
+// refuseRate answers a request past its address's limits, and says whether
+// it did.
+func refuseRate(w http.ResponseWriter, ok, full bool) bool {
+	switch {
+	case full:
+		fail(w, 429, "busy, try again in a minute")
+	case !ok:
+		fail(w, 429, "too many reports from here, try again later")
+	}
+	return full || !ok
+}
+
 func (s *Server) challenge(w http.ResponseWriter, r *http.Request) {
 	now := s.Now()
 	a := ClientAddr(r)
-	ok, full := s.ChalRates.Allow(a, s.Lim.ChallengesHour, 0, now)
-	if full {
-		fail(w, 429, "busy, try again in a minute")
+	ok, full := s.ChalRates.Take(a, s.Lim.ChallengesHour, 0, now)
+	if refuseRate(w, ok, full) {
 		return
 	}
-	if !ok {
-		fail(w, 429, "too many reports from here, try again later")
-		return
-	}
-	s.ChalRates.Note(a, now)
 	ch := s.Challenges.Issue(s.Lim.Bits, s.Lim.ChallengeTTL, now)
 	reply(w, 200, map[string]any{"challenge": ch, "bits": s.Lim.Bits, "expires": int(s.Lim.ChallengeTTL.Seconds())})
 }
@@ -135,12 +145,7 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 	now := s.Now()
 	a := ClientAddr(r)
 	ok, full := s.RepRates.Allow(a, s.Lim.ReportsHour, s.Lim.ReportsDay, now)
-	if full {
-		fail(w, 429, "busy, try again in a minute")
-		return
-	}
-	if !ok {
-		fail(w, 429, "too many reports from here, try again later")
+	if refuseRate(w, ok, full) {
 		return
 	}
 	select {
@@ -155,7 +160,10 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A solved challenge counts against the address, whatever the bundle.
-	s.RepRates.Note(a, now)
+	ok, full = s.RepRates.Take(a, s.Lim.ReportsHour, s.Lim.ReportsDay, now)
+	if refuseRate(w, ok, full) {
+		return
+	}
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		if mt, _, err := mime.ParseMediaType(ct); err != nil || mt != "application/octet-stream" {
 			fail(w, 400, "bad report: not sent as a report file")
@@ -190,11 +198,22 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 		fail(w, 429, "the service has had all the reports it takes today, try again tomorrow")
 		return
 	}
-	code, err := s.Store.Save(body, m, now)
+	// Only the cleaned bundle is stored; the player's answer says nothing
+	// of what was blanked.
+	body, hit, err := s.clean(body, m)
+	var code string
+	if err == nil {
+		code, err = s.Store.Save(body, m, now)
+	}
 	if err != nil {
 		s.Global.Give(now)
 		if errors.Is(err, ErrFull) {
 			log.Printf("gdl-report: the store is full (%d bytes); refused a report", s.Store.Used())
+			if s.Alert != nil {
+				s.Alert.Notice("reports:full", alertPrefix+"the report store is full",
+					"The report service refused a report today: its store is full. Reports go "+
+						"after a few days on their own; -cap-gb in gdl-report.service sets the size.")
+			}
 			fail(w, 507, "the report store is full")
 		} else {
 			log.Printf("gdl-report: storing a report: %v", err)
@@ -204,6 +223,9 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 	}
 	n := s.accepted.Add(1)
 	log.Printf("gdl-report: stored %s (%s %s, %d bytes); %d since start", code, m.Platform, m.Version, len(body), n)
+	if hit {
+		log.Printf("gdl-report: reports cleaned since start: %d", s.cleaned.Add(1))
+	}
 	if s.Alert != nil {
 		s.Alert.Report(code, m.Platform, m.Version, int64(len(body)))
 	}

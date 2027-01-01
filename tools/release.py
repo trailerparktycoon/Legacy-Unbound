@@ -10,6 +10,7 @@
                             [--no-pc | --no-switch] [--publish --repo OWNER/NAME]
                             [--symbols-dir DIR | --no-symbols] [--mac-dsym BUNDLE]
                             [--symbols-upload] [--xbe default.xbe [--gen DIR]]
+                            [--ffmpeg-src ffmpeg-7.1.5.tar.xz] [--no-movies]
     python tools/release.py --self-test
 
 docs/release.md is the checklist for a release's dry run on every platform.
@@ -52,12 +53,26 @@ so does a loose gdl.canon in the Windows zip or the Linux tarball.
 --xbe (the player's default.xbe, read only) runs tools/scripts/datascan.py
 --want none over every shipped executable: the Windows zip's gdl.exe and
 gdl-launcher.exe, gdl.nro, and the Mac app's and the Linux folder's gdl
-and gdl-launcher, unpacked from their packages, so artifacts built on the Mac or in
-Linux/WSL are scanned on the PC that combines them. --publish needs it.
+and gdl-launcher, unpacked from their packages, so every artifact is scanned
+on the machine that combines them, wherever it was built. --publish needs it.
+The scan reads a build's gen folder: --gen, else the first of --pc-dir,
+--switch-dir and --linux-dir that has one.
+
+FFmpeg's source is --ffmpeg-src or GDL_FFMPEG_SRC when given, else
+build/ffmpeg/dl here, else the main checkout's, so a new release worktree
+needs no copy. It must be the very file build_ffmpeg.py builds from.
+
+Every build must play the movies: one that came out without FFmpeg, or a
+package without its libraries, stops the release. A build folder configured
+with -DGDL_FFMPEG=OFF is taken as meant; for the Mac app and the APK, which
+come without theirs, --no-movies says so.
+
+Staging works the same on the Mac and the PC (docs/release.md, "2. Stage and
+check").
 
 The default is a dry run: the files are staged in --out (default
 build/release/<version>) and what would be uploaded is printed; nothing
-leaves the PC. --publish is the only way anything is uploaded, as a draft
+leaves the machine. --publish is the only way anything is uploaded, as a draft
 release through gh, which the owner then publishes by hand.
 
 Each run also keeps the release's debug symbols, apart from what ships
@@ -90,6 +105,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import binid  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "tools", "scripts"))
+import build_ffmpeg  # noqa: E402
 import canon_embed  # noqa: E402
 
 DEFAULT_REPO = "trailerparktycoon/Legacy-Unbound"
@@ -228,6 +244,69 @@ def ffmpeg_built(build):
                        for line in f)
     except OSError:
         return False
+
+
+def check_movies(build):
+    """Whether a build folder has FFmpeg; False when it was left out on
+    purpose (-DGDL_FFMPEG=OFF). When FFmpeg can't be built, configuring only
+    warns, and the game then skips every movie: that stops the release."""
+    try:
+        with open(os.path.join(build, "CMakeCache.txt"), encoding="utf-8", errors="replace") as f:
+            if any(line.startswith("GDL_FFMPEG:") for line in f) and not cache_on(build, "GDL_FFMPEG"):
+                return False
+    except OSError:
+        pass
+    if not ffmpeg_built(build):
+        raise ReleaseError("%s was built without FFmpeg, so its game skips every movie: run "
+                           "tools/scripts/build_ffmpeg.py, configure it again and rebuild, or configure it "
+                           "with -DGDL_FFMPEG=OFF to release it without movies" % build)
+    return True
+
+
+def carries_ffmpeg(name, path):
+    """The package published as name holds FFmpeg's libraries (all of the
+    PC's DLLs). Not for the Switch: gdl.nro has them linked in."""
+    if name == LINUX_ASSET:
+        import tarfile
+        with tarfile.open(path, "r:gz") as t:
+            names = t.getnames()
+    else:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+    if name == WIN_ZIP:
+        return all(WIN_TOP + "/" + n in names for n in FFMPEG_DLLS)
+    at = {LINUX_ASSET: LINUX_TOP + "/lib/", MAC_ZIP: MAC_APP + "/Contents/Frameworks/", ANDROID_APK: ANDROID_LIB}
+    return any(n.startswith(at[name] + "libavcodec") for n in names)
+
+
+def ffmpeg_source(given=None, root=ROOT, want=build_ffmpeg.SHA256):
+    """FFmpeg's source tarball: the one given (--ffmpeg-src, else
+    GDL_FFMPEG_SRC), else build/ffmpeg/dl here, else the main checkout's
+    (a release worktree shares it). None when there is none; a given one
+    that is missing, and any whose hash isn't build_ffmpeg.py's, stops the
+    release."""
+    given = given or os.environ.get("GDL_FFMPEG_SRC")
+    if given:
+        places = [os.path.abspath(given)]
+        if not os.path.isfile(places[0]):
+            raise ReleaseError("no FFmpeg source at %s (--ffmpeg-src or GDL_FFMPEG_SRC)" % places[0])
+    else:
+        places = [os.path.join(root, "build", "ffmpeg", "dl", FFMPEG_SOURCE)]
+        try:
+            p = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                               capture_output=True, text=True)
+            common = p.stdout.strip() if p.returncode == 0 else ""
+        except OSError:
+            common = ""
+        if common:
+            places.append(os.path.join(os.path.dirname(common), "build", "ffmpeg", "dl", FFMPEG_SOURCE))
+    for path in places:
+        if os.path.isfile(path):
+            got = sha256(path)
+            if got != want:
+                raise ReleaseError("%s has SHA-256 %s, not %s (build_ffmpeg.py's)" % (path, got, want))
+            return path
+    return None
 
 
 def nro_info(path):
@@ -580,8 +659,11 @@ def data_scan(files, xbe, gen, scanner=DATASCAN):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def collect(version, pc_dir, switch_dir, linux_tarball=None, linux_dir=None, mac_zip=None, android_apk=None):
-    """published name -> source path, every check done."""
+def collect(version, pc_dir, switch_dir, linux_tarball=None, linux_dir=None, mac_zip=None, android_apk=None,
+            ffmpeg_src=None, no_movies=False):
+    """published name -> source path, every check done. no_movies: the Mac
+    app and the APK, which come without their build's CMakeCache.txt, may
+    have no FFmpeg."""
     files = {}
     if bool(linux_tarball) != bool(linux_dir):
         raise ReleaseError("--linux-tarball and --linux-dir go together (the tarball and the build folder it "
@@ -597,6 +679,9 @@ def collect(version, pc_dir, switch_dir, linux_tarball=None, linux_dir=None, mac
         if os.path.basename(linux_tarball) != LINUX_ASSET:
             raise ReleaseError("the Linux tarball must be %s, not %s" % (LINUX_ASSET, os.path.basename(linux_tarball)))
         check_linux_tarball(linux_tarball, version)
+        if check_movies(linux_dir) and not carries_ffmpeg(LINUX_ASSET, linux_tarball):
+            raise ReleaseError("%s was built with FFmpeg, but %s has none of its libraries in lib/: package it "
+                               "again with tools/scripts/package_linux.py" % (linux_dir, linux_tarball))
         files[LINUX_ASSET] = linux_tarball
     if mac_zip:
         check_mac_zip(mac_zip, version)
@@ -604,13 +689,20 @@ def collect(version, pc_dir, switch_dir, linux_tarball=None, linux_dir=None, mac
     if android_apk:
         check_android_apk(android_apk, version)
         files[ANDROID_APK] = android_apk
+    for name, target in ((MAC_ZIP, "macos"), (ANDROID_APK, "android")):
+        if name in files and not no_movies and not carries_ffmpeg(name, files[name]):
+            raise ReleaseError("%s has no FFmpeg libraries, so its game skips every movie: run "
+                               "tools/scripts/build_ffmpeg.py --target %s and build it again, or give "
+                               "--no-movies to release it like that" % (files[name], target))
+    if android_apk:
         if android_has_ffmpeg(android_apk):
             # FFmpeg's libraries reach players in the APK: its source beside
             # them in the release (LGPL), as for the PC's DLLs.
-            src = os.path.join(ROOT, "build", "ffmpeg", "dl", FFMPEG_SOURCE)
-            if not os.path.isfile(src):
+            src = ffmpeg_source(ffmpeg_src)
+            if not src:
                 raise ReleaseError("%s holds FFmpeg's libraries, but its source %s is missing: run "
-                                   "tools/scripts/build_ffmpeg.py" % (android_apk, src))
+                                   "tools/scripts/build_ffmpeg.py or give --ffmpeg-src"
+                                   % (android_apk, FFMPEG_SOURCE))
             files[FFMPEG_SOURCE] = src
     for kind, build in (("pc", pc_dir), ("switch", switch_dir)):
         if not build:
@@ -625,6 +717,7 @@ def collect(version, pc_dir, switch_dir, linux_tarball=None, linux_dir=None, mac
             raise ReleaseError("%s wasn't configured with GDL_DATA_AT_RUNTIME=ON, so its binaries hold the "
                                "game's data tables: reconfigure it with -DGDL_DATA_AT_RUNTIME=ON and rebuild "
                                "(docs/data-at-runtime.md)" % build)
+        movies = check_movies(build)
         for name, k in BINARIES.items():
             if k != kind:
                 continue
@@ -658,16 +751,18 @@ def collect(version, pc_dir, switch_dir, linux_tarball=None, linux_dir=None, mac
             if os.path.isfile(sdl):
                 files[SDL_LICENCE] = sdl
             dlls = {n: find_in(build, n) for n in FFMPEG_DLLS}
-            if any(dlls.values()):
+            if movies or any(dlls.values()):
                 if not all(dlls.values()):
-                    raise ReleaseError("%s has only some of FFmpeg's DLLs (%s): rebuild it" % (
-                        build, ", ".join(n for n, p in dlls.items() if p)))
+                    raise ReleaseError("%s lacks %s of FFmpeg's DLLs, which its gdl.exe needs to start (%s): "
+                                       "rebuild it, or copy them in beside gdl.exe" % (
+                                           build, "some" if any(dlls.values()) else "all",
+                                           ", ".join(n for n, p in dlls.items() if not p)))
                 files.update(dlls)
         if ffmpeg_built(build):
-            src = os.path.join(ROOT, "build", "ffmpeg", "dl", FFMPEG_SOURCE)
-            if not os.path.isfile(src):
+            src = ffmpeg_source(ffmpeg_src)
+            if not src:
                 raise ReleaseError("%s was built with FFmpeg, but its source %s is missing: run "
-                                   "tools/scripts/build_ffmpeg.py" % (build, src))
+                                   "tools/scripts/build_ffmpeg.py or give --ffmpeg-src" % (build, FFMPEG_SOURCE))
             files[FFMPEG_SOURCE] = src
     if not files:
         raise ReleaseError("nothing to release: give --pc-dir, --switch-dir, --linux-tarball, --mac-zip "
@@ -983,7 +1078,8 @@ def run(args):
                            "scanned for the game's data tables first")
     files = collect(version, pc, nx, args.linux_tarball and os.path.abspath(args.linux_tarball),
                     args.linux_dir and os.path.abspath(args.linux_dir), mac and os.path.abspath(mac),
-                    apk and os.path.abspath(apk))
+                    apk and os.path.abspath(apk), getattr(args, "ffmpeg_src", None),
+                    getattr(args, "no_movies", False))
     ztmp = tempfile.mkdtemp(prefix="gdl-release-zip-")
     try:
         return run_packaged(args, version, pc, nx, out, xbe, files, package(files, ztmp))
@@ -1049,13 +1145,19 @@ def self_test():
     """Fake builds in a temporary folder: a good stage, then each refusal."""
     tmp = tempfile.mkdtemp(prefix="gdl-release-test-")
     try:
-        def build(name, version, files, runtime="ON"):
+        def build(name, version, files, runtime="ON", ffmpeg="OFF", found=False):
+            """ffmpeg: the cache's GDL_FFMPEG, None for no such line; found:
+            FFmpeg was there when it was configured."""
             d = os.path.join(tmp, name)
             os.makedirs(os.path.join(d, "RelWithDebInfo"))
             with open(os.path.join(d, "CMakeCache.txt"), "w") as f:
                 f.write("GDL_VERSION:STRING=%s\n" % version)
                 if runtime is not None:
                     f.write("GDL_DATA_AT_RUNTIME:BOOL=%s\n" % runtime)
+                if ffmpeg is not None:
+                    f.write("GDL_FFMPEG:BOOL=%s\n" % ffmpeg)
+                f.write("GDL_FF_avcodec:FILEPATH=%s\n" % ("/ff/lib/avcodec.lib" if found else
+                                                          "GDL_FF_avcodec-NOTFOUND"))
             for rel, data in files.items():
                 with open(os.path.join(d, rel), "wb") as f:
                     f.write(data)
@@ -1281,6 +1383,63 @@ def self_test():
         labels = [t[0] for t in scan_targets(package(files, stmp), stmp)]
         assert labels == ["gdl.exe", "gdl-launcher.exe", "gdl.nro", "linux/gdl", "linux/gdl-launcher"], labels
         assert run(argparse.Namespace(**dict(vars(ns), **scan))) == 0
+        # No --gen, and only the Switch folder has a gen (the PC's build comes
+        # to the Mac without one): the scan reads that. None anywhere stops it.
+        gen_scan = os.path.join(tmp, "gen_datascan.py")
+        with open(gen_scan, "w") as f:
+            f.write("import os, sys\ng = sys.argv[sys.argv.index('--gen') + 1]\n"
+                    "ok = os.path.realpath(g) == %r\n"
+                    "print('datascan: ' + ('PASS' if ok else 'FAIL, gen ' + g))\nsys.exit(0 if ok else 1)\n"
+                    % os.path.realpath(os.path.join(nx, "gen")))
+        os.rmdir(os.path.join(pc, "gen"))
+        refused("a scan with no gen folder anywhere", **dict(scan, scanner=gen_scan))
+        os.makedirs(os.path.join(nx, "gen"))
+        assert run(argparse.Namespace(**dict(vars(ns), **dict(scan, scanner=gen_scan)))) == 0
+        os.makedirs(os.path.join(pc, "gen"))
+        # FFmpeg's source: the given file, the environment's, this checkout's,
+        # then the main checkout's when this is a worktree of it.
+        body = b"ffmpeg source"
+        want_sha = hashlib.sha256(body).hexdigest()
+
+        def source(*at):
+            p = os.path.join(tmp, *at)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(body)
+            return p
+
+        def no_source(why, *a, **kw):
+            try:
+                ffmpeg_source(*a, **kw)
+            except ReleaseError as e:
+                print("refused as it should: %s" % e)
+                return
+            raise AssertionError("not refused: " + why)
+
+        saved = os.environ.pop("GDL_FFMPEG_SRC", None)
+        try:
+            repo, tree = os.path.join(tmp, "ff-main"), os.path.join(tmp, "ff-tree")
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t", "-c", "core.hooksPath="]
+            quiet = dict(check=True, capture_output=True)
+            subprocess.run(git + ["init", "-q", repo], **quiet)
+            subprocess.run(git + ["-C", repo, "commit", "-q", "--allow-empty", "-m", "t"], **quiet)
+            subprocess.run(git + ["-C", repo, "worktree", "add", "-q", "--detach", tree], **quiet)
+            kw = dict(root=tree, want=want_sha)
+            assert ffmpeg_source(**kw) is None
+            main_src = source("ff-main", "build", "ffmpeg", "dl", FFMPEG_SOURCE)
+            assert os.path.samefile(ffmpeg_source(**kw), main_src)
+            own_src = source("ff-tree", "build", "ffmpeg", "dl", FFMPEG_SOURCE)
+            assert os.path.samefile(ffmpeg_source(**kw), own_src)
+            env_src, flag_src = source("ff-env", FFMPEG_SOURCE), source("ff-flag", FFMPEG_SOURCE)
+            os.environ["GDL_FFMPEG_SRC"] = env_src
+            assert os.path.samefile(ffmpeg_source(**kw), env_src)
+            assert os.path.samefile(ffmpeg_source(flag_src, **kw), flag_src)
+            no_source("a --ffmpeg-src that isn't there", os.path.join(tmp, "none.tar.xz"), **kw)
+            no_source("another FFmpeg source", flag_src, root=tree)
+        finally:
+            os.environ.pop("GDL_FFMPEG_SRC", None)
+            if saved is not None:
+                os.environ["GDL_FFMPEG_SRC"] = saved
         refused("a Linux gdl holding the game's data",
                 linux_tarball=tarball("lx-tables", "1.2.0", gdl_body=b"GAMEVALUES"), **scan)
         refused("a scan with no XBE", **dict(scan, xbe=os.path.join(tmp, "none.xbe")))
@@ -1373,7 +1532,8 @@ def self_test():
             with zipfile.ZipFile(p, "w") as z:
                 z.writestr(MAC_APP + "/Contents/Info.plist",
                            plistlib.dumps({"CFBundleShortVersionString": version}))
-                z.writestr(MAC_APP + "/Contents/Frameworks/libavcodec.61.dylib", b"\xcf\xfa\xed\xfe")
+                if "libavcodec" not in skip:
+                    z.writestr(MAC_APP + "/Contents/Frameworks/libavcodec.61.dylib", b"\xcf\xfa\xed\xfe")
                 for n in list(LICENCES) + [FFMPEG_SOURCE]:
                     if n not in skip:
                         z.writestr(MAC_APP + "/Contents/Resources/" + n, b"licence or source")
@@ -1438,10 +1598,9 @@ def self_test():
             return p
 
         refused("no Android APK and no --no-android", no_android=False, android_apk=None)
-        src_dl = os.path.join(ROOT, "build", "ffmpeg", "dl", FFMPEG_SOURCE)
-        have_src = os.path.isfile(src_dl)
+        have_src = ffmpeg_source() is not None
         a_ns = argparse.Namespace(**dict(vars(ns), android_apk=apk("apk", "1.2.0", ffmpeg=have_src),
-                                         no_android=False))
+                                         no_android=False, no_movies=not have_src))
         assert run(a_ns) == 0
         got = sorted(os.listdir(a_ns.out))
         assert ANDROID_APK in got and (FFMPEG_SOURCE in got) == have_src, got
@@ -1458,7 +1617,58 @@ def self_test():
         refused("an APK under another name", no_android=False,
                 android_apk=apk("apk-name", "1.2.0", filename="app-release.apk"))
         refused("an Android libmain.so holding the game's data", no_android=False,
-                android_apk=apk("apk-tables", "1.2.0", lib_body=b"GAMEVALUES", ffmpeg=have_src), **scan)
+                android_apk=apk("apk-tables", "1.2.0", lib_body=b"GAMEVALUES", ffmpeg=have_src),
+                no_movies=not have_src, **scan)
+        # Movies: every build has FFmpeg and every package its libraries, or
+        # it was left out on purpose. FFmpeg's source is a stand-in here.
+        def pc_ff(name, dlls=FFMPEG_DLLS, **kw):
+            files = {"gdl-launcher.exe": pe("1.2.0", "gdl-launcher.pdb"),
+                     os.path.join("RelWithDebInfo", "gdl.exe"): canon_embed.join(pc_exe, canon(pc_id))}
+            files.update((os.path.join("RelWithDebInfo", n), b"MZ") for n in dlls)
+            return build(name, "1.2.0", files, **dict(dict(ffmpeg="ON", found=True), **kw))
+
+        def nx_ff(name, **kw):
+            return build(name, "1.2.0", {"gdl.nro": nro(nx_id, "1.2.0")}, **kw)
+
+        real_source, src = ffmpeg_source, os.path.join(tmp, FFMPEG_SOURCE)
+        with open(src, "wb") as f:
+            f.write(b"ffmpeg source")
+        globals()["ffmpeg_source"] = lambda given=None: src
+        try:
+            good = collect("1.2.0", pc_ff("pc-ff"), nx_ff("nx-ff", ffmpeg="ON", found=True),
+                           tarball("lx-ff", "1.2.0", extra=[("lib/libavcodec.so.61", b"\x7fELF")]),
+                           build("lx-ff-dir", "1.2.0", {}, ffmpeg="ON", found=True), mac("mac-ff", "1.2.0"),
+                           apk("apk-ff", "1.2.0"))
+            shipped = package(good, tempfile.mkdtemp(dir=tmp))
+            assert FFMPEG_SOURCE in shipped and carries_ffmpeg(WIN_ZIP, shipped[WIN_ZIP]), sorted(shipped)
+            without = "was built without FFmpeg"
+            lx_ff = build("lx-none-dir", "1.2.0", {}, ffmpeg="ON", found=True)
+            for text, args in (
+                    ("lacks all of FFmpeg's DLLs", (pc_ff("pc-nodll", ()), None)),
+                    ("lacks some of FFmpeg's DLLs", (pc_ff("pc-3dll", FFMPEG_DLLS[1:]), None)),
+                    (without, (pc_ff("pc-noff", (), found=False), None)),
+                    (without, (pc_ff("pc-noline", (), ffmpeg=None, found=False), None)),
+                    (without, (None, nx_ff("nx-noff", ffmpeg="ON"))),
+                    (without, (None, None, lx, build("lx-noff-dir", "1.2.0", {}, ffmpeg="ON"))),
+                    ("none of its libraries in lib/", (None, None, lx, lx_ff)),
+                    ("has no FFmpeg libraries", (None, None, None, None,
+                                                 mac("mac-noff", "1.2.0", skip=("libavcodec",)))),
+                    ("has no FFmpeg libraries", (None, None, None, None, None,
+                                                 apk("apk-noff", "1.2.0", ffmpeg=False)))):
+                try:
+                    collect("1.2.0", *args)
+                except ReleaseError as e:
+                    assert text in str(e), "%r: %s" % (text, e)
+                    print("refused as it should: %s" % e)
+                else:
+                    raise AssertionError("not refused: a release that %s" % text)
+            # On purpose: -DGDL_FFMPEG=OFF, or --no-movies for the Mac app and the APK.
+            got = collect("1.2.0", pc_ff("pc-off-ff", (), ffmpeg="OFF", found=False), nx_ff("nx-off-ff"), lx, lx_dir,
+                          mac("mac-off-ff", "1.2.0", skip=("libavcodec",)),
+                          apk("apk-off-ff", "1.2.0", ffmpeg=False), no_movies=True)
+            assert FFMPEG_SOURCE not in got and not set(FFMPEG_DLLS) & set(got), sorted(got)
+        finally:
+            globals()["ffmpeg_source"] = real_source
         # The Mac app's executables are scanned too.
         mtmp = tempfile.mkdtemp(dir=tmp)
         labels = [t[0] for t in scan_targets(package(collect("1.2.0", pc, nx, lx, lx_dir, ns.mac_zip), mtmp),
@@ -1555,6 +1765,8 @@ def main():
     ap.add_argument("--android-apk", help="the release-signed %s (tools/scripts/android.py build --release)"
                     % ANDROID_APK)
     ap.add_argument("--no-android", action="store_true", help="release without the Android APK")
+    ap.add_argument("--no-movies", action="store_true",
+                    help="stage a Mac app or an APK that has no FFmpeg: its game skips every movie")
     ap.add_argument("--repo", default=DEFAULT_REPO)
     ap.add_argument("--publish", action="store_true",
                     help="upload as a draft GitHub release (the default is a dry run)")
@@ -1573,6 +1785,9 @@ def main():
                                   "the Linux folder's too) for the game's data tables; --publish needs it")
     ap.add_argument("--gen", help="a build's gen folder for the scan (default: the first of --pc-dir, "
                                   "--switch-dir, --linux-dir that has one)")
+    ap.add_argument("--ffmpeg-src", metavar="FILE",
+                    help="FFmpeg's source, %s (default: GDL_FFMPEG_SRC, else build/ffmpeg/dl here, else the "
+                         "main checkout's)" % FFMPEG_SOURCE)
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:

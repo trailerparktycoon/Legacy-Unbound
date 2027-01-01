@@ -2,6 +2,8 @@
 Description=Gauntlet online server: rooms and relay on UDP 47475 (gdl-relay)
 After=network-online.target
 Wants=network-online.target
+# Tried again for as long as it takes (Restart= below), not 5 times.
+StartLimitIntervalSec=0
 
 [Service]
 # Ready when it serves; it tells the watchdog it is alive every 15 s, and
@@ -25,8 +27,26 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+CapabilityBoundingSet=
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
 MemoryMax=256M
+# The last to go when the VM runs out of memory, and the first to run when
+# the processor is short.
+OOMScoreAdjust=-900
+CPUWeight=900
+# It talks to players only, never to Oracle's metadata address.
+IPAddressDeny=link-local
 
 [Install]
 WantedBy=multi-user.target

@@ -40,6 +40,9 @@ void ui_round_rect(UiCanvas *c, float x, float y, float w, float h, float r, uin
 void ui_round_frame(UiCanvas *c, float x, float y, float w, float h, float r, float t, uint32_t color);
 void ui_circle(UiCanvas *c, float x, float y, float r, uint32_t color);
 void ui_ring(UiCanvas *c, float x, float y, float r, float t, uint32_t color);
+/* Light around a lamp or a fire: the color up to the inner radius, then
+ * fading to nothing at the outer one. */
+void ui_glow(UiCanvas *c, float x, float y, float outer, float inner, uint32_t color);
 void ui_vgrad_rect(UiCanvas *c, float x, float y, float w, float h, uint32_t top, uint32_t bottom);
 /* A stroked line through n points, round caps and joins. */
 void ui_polyline(UiCanvas *c, const float *xy, int n, float width, uint32_t color);

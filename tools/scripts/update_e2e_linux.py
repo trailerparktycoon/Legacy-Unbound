@@ -8,14 +8,18 @@ runs gdl_update_linux_apply as the launcher and the start screen do.
 
 An older install (the tarball unpacked, its gdl, gdl-launcher and one
 library replaced by stand-ins) with the player's things planted beside
-it: disc/Default.xbe, gdl.iso, gdl.ini, a save and a file of their own
-(none of them game data: a few bytes each). Then:
-  - a bad hash in SHA256SUMS: refused, the install as it was, no update/
-    or .old left;
+it: disc/Default.xbe, gdl.iso, gdl.ini, a save, a file of their own and
+images in folders called update/ and lib/Discs/ (none of them game data: a
+few bytes each). Then:
+  - a start (gdl_update_linux_cleanup): nothing changes;
+  - a bad hash in SHA256SUMS: refused, the install as it was, nothing of
+    the update's left;
   - a tarball whose lib/ holds a link out of the folder: refused the same;
   - the release's tarball: gdl, gdl-launcher and lib/ are the release's,
     everything planted is untouched, nothing left behind;
   - the same version again: nothing to do;
+  - what a broken-off update of 0.9.8 left in the player's own update/: the
+    next start removes that and nothing else;
   - no request carried the token.
 Prints "update_e2e_linux: PASS" or FAIL.
 """
@@ -36,6 +40,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "scripts"))
 import canon_embed  # noqa: E402
 ASSET = "legacy-unbound-linux-x86_64.tar.gz"
 TOP = "legacy-unbound-linux-x86_64"
+OWN = ".legacy-unbound-update"  # the update's own folder in the install
 
 
 class Fail(Exception):
@@ -166,7 +171,10 @@ def main():
             os.chmod(os.path.join(inst, n), 0o755)
         planted = {"disc/Default.xbe": b"stand-in, not game data", "gdl.iso": b"stand-in image",
                    "gdl.ini": b"[video]\nfullscreen = 1\n", "user/U/save.dat": b"a save",
-                   "my-notes.txt": b"the player's own file"}
+                   "my-notes.txt": b"the player's own file",
+                   "update/My Disc (USA).iso": b"an image in a folder called update",
+                   "update/backup/notes.txt": b"more of the player's own",
+                   "lib/Discs/My Disc.iso": b"an image in lib/"}
         for n, data in planted.items():
             write(os.path.join(inst, n), data)
         before = tree(inst)
@@ -179,8 +187,14 @@ def main():
             print("$ linux-apply %s\n%s" % (feed, p.stdout.strip()), flush=True)
             return p
 
+        def start():
+            subprocess.run([args.test_update, "linux-start", inst], check=True, timeout=120)
+
         def left_behind():
-            return [n for n in os.listdir(inst) if n == "update" or n.endswith(".old")]
+            return [n for n in os.listdir(inst) if n == OWN or n.endswith(".old")]
+
+        start()
+        check(tree(inst) == before, "a start leaves the player's update/ and everything else alone")
 
         good = Mock(rel, log, bad=ASSET)
         mocks.append(good)
@@ -210,12 +224,25 @@ def main():
         check("gdl.canon" not in want and after.get("gdl.canon") == before.get("gdl.canon"),
               "  no loose gdl.canon in the release; the old install's is left as it was")
         check({n: after.get(n) for n in planted} == mine, "  disc/, gdl.iso, gdl.ini, the save and the player's "
-              "own file are untouched")
+              "own files are untouched, in update/ and lib/ too")
         check(set(after) == set(want) | set(before), "  nothing else added or removed")
-        check(not left_behind(), "  no update/ or .old left")
+        check(not left_behind(), "  no %s or .old left" % OWN)
 
         p = apply("/good/releases/latest", current="0.9.0")
         check(p.returncode == 0 and "nothing to do" in p.stdout, "the same version again: nothing to do")
+
+        # 0.9.8 and older kept their files in update/ and beside the old ones.
+        for n in ("update/" + ASSET, "update/stage/%s/gdl" % TOP, "update/stage/%s/lib/libavutil.so.59" % TOP,
+                  "gdl.old", "lib.old/libavutil.so.58"):
+            write(os.path.join(inst, n), b"0.9.8's")
+        start()
+        check(tree(inst) == after, "0.9.8's leftovers go, and nothing else in update/")
+        for n in ("update/My Disc (USA).iso", "update/backup/notes.txt"):
+            os.remove(os.path.join(inst, n))
+        os.rmdir(os.path.join(inst, "update", "backup"))
+        os.makedirs(os.path.join(inst, "update", "stage", TOP))
+        start()
+        check(not os.path.exists(os.path.join(inst, "update")), "  with none of the player's in it, update/ goes too")
 
         with open(log, encoding="utf-8") as f:
             reqs = [json.loads(ln) for ln in f if ln.strip()]

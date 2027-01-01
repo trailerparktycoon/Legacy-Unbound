@@ -67,7 +67,15 @@ typedef struct IDraw {
     float c[3];            /* centre of the positions */
     int nverts;            /* vertices in the copy */
     int next;              /* the frame's next draw with the same signature */
+    uint32_t own;          /* whose it is: an index in the owner pool + 1, or 0 */
+    int known;             /* its place is known by that: it needs no pair (know) */
 } IDraw;
+
+typedef struct IOwner {
+    GdlOwner o;
+    uint32_t u; /* its first draw's uniforms */
+    int moved; /* since it came into view (places); -1: it just did */
+} IOwner;
 
 typedef struct IClear {
     uint32_t vp;
@@ -100,6 +108,8 @@ typedef struct Frame {
     POOL(uint8_t, v);
     POOL(uint32_t, idx);
     POOL(D3DRECT, rect);
+    POOL(IOwner, own);
+    POOL(GdlJoint, joint);
     int bad;                             /* a pool didn't grow */
 } Frame;
 
@@ -115,6 +125,7 @@ static struct {
     uint64_t t_vtable, t_blend, t_gl;  /* parts of t_draw */
     uint64_t gl_submits, t_submit;     /* the second pass's GL submits, and their time (in t_gl) */
     uint64_t verts, verts_by_vertex;   /* vertices blended: whole draws, one by one */
+    uint64_t left;                     /* draws of what the view left behind */
 } stats;
 
 static void record_settle(void);
@@ -161,7 +172,7 @@ static uint64_t hash_bytes(const void *p, size_t n, uint64_t h)
 static void frame_reset(Frame *f)
 {
     f->cmd.n = f->draw.n = f->clear.n = f->key.n = f->u.n = f->rs.n = f->ts.n = f->vp.n = 0;
-    f->v.n = f->idx.n = f->rect.n = 0;
+    f->v.n = f->idx.n = f->rect.n = f->own.n = f->joint.n = 0;
     f->bad = 0;
 }
 
@@ -255,6 +266,16 @@ static uint64_t pal_ident(GdlPalette *p)
     return p->ident;
 }
 
+/* GDL_INTERP_OWNER=0: as if nobody told whose the draws are, to compare. */
+static int owners_on(void)
+{
+    static int on = -1;
+
+    if (on < 0)
+        on = !getenv("GDL_INTERP_OWNER") || atoi(getenv("GDL_INTERP_OWNER")) != 0;
+    return on;
+}
+
 void gdl_interp_record_draw(const GdlDraw *d, int same, const GdlStateView *sv)
 {
     Frame *f = &frames[cur];
@@ -279,11 +300,12 @@ void gdl_interp_record_draw(const GdlDraw *d, int same, const GdlStateView *sv)
     vbytes = (size_t)nv * stride;
     /* The helper reads the draws, vertices and pooled state: none of them
      * may move under it. They grow only in the first frames. */
-    if (f->draw.n + 1 > f->draw.cap || f->v.n + vbytes > f->v.cap ||
+    if (f->draw.n + 1 > f->draw.cap || f->v.n + vbytes > f->v.cap || f->own.n + 1 > f->own.cap ||
+        f->joint.n + (size_t)d->njoints > f->joint.cap ||
         ((!same || !f->key.n) && (f->key.n + 1 > f->key.cap || f->rs.n + D3DRS_MAX > f->rs.cap ||
                                   f->ts.n + GDL_MAX_STAGES * D3DTSS_MAX > f->ts.cap)))
         record_settle();
-    if (!PUSH(f, draw, 1) || !PUSH(f, v, vbytes) || (d->indices && !PUSH(f, idx, (size_t)d->nindices)))
+    if (!PUSH(f, draw, 1) || !PUSH(f, own, 1) || !PUSH(f, joint, (size_t)d->njoints) || !PUSH(f, v, vbytes) || (d->indices && !PUSH(f, idx, (size_t)d->nindices)))
         return;
     /* Pooled state: a new entry only when it changed. */
     if (!same || !f->key.n) {
@@ -324,6 +346,19 @@ void gdl_interp_record_draw(const GdlDraw *d, int same, const GdlStateView *sv)
     r->count = d->indices ? 0 : nv;
     r->nverts = nv;
     r->next = -1;
+    r->own = 0;
+    if (d->njoints && owners_on()) {
+        memcpy(f->joint.a + f->joint.n, d->joints, (size_t)d->njoints * sizeof(GdlJoint));
+        f->joint.n += (size_t)d->njoints;
+    }
+    if (d->owner && owners_on()) {
+        if (!f->own.n || memcmp(&f->own.a[f->own.n - 1].o, d->owner, sizeof(GdlOwner)) != 0) {
+            f->own.a[f->own.n].o = *d->owner;
+            f->own.a[f->own.n].moved = -1;
+            f->own.a[f->own.n++].u = r->u;
+        }
+        r->own = (uint32_t)f->own.n;
+    }
     if (push_cmd(f, CMD_DRAW, f->draw.n))
         f->draw.n++;
     stats.t_record += SDL_GetPerformanceCounter() - t0;
@@ -338,6 +373,8 @@ static struct {
     uint32_t key, rs, ts; /* the pool entries hashed last, +1 (0: none yet) */
     uint64_t h[3];        /* their hashes: key, rs, ts */
 } fin;
+
+static uint64_t mesh_of(const Frame *f, const IDraw *r, const uint64_t state[3]);
 
 static void record_finish(Frame *f, size_t k)
 {
@@ -371,7 +408,26 @@ static void record_finish(Frame *f, size_t k)
     if (nv) {
         r->c[0] /= (float)nv, r->c[1] /= (float)nv, r->c[2] /= (float)nv;
     }
-    h = hash_bytes(fin.h, 24, 0xCBF29CE484222325ull); /* key, rs and ts hashes */
+    h = r->mesh = mesh_of(f, r, fin.h);
+    h = hash_bytes(&r->nidx, sizeof(r->nidx), h);
+    h = hash_bytes(&r->nverts, sizeof(r->nverts), h);
+    r->sig = h;
+    {
+        uint64_t g[4] = {tex_ident(r->tex[0]), pal_ident(r->pal[0]), (uint64_t)r->nidx << 32 | (uint32_t)r->nverts,
+                         r->gl_mode ^ (r->own && !GDL_LOOSE(f->own.a[r->own - 1].o.model) ? f->own.a[r->own - 1].o.id : 0)};
+        r->loose = hash_bytes(&r->layout, sizeof(r->layout), hash_bytes(g, sizeof g, 0xCBF29CE484222325ull));
+    }
+}
+
+/* A draw's look as a number, its counts aside: state has the hashes of its
+ * key, rs and ts. */
+static uint64_t mesh_of(const Frame *f, const IDraw *r, const uint64_t state[3])
+{
+    uint64_t h = hash_bytes(state, 24, 0xCBF29CE484222325ull);
+    int i;
+
+    if (r->own && !GDL_LOOSE(f->own.a[r->own - 1].o.model)) /* an object's piece pairs with its own only */
+        h = hash_bytes(&f->own.a[r->own - 1].o.id, sizeof(uint64_t), h);
     h = hash_bytes(&r->layout, sizeof(r->layout), h);
     h = hash_bytes(&r->gl_mode, sizeof(r->gl_mode), h);
     /* Textures and palettes by what they hold, not by object: the game
@@ -384,15 +440,7 @@ static void record_finish(Frame *f, size_t k)
         uint64_t id[2] = {tex_ident(r->tex[i]), pal_ident(r->pal[i])};
         h = hash_bytes(id, sizeof id, h);
     }
-    r->mesh = h;
-    h = hash_bytes(&r->nidx, sizeof(r->nidx), h);
-    h = hash_bytes(&r->nverts, sizeof(r->nverts), h);
-    r->sig = h;
-    {
-        uint64_t g[4] = {tex_ident(r->tex[0]), pal_ident(r->pal[0]), (uint64_t)r->nidx << 32 | (uint32_t)r->nverts,
-                         r->gl_mode};
-        r->loose = hash_bytes(&r->layout, sizeof(r->layout), hash_bytes(g, sizeof g, 0xCBF29CE484222325ull));
-    }
+    return h;
 }
 
 /* A texture or palette is going away: recorded draws that use it can't be
@@ -458,7 +506,7 @@ static void chain(Frame *f, int k)
         IDraw *r = &f->draw.a[i];
         Bucket *b;
         r->next = -1;
-        if (!r->sig)
+        if (!r->sig || r->known)
             continue;
         b = bucket_find(r->sig);
         if (b->tail[k] >= 0)
@@ -512,6 +560,10 @@ static size_t pair_frames(Frame *older, Frame *newer)
     while (i < ni && j < nj) {
         uint64_t a = newer->draw.a[i].sig, b = older->draw.a[j].sig;
         int jo, in, dj, di;
+        if (newer->draw.a[i].known || older->draw.a[j].known) {
+            i += newer->draw.a[i].known, j += older->draw.a[j].known;
+            continue;
+        }
         if (a && a == b) {
             pair_of[i++] = j++;
             paired++;
@@ -628,7 +680,7 @@ static size_t pair_rest(const Frame *older, const Frame *newer)
         if (pair_of[i] >= 0)
             taken[pair_of[i]] = 1;
     for (i = 0; i < older->draw.n; i++)
-        if (!taken[i])
+        if (!taken[i] && !older->draw.a[i].known)
             rest[n++] = (int)i;
     if (!n)
         return 0;
@@ -639,7 +691,7 @@ static size_t pair_rest(const Frame *older, const Frame *newer)
         size_t lo = 0, hi = n, k;
         int best = -1, scanned = 0;
         float bd = 0.0f;
-        if (pair_of[i] >= 0)
+        if (pair_of[i] >= 0 || b->known)
             continue;
         while (lo < hi) { /* the first older draw with b's loose signature */
             size_t m = (lo + hi) / 2;
@@ -740,7 +792,7 @@ static void vtable_build(const Frame *older)
 
     vtable_ok = 0;
     for (i = 0; i < older->draw.n; i++)
-        if (older->draw.a[i].layout.ntex && !older->draw.a[i].layout.rhw && older->draw.a[i].sig)
+        if (older->draw.a[i].layout.ntex && !older->draw.a[i].layout.rhw && older->draw.a[i].sig && !older->draw.a[i].known)
             n += (size_t)older->draw.a[i].nverts;
     while (need < n * 2 + 2)
         need *= 2;
@@ -752,7 +804,7 @@ static void vtable_build(const Frame *older)
     nvents = 0;
     for (i = 0; i < older->draw.n; i++) {
         const IDraw *r = &older->draw.a[i];
-        if (!r->layout.ntex || r->layout.rhw || !r->sig)
+        if (!r->layout.ntex || r->layout.rhw || !r->sig || r->known)
             continue;
         for (v = 0; v < r->nverts; v++) {
             const uint8_t *p = older->v.a + r->voff + (size_t)v * (size_t)r->layout.stride;
@@ -769,11 +821,12 @@ static void vtable_build(const Frame *older)
     vtable_ok = 1;
 }
 
-/* The older vertex for newer vertex p of a draw in `mesh`, or NULL. */
-static const uint8_t *vlookup(const Frame *older, uint64_t mesh, const GdlFvfLayout *l, const uint8_t *p)
+/* The older vertex for newer vertex p of a draw in `mesh`, the nearest to
+ * pos, or NULL. */
+static const uint8_t *vlookup_at(const Frame *older, uint64_t mesh, const GdlFvfLayout *l, const uint8_t *p,
+                                 const float *pos)
 {
     uint64_t k = vkey(mesh, p + l->tex_off[0]);
-    const float *pos = (const float *)(p + l->pos_off);
     const uint8_t *best = NULL;
     float bd = 0.0f;
     int e, n = 0;
@@ -794,6 +847,681 @@ static const uint8_t *vlookup(const Frame *older, uint64_t mesh, const GdlFvfLay
             best = q, bd = d;
     }
     return best;
+}
+
+static const uint8_t *vlookup(const Frame *older, uint64_t mesh, const GdlFvfLayout *l, const uint8_t *p)
+{
+    return vlookup_at(older, mesh, l, p, (const float *)(p + l->pos_off));
+}
+
+/* ---- Objects ----
+ *
+ * The game tells whose most draws are (gdl_draw_owner): a character's
+ * every piece, its shadow, each part of the level is an object, a rigid
+ * shape placed by one matrix. So where such a vertex was in the older frame
+ * needs no looking for: it is the same point of the same object, in the
+ * place the object had then. The in-between picture draws the newer
+ * frame's vertices moved by one matrix an object: back to its own shape,
+ * then to the place half way between its two, seen from half way between
+ * the camera's two. Pieces that look alike can't be taken for each other,
+ * and what stands still moves with the camera and nothing else.
+ *
+ * Half way is worked out joint by joint, as the game's tree has them: an
+ * object is half way on the joint that carries it, that one on its own, and
+ * so on, each turned half its turn. A body whose parts swing far in one
+ * frame (an enemy hit) keeps its joints together and its size; blended
+ * corner by corner it came apart. What left its place on its joint by more
+ * than JUMP of its distance from the camera didn't move there, it was put
+ * there: it and all it carries are where the newer frame has them.
+ *
+ * Some change their shape: the small enemies are picture books, another
+ * model each frame, their pages the same corners in the same order with the
+ * same texture. Corner k of the one page goes half way to corner k of the
+ * other on the object, and the object half way as ever: all of it, or, when
+ * the pages don't match or the pose turned so far that it would be squashed
+ * (BOOK), the newer page in the half way place. Never some pieces of the
+ * one and some of the other.
+ *
+ * Letters, pictures on the screen and particles (GDL_LOOSE) are told by a
+ * number too, and go half way corner by corner from the one with the same
+ * number. A particle's slot is used again at once, so its number tells its
+ * birth: one born since the older frame has none there, and never goes from
+ * the one that died in its slot. */
+typedef struct Place {
+    float m[3][4];   /* the newer frame's positions to the in-between ones */
+    float old[3][4]; /* 2: the older frame's */
+    int ok;          /* 1: one shape; 2: two pages of a book; 3: a flat piece or a particle, with one before;
+                      * 4: a particle born since; 0: can't be told */
+    int shift;       /* 2 and 3: from its draws' numbers to the older one's */
+    int kept;        /* it is in the older frame too */
+} Place;
+
+typedef struct OSlot {
+    uint64_t id;
+    int older; /* its first entry in the older frame, or -1 */
+    int newer; /* a joint: its entry in the newer */
+} OSlot;
+
+/* A joint's places in the world: then, now, and half way. */
+typedef struct Joint {
+    double was[3][4], is[3][4], mid[3][4];
+    int state; /* 0: not worked out, 1: it is, 2: it wasn't there before */
+} Joint;
+
+static Place *place;
+static size_t place_cap;
+static OSlot *oslots;
+static size_t noslots;
+static Joint *joints;
+static size_t joints_cap;
+static int places_ok, flats_ok;
+static int places_cut; /* the view went too far: the world is the newer frame's, all of it */
+static float cam_step[3][4]; /* what stands still, from the newer picture to the in-between one */
+
+static OSlot *oslot(uint64_t id, uint64_t kind)
+{
+    uint64_t k = (id ^ kind) * 0x9E3779B97F4A7C15ull;
+    size_t m = noslots - 1, i = (size_t)(k >> 20) & m;
+
+    if (!k)
+        k = 1;
+    while (oslots[i].id && oslots[i].id != k)
+        i = (i + 1) & m;
+    if (!oslots[i].id) {
+        oslots[i].id = k;
+        oslots[i].older = oslots[i].newer = -1;
+    }
+    return &oslots[i];
+}
+
+#define JOINTS 0x5555555555555555ull /* a joint's slot, not the object's of that number */
+#define JUMP 0.25
+#define BOOK 0.8f
+
+static const double still[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+
+static void aff_mul(double r[3][4], const double a[3][4], const double b[3][4])
+{
+    int i, j;
+
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 4; j++)
+            r[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j] + (j == 3 ? a[i][3] : 0.0);
+}
+
+static int aff_inv(double r[3][4], const double a[3][4])
+{
+    double c[3][3], d, len = 1.0;
+    int i, j;
+
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) {
+            int i1 = (i + 1) % 3, i2 = (i + 2) % 3, j1 = (j + 1) % 3, j2 = (j + 2) % 3;
+            c[j][i] = a[i1][j1] * a[i2][j2] - a[i1][j2] * a[i2][j1];
+        }
+        len *= sqrt(a[0][i] * a[0][i] + a[1][i] * a[1][i] + a[2][i] * a[2][i]);
+    }
+    d = a[0][0] * c[0][0] + a[0][1] * c[1][0] + a[0][2] * c[2][0];
+    if (!(fabs(d) > len * 1e-4) || len < 1e-12) /* flat, or shrunk to nothing */
+        return 0;
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++)
+            r[i][j] = c[i][j] / d;
+        r[i][3] = -(r[i][0] * a[0][3] + r[i][1] * a[1][3] + r[i][2] * a[2][3]);
+    }
+    return 1;
+}
+
+static void aff_load(double r[3][4], const float a[3][4])
+{
+    int i, j;
+
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 4; j++)
+            r[i][j] = a[i][j];
+}
+
+static void aff_lerp(double r[3][4], const double a[3][4], const double b[3][4], double t)
+{
+    int i, j;
+
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 4; j++)
+            r[i][j] = a[i][j] + (b[i][j] - a[i][j]) * t;
+}
+
+/* The quaternion (w, x, y, z) of a's turn, its axes' lengths in s; 0 when
+ * it isn't only a turn and a scale. */
+static int aff_turn(const double a[3][4], double q[4], double s[3])
+{
+    double m[3][3], tr, k;
+    int i, j;
+
+    for (j = 0; j < 3; j++) {
+        s[j] = sqrt(a[0][j] * a[0][j] + a[1][j] * a[1][j] + a[2][j] * a[2][j]);
+        if (s[j] < 1e-9)
+            return 0;
+        for (i = 0; i < 3; i++)
+            m[i][j] = a[i][j] / s[j];
+    }
+    if (fabs(m[0][0] * m[0][1] + m[1][0] * m[1][1] + m[2][0] * m[2][1]) > 0.01 ||
+        fabs(m[0][0] * m[0][2] + m[1][0] * m[1][2] + m[2][0] * m[2][2]) > 0.01 ||
+        fabs(m[0][1] * m[0][2] + m[1][1] * m[1][2] + m[2][1] * m[2][2]) > 0.01)
+        return 0;
+    if (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+            m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]) < 0.0) { /* a mirrored one: x the other way */
+        s[0] = -s[0];
+        for (i = 0; i < 3; i++)
+            m[i][0] = -m[i][0];
+    }
+    tr = m[0][0] + m[1][1] + m[2][2];
+    if (tr > 0.0) {
+        k = 2.0 * sqrt(tr + 1.0);
+        q[0] = 0.25 * k;
+        q[1] = (m[2][1] - m[1][2]) / k, q[2] = (m[0][2] - m[2][0]) / k, q[3] = (m[1][0] - m[0][1]) / k;
+    } else {
+        int x = m[0][0] > m[1][1] ? 0 : 1, y, z;
+        if (m[2][2] > m[x][x])
+            x = 2;
+        y = (x + 1) % 3, z = (x + 2) % 3;
+        k = 2.0 * sqrt(1.0 + m[x][x] - m[y][y] - m[z][z]);
+        q[0] = (m[z][y] - m[y][z]) / k;
+        q[1 + x] = 0.25 * k;
+        q[1 + y] = (m[y][x] + m[x][y]) / k;
+        q[1 + z] = (m[z][x] + m[x][z]) / k;
+    }
+    return 1;
+}
+
+/* Turned further than 120 degrees in one frame it was turned over, not
+ * round (the menus' pointer when the cursor moves): there is no telling
+ * which way, and half of it is a pose nobody drew. It is turned as the newer
+ * frame has it, on its way there and half way in size (a portal's ring
+ * spins and grows). The cosine of half that. */
+#define FLIP 0.5
+
+/* An object's place a fraction t of the way from a to b. */
+static void between_places(double r[3][4], const double a[3][4], const double b[3][4], double t)
+{
+    double qa[4], qb[4], sa[3], sb[3], q[4], d, n = 0.0;
+    int i, j;
+
+    aff_lerp(r, a, b, t);
+    if (!memcmp(a, b, 12 * sizeof(double)))
+        return;
+    if (!aff_turn(a, qa, sa) || !aff_turn(b, qb, sb) || (sa[0] < 0.0) != (sb[0] < 0.0))
+        return;
+    d = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+    if (fabs(d) < FLIP) {
+        for (i = 0; i < 3; i++)
+            for (j = 0; j < 3; j++)
+                r[i][j] = b[i][j] * (1.0 + (sa[j] / sb[j] - 1.0) * (1.0 - t)); /* its size is half way */
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        q[i] = qa[i] * (1.0 - t) + (d < 0.0 ? -qb[i] : qb[i]) * t; /* half way, exactly half the turn */
+        n += q[i] * q[i];
+    }
+    n = sqrt(n);
+    for (i = 0; i < 4; i++)
+        q[i] /= n;
+    {
+        double w = q[0], x = q[1], y = q[2], z = q[3];
+        double m[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)},
+                          {2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)},
+                          {2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)}};
+        for (i = 0; i < 3; i++)
+            for (j = 0; j < 3; j++)
+                r[i][j] = m[i][j] * (sa[j] + (sb[j] - sa[j]) * t);
+    }
+}
+
+static void place_point(const float m[3][4], const float *p, float *r)
+{
+    float x = p[0], y = p[1], z = p[2];
+
+    r[0] = m[0][0] * x + m[0][1] * y + m[0][2] * z + m[0][3];
+    r[1] = m[1][0] * x + m[1][1] * y + m[1][2] * z + m[1][3];
+    r[2] = m[2][0] * x + m[2][1] * y + m[2][2] * z + m[2][3];
+}
+
+static void mat_store(float r[3][4], const double a[3][4])
+{
+    int i, j;
+
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 4; j++)
+            r[i][j] = (float)a[i][j];
+}
+
+/* What stood still since it came into view and is this far off in the next
+ * frame was put there (J5's platforms as the level starts). Not what only
+ * stood still for a frame: C5's swords are posed every other one. */
+#define LEAP 16.0f
+
+/* Whether what is at `is` (in the world) was put there from `was`. */
+static int jumped(const double cam[3][4], const double was[3][4], const double is[3][4])
+{
+    double d = 0.0, z = 0.0;
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        double m = is[i][3] - was[i][3];
+        double c = cam[i][0] * is[0][3] + cam[i][1] * is[1][3] + cam[i][2] * is[2][3] + cam[i][3];
+        d += m * m, z += c * c;
+    }
+    return d > JUMP * JUMP * z;
+}
+
+/* Where something on a joint (or none) is half way: was and is, its places
+ * in the world in the two frames. A joint that wasn't there before carries
+ * it as if it had always been where it is. */
+static void half_way(double mid[3][4], const Joint *on, const double cam[3][4], const double was[3][4],
+                     const double is[3][4], float t)
+{
+    double iw[3][4], ii[3][4], a[3][4], b[3][4], m[3][4], w[3][4];
+
+    if (!on || !aff_inv(ii, on->is)) {
+        if (jumped(cam, was, is))
+            memcpy(mid, is, sizeof(m));
+        else
+            between_places(mid, was, is, t);
+        return;
+    }
+    aff_mul(b, ii, is);
+    if (on->state == 2 || !aff_inv(iw, on->was)) {
+        aff_mul(mid, on->mid, b);
+        return;
+    }
+    aff_mul(a, iw, was);
+    aff_mul(w, on->is, a); /* its older place on the joint, the joint where it is now */
+    if (jumped(cam, w, is))
+        memcpy(m, b, sizeof(m));
+    else
+        between_places(m, a, b, t);
+    aff_mul(mid, on->mid, m);
+}
+
+/* The newer frame's joint `id`, worked out (its parent's first), or NULL. */
+static const Joint *joint(const Frame *older, const Frame *newer, uint64_t id, const double cam[3][4], float t,
+                          int depth)
+{
+    const OSlot *s;
+    const GdlJoint *n, *o;
+    const Joint *on;
+    Joint *j;
+    double l[3][4];
+    int ni, oi;
+
+    if (!id || depth > 40)
+        return NULL;
+    s = oslot(id, JOINTS);
+    ni = s->newer, oi = s->older;
+    if (ni < 0)
+        return NULL;
+    j = &joints[ni];
+    if (j->state)
+        return j;
+    n = &newer->joint.a[ni];
+    on = joint(older, newer, n->parent, cam, t, depth + 1);
+    aff_load(l, n->on_parent);
+    aff_mul(j->is, on ? on->is : still, l);
+    o = oi >= 0 ? &older->joint.a[oi] : NULL;
+    if (!o || o->parent != n->parent || (on && on->state == 2)) {
+        memcpy(j->was, j->is, sizeof(j->was));
+        aff_mul(j->mid, on ? on->mid : still, l);
+        j->state = 2;
+        return j;
+    }
+    aff_load(l, o->on_parent);
+    aff_mul(j->was, on ? on->was : still, l);
+    half_way(j->mid, on, cam, j->was, j->is, t);
+    j->state = 1;
+    return j;
+}
+
+/* The draws of owner entry `own` of f: the first, and how many (its draws
+ * follow each other). */
+static int *own_first[2], *own_count[2];
+static size_t own_first_cap[2], own_count_cap[2];
+
+static int own_draws(int k, const Frame *f)
+{
+    size_t i;
+
+    if (!grow((void **)&own_first[k], &own_first_cap[k], f->own.n + 1, sizeof(int)) ||
+        !grow((void **)&own_count[k], &own_count_cap[k], f->own.n + 1, sizeof(int)))
+        return 0;
+    memset(own_count[k], 0, (f->own.n + 1) * sizeof(int));
+    for (i = 0; i < f->draw.n; i++)
+        if (f->draw.a[i].own && !own_count[k][f->draw.a[i].own - 1]++)
+            own_first[k][f->draw.a[i].own - 1] = (int)i;
+    return 1;
+}
+
+/* Whether older's entry x and newer's y are two pages of a book that blend:
+ * the same draws, corner for corner, their texture at the same places (or
+ * all of a draw's scrolled alike), and half way not squashed. mo and mn
+ * take each page's positions to the in-between place. Light (it writes no
+ * depth) is drawn with pictures that change page too, a portal's beams with
+ * the ring at their feet, and a picture has no half way: it doesn't blend. */
+static int pages(const Frame *older, int x, const Frame *newer, int y, const float mo[3][4], const float mn[3][4],
+                 float t)
+{
+    int k, v, c, e;
+    float all[2] = {0.0f, 0.0f}, half[2] = {0.0f, 0.0f}; /* edges along the strips, and across them */
+
+    if (own_count[0][x] != own_count[1][y])
+        return 0;
+    for (k = 0; k < own_count[1][y]; k++) {
+        const IDraw *a = &older->draw.a[own_first[0][x] + k], *b = &newer->draw.a[own_first[1][y] + k];
+        const GdlFvfLayout *l = &b->layout;
+        size_t stride = (size_t)l->stride;
+        const float *u0 = NULL, *w0 = NULL;
+        float pa[2][3], pb[2][3]; /* the corners one and two before */
+        if (a->nverts != b->nverts || a->nidx != b->nidx || a->gl_mode != b->gl_mode || l->rhw ||
+            memcmp(&a->layout, l, sizeof(*l)) != 0 ||
+            !newer->rs.a[b->rs + D3DRS_ZWRITEENABLE])
+            return 0;
+        for (v = 0; v < b->nverts; v++) {
+            const uint8_t *va = older->v.a + a->voff + (size_t)v * stride, *vb = newer->v.a + b->voff + (size_t)v * stride;
+            float qa[3], qb[3];
+            if (l->ntex) {
+                const float *u = (const float *)(va + l->tex_off[0]), *w = (const float *)(vb + l->tex_off[0]);
+                if (!v)
+                    u0 = u, w0 = w;
+                else if (fabsf((w[0] - w0[0]) - (u[0] - u0[0])) > 1e-3f || fabsf((w[1] - w0[1]) - (u[1] - u0[1])) > 1e-3f)
+                    return 0;
+            }
+            place_point(mo, (const float *)(va + l->pos_off), qa);
+            place_point(mn, (const float *)(vb + l->pos_off), qb);
+            for (e = 0; e < 2 && e < v; e++) { /* an edge: its length on each page and half way */
+                float ea = 0.0f, eb = 0.0f, em = 0.0f;
+                for (c = 0; c < 3; c++) {
+                    float da = qa[c] - pa[e][c], db = qb[c] - pb[e][c], dm = da + (db - da) * t;
+                    ea += da * da, eb += db * db, em += dm * dm;
+                }
+                all[e] += sqrtf(ea < eb ? ea : eb);
+                half[e] += sqrtf(em);
+            }
+            memcpy(pa[1], pa[0], sizeof(qa));
+            memcpy(pb[1], pb[0], sizeof(qb));
+            memcpy(pa[0], qa, sizeof(qa));
+            memcpy(pb[0], qb, sizeof(qb));
+        }
+    }
+    return half[0] >= BOOK * all[0] && half[1] >= BOOK * all[1];
+}
+
+/* ---- What the view left behind ----
+ *
+ * The game draws nothing that is outside the view. When the camera sweeps
+ * fast, a wall the older frame had at the screen's edge is outside the newer
+ * one's view, and half way, where it is still in it, nothing was drawn in its
+ * place: a black gap for one picture (LU #6). So the older frame's own draws
+ * of it are drawn again, put where the half-way camera sees them.
+ *
+ * Only what the game tells of (gdl_draw_left): an object that is there still
+ * and only outside the view. What died, was picked up or hidden isn't told of
+ * and stays gone. And only what stood still, solid and writing depth, so that
+ * the order it is drawn in doesn't matter. */
+#define LEFT_MOST 64
+
+static int left[LEFT_MOST], nleft; /* draws of the older frame */
+static float left_at[3][4];        /* from where they were seen to half way */
+static uint32_t left_u;            /* the newer frame's uniforms for what stands in the world */
+
+/* The sides of the screen p is past. */
+static unsigned past(const float *m, const float *p)
+{
+    float x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
+    float y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+    float w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+
+    return (w <= 0.0f) | (x <= -w) << 1 | (x >= w) << 2 | (y <= -w) << 3 | (y >= w) << 4;
+}
+
+/* Whether a draw in this state covers what is behind it. The game leaves
+ * blending on for its solid shapes too (a wall's alpha is 1), so what is
+ * see-through is told apart by when it is drawn (GdlOwner.through). */
+static int covers(const DWORD *rs)
+{
+    return rs[D3DRS_ZENABLE] && rs[D3DRS_ZWRITEENABLE] &&
+           (!rs[D3DRS_ALPHABLENDENABLE] ||
+            (rs[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA && rs[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA));
+}
+
+/* Whether the older frame's draw a can be drawn once more, as it was, and
+ * is on the screen half way. */
+static int left_fits(const Frame *older, const IDraw *a, const Frame *newer, const float *was_mvp)
+{
+    const DWORD *rs = older->rs.a + a->rs;
+    uint64_t state[3];
+    unsigned out = 31;
+    int i;
+
+    if (a->layout.rhw || !a->sig) /* or its texture is gone */
+        return 0;
+    if (!covers(rs))
+        return 0;
+    if (memcmp(older->u.a[a->u].mvp, was_mvp, sizeof(older->u.a[0].mvp)) != 0)
+        return 0; /* not seen as the rest of the world is */
+    for (i = 0; i < a->nverts && out; i++) {
+        float p[3];
+        place_point((const float(*)[4])left_at, (const float *)(older->v.a + a->voff + (size_t)i * (size_t)a->layout.stride +
+                                                              a->layout.pos_off), p);
+        out &= past(newer->u.a[left_u].mvp, p);
+    }
+    if (out)
+        return 0;
+    /* A texture that holds another picture by now would show that one. */
+    state[0] = hash_bytes(&older->key.a[a->key], sizeof(GdlShaderKey), 0xCBF29CE484222325ull);
+    state[1] = hash_bytes(rs, D3DRS_MAX * sizeof(DWORD), 0xCBF29CE484222325ull);
+    state[2] = hash_bytes(older->ts.a + a->ts, GDL_MAX_STAGES * D3DTSS_MAX * sizeof(DWORD), 0xCBF29CE484222325ull);
+    return mesh_of(older, a, state) == a->mesh;
+}
+
+/* After places, whose slots these are: next has the older frame's next entry
+ * of the same object; is: an object of the newer frame, was: of the older. */
+static void leave(const Frame *older, const Frame *newer, const int *next, const IOwner *was, const IOwner *is, float t)
+{
+    static int on = -1;
+    double cn[3][4], co[3][4], ch[3][4], inv[3][4], x[3][4];
+    size_t i;
+    int o, k;
+
+    if (on < 0) /* GDL_INTERP_EDGE=0: off, to compare */
+        on = !getenv("GDL_INTERP_EDGE") || atoi(getenv("GDL_INTERP_EDGE")) != 0;
+    if (!on)
+        return;
+    aff_load(cn, is->o.cam);
+    aff_load(co, was->o.cam);
+    if (!aff_inv(inv, co))
+        return;
+    aff_lerp(ch, co, cn, t);
+    aff_mul(x, ch, inv);
+    mat_store(left_at, x);
+    left_u = is->u;
+    for (i = 0; i < newer->joint.n; i++) {
+        const GdlJoint *j = &newer->joint.a[i];
+        const OSlot *s;
+        if (!j->left)
+            continue;
+        s = oslot(j->id, 0);
+        if (s->newer >= 0) /* drawn after all, in another view */
+            continue;
+        for (o = s->older; o >= 0; o = next[o]) {
+            const IOwner *a = &older->own.a[o];
+            if (a->moved > 0 || a->o.through || GDL_LOOSE(a->o.model) || a->o.model != j->left ||
+                memcmp(a->o.world, j->on_parent, sizeof(a->o.world)) != 0)
+                continue;
+            for (k = 0; k < own_count[0][o] && nleft < LEFT_MOST; k++) {
+                int d = own_first[0][o] + k;
+                if (older->draw.a[d].own == (uint32_t)o + 1 &&
+                    left_fits(older, &older->draw.a[d], newer, older->u.a[was->u].mvp))
+                    left[nleft++] = d;
+            }
+        }
+    }
+}
+
+/* Every object's in-between place, t of the way. */
+static void places(const Frame *older, Frame *newer, float t)
+{
+    size_t i, need = 64, far = 0, seen = 0;
+    const GdlOwner *before = NULL;
+    const IOwner *seen_before = NULL;
+    int view = -1; /* an object of the newer frame */
+    static int *link; /* the older frame's next entry for the same object */
+    static size_t link_cap;
+
+    places_ok = flats_ok = places_cut = nleft = 0;
+    if (!newer->own.n)
+        return;
+    while (need < (older->own.n + newer->own.n + older->joint.n + newer->joint.n) * 2 + 4)
+        need *= 2;
+    if (need > noslots) {
+        OSlot *n = (OSlot *)realloc(oslots, need * sizeof(*n));
+        if (!n)
+            return;
+        oslots = n;
+        noslots = need;
+    }
+    memset(oslots, 0, noslots * sizeof(*oslots));
+    if (!grow((void **)&place, &place_cap, newer->own.n, sizeof(Place)) ||
+        !grow((void **)&joints, &joints_cap, newer->joint.n + 1, sizeof(Joint)) ||
+        !grow((void **)&link, &link_cap, older->own.n + 1, sizeof(int)) || !own_draws(0, older) ||
+        !own_draws(1, newer))
+        return;
+    for (i = older->own.n; i-- > 0;) { /* backwards: each chain in the frame's order */
+        OSlot *s = oslot(older->own.a[i].o.id, 0);
+        link[i] = s->older;
+        s->older = (int)i;
+    }
+    for (i = 0; i < older->joint.n; i++)
+        if (!older->joint.a[i].left)
+            oslot(older->joint.a[i].id, JOINTS)->older = (int)i;
+    for (i = 0; i < newer->joint.n; i++) {
+        if (!newer->joint.a[i].left)
+            oslot(newer->joint.a[i].id, JOINTS)->newer = (int)i;
+        joints[i].state = 0;
+    }
+    for (i = 0; i < older->own.n && !before; i++) /* the camera is every object's */
+        if (!GDL_LOOSE(older->own.a[i].o.model))
+            seen_before = &older->own.a[i], before = &seen_before->o;
+    for (i = 0; i < newer->own.n; i++) {
+        const GdlOwner *b = &newer->own.a[i].o, *a;
+        OSlot *s = oslot(b->id, 0);
+        const Joint *on;
+        double cn[3][4], co[3][4], ch[3][4], wn[3][4], wo[3][4], wh[3][4], k[3][4], inv[3][4], m[3][4], x[3][4];
+        int was = s->older, leapt = 0;
+        s->newer = (int)i;
+        if (was >= 0 && link[was] >= 0)
+            s->older = link[was]; /* drawn more than once: in turn */
+        a = was >= 0 ? &older->own.a[was].o : NULL;
+        place[i].kept = a != NULL;
+        if (GDL_LOOSE(b->model)) {
+            place[i].ok = a && own_count[0][was] == own_count[1][i] ? 3 : 0;
+            place[i].shift = a ? own_first[0][was] - own_first[1][i] : 0;
+            if (b->model == GDL_FLAT || place[i].ok)
+                continue;
+            /* A particle born since: with what gave it off, half way too. */
+            aff_load(cn, b->cam);
+            aff_load(co, before ? before->cam : b->cam);
+            aff_lerp(ch, co, cn, t);
+            if (!aff_inv(inv, cn))
+                continue;
+            on = joint(older, newer, b->parent, cn, t, 0);
+            if (on && aff_inv(m, on->is)) {
+                aff_mul(x, on->mid, m);
+                aff_mul(k, ch, x);
+            } else {
+                memcpy(k, ch, sizeof(k));
+            }
+            aff_mul(x, k, inv);
+            mat_store(place[i].m, x);
+            place[i].ok = 4;
+            continue;
+        }
+        view = (int)i;
+        aff_load(cn, b->cam);
+        aff_load(wn, b->world);
+        aff_mul(k, cn, wn);
+        place[i].ok = aff_inv(inv, k);
+        if (!place[i].ok)
+            continue;
+        aff_load(co, a ? a->cam : before ? before->cam : b->cam);
+        aff_lerp(ch, co, cn, t);
+        on = joint(older, newer, b->parent, cn, t, 0);
+        if (a) {
+            float dx = b->world[0][3] - a->world[0][3], dy = b->world[1][3] - a->world[1][3];
+            float dz = b->world[2][3] - a->world[2][3], d2 = dx * dx + dy * dy + dz * dz;
+            leapt = older->own.a[was].moved == 0 && d2 > LEAP * LEAP;
+            newer->own.a[i].moved = older->own.a[was].moved > 0 || d2 > 0.0f;
+        }
+        if (leapt) {
+            memcpy(wh, wn, sizeof(wh));
+        } else if (a && a->parent == b->parent) {
+            aff_load(wo, a->world);
+            half_way(wh, on, cn, wo, wn, t);
+        } else if (on && aff_inv(m, on->is)) { /* new: with what carries it */
+            aff_mul(x, m, wn);
+            aff_mul(wh, on->mid, x);
+        } else {
+            memcpy(wh, wn, sizeof(wh));
+        }
+        aff_mul(m, ch, wh);
+        aff_mul(x, m, inv);
+        mat_store(place[i].m, x);
+        if (a && a->model != b->model) {
+            aff_load(wo, a->world);
+            aff_mul(k, co, wo);
+            if (!aff_inv(inv, k))
+                continue;
+            aff_mul(x, m, inv);
+            mat_store(place[i].old, x);
+            if (pages(older, was, newer, (int)i, (const float(*)[4])place[i].old, (const float(*)[4])place[i].m, t)) {
+                place[i].ok = 2;
+                place[i].shift = own_first[0][was] - own_first[1][i];
+            }
+        }
+    }
+    flats_ok = 1;
+    if (view < 0)
+        return;
+    { /* What nobody owns (a flame, sparks) and nothing in the older frame
+         matches: only the camera's half step is known, so it takes that. */
+        double cn[3][4], co[3][4], ch[3][4], inv[3][4], x[3][4];
+        aff_load(cn, newer->own.a[view].o.cam);
+        aff_load(co, before ? before->cam : newer->own.a[view].o.cam);
+        aff_lerp(ch, co, cn, t);
+        if (aff_inv(inv, cn))
+            aff_mul(x, ch, inv);
+        else
+            memcpy(x, still, sizeof(x));
+        mat_store(cam_step, x);
+    }
+    /* A cut: most of it would come from further than the camera pans. The
+     * matching by likeness mustn't have it either: it finds a partner for
+     * some pieces and none for the ground next to them. */
+    for (i = 0; i < newer->draw.n; i++) {
+        const IDraw *b = &newer->draw.a[i];
+        float p[3], ax, ay, bx, by;
+        if (!b->own || !place[b->own - 1].ok || place[b->own - 1].ok >= 3)
+            continue;
+        place_point((const float(*)[4])place[b->own - 1].m, b->c, p);
+        if (!project(&newer->u.a[b->u], p, &ax, &ay) || !project(&newer->u.a[b->u], b->c, &bx, &by))
+            continue;
+        seen++;
+        far += (bx - ax) * (bx - ax) + (by - ay) * (by - ay) >= 0.2f * 0.2f; /* half the way: 0.4 in all */
+    }
+    if (far * 2 > seen) {
+        places_cut = 1;
+        return;
+    }
+    places_ok = 1;
+    if (before)
+        leave(older, newer, link, seen_before, &newer->own.a[view], t);
 }
 
 /* ---- Drawing the in-between frame ---- */
@@ -833,6 +1561,31 @@ static int same_uv(const Frame *older, const IDraw *a, const Frame *newer, const
                    newer->v.a + b->voff + (size_t)i * stride + b->layout.tex_off[0], 8) != 0)
             return 0;
     return 1;
+}
+
+/* same_uv of newer draw i and its pair, kept: the checks below each ask it,
+ * and reading both frames' vertices again every time is slow on a Switch in
+ * the Tower (7,000 draws). Kept with the pair it was asked of, as the checks
+ * change pairs; pair_uv_reset forgets the last picture's. */
+static int *uv_pair; /* the pair it was asked of, -1 none */
+static unsigned char *uv_same;
+static size_t uv_pair_cap, uv_same_cap;
+
+static int pair_uv_reset(size_t n)
+{
+    if (!grow((void **)&uv_pair, &uv_pair_cap, n + 1, sizeof(int)) || !grow((void **)&uv_same, &uv_same_cap, n + 1, 1))
+        return 0;
+    memset(uv_pair, 0xFF, (n + 1) * sizeof(int));
+    return 1;
+}
+
+static int pair_uv(const Frame *older, const Frame *newer, size_t i)
+{
+    if (uv_pair[i] != pair_of[i]) {
+        uv_same[i] = (unsigned char)same_uv(older, &older->draw.a[pair_of[i]], newer, &newer->draw.a[i]);
+        uv_pair[i] = pair_of[i];
+    }
+    return uv_same[i];
 }
 
 /* Under a fifth of the screen apart (clip units span 2). */
@@ -900,8 +1653,18 @@ static float median(float *x, int n)
 /* blend's by-vertex part: out holds b's own vertices; returns how many
  * moved. Only the thread that blends calls it (the helper's, or the render
  * thread's), so its buffers are its own. */
+static int flat(const Frame *f, const IDraw *b);
+
+static void with_camera(const IDraw *b, uint8_t *v)
+{
+    float *p = (float *)(v + b->layout.pos_off);
+
+    place_point((const float(*)[4])cam_step, p, p);
+}
+
 static int blend_by_vertex(const Frame *older, const Frame *newer, const IDraw *b, float t, uint8_t *out)
 {
+    int world = places_ok && !b->own && !flat(newer, b);
     static const uint8_t **match;
     static float *d, *tmp;
     static size_t match_cap, d_cap, tmp_cap;
@@ -946,8 +1709,11 @@ static int blend_by_vertex(const Frame *older, const Frame *newer, const IDraw *
         e[3] = ax - bx, e[4] = ay - by;
         n++;
     }
-    if (!n)
-        return 0;
+    if (!n) {
+        for (i = 0; world && i < nv; i++)
+            with_camera(b, out + (size_t)i * stride);
+        return world;
+    }
     for (c = 0; c < 5; c++) {
         for (i = 0; i < nv; i++)
             tmp[i] = d[5 * i + c];
@@ -959,8 +1725,11 @@ static int blend_by_vertex(const Frame *older, const Frame *newer, const IDraw *
     for (i = 0; i < nv; i++) {
         uint8_t *v = out + (size_t)i * stride;
         const float *e = d + 5 * i;
-        if (!match[i])
+        if (!match[i]) {
+            if (world)
+                with_camera(b, v);
             continue;
+        }
         if ((e[3] - med[3]) * (e[3] - med[3]) + (e[4] - med[4]) * (e[4] - med[4]) > lim) {
             float *p = (float *)(v + l->pos_off);
             p[0] += (1.0f - t) * med[0];
@@ -1004,6 +1773,78 @@ static int swung(const float *a, const float *b)
     return ab < 0.0f || ab * ab < SWING * SWING * aa * bb;
 }
 
+/* The scene's own move, for scene_check: from the older frame's place x to the
+ * newer's, r x + t. */
+typedef struct Rigid {
+    float r[3][3], t[3];
+} Rigid;
+
+static void rigid_apply(const Rigid *m, const float *p, float *o)
+{
+    int i;
+
+    for (i = 0; i < 3; i++)
+        o[i] = m->r[i][0] * p[0] + m->r[i][1] * p[1] + m->r[i][2] * p[2] + m->t[i];
+}
+
+/* Whether m carries a to b: within a 200th of b's distance from the eye
+ * (the origin), about a pixel of the game's 480 lines. */
+static int rigid_fits(const Rigid *m, const float *a, const float *b)
+{
+    float o[3];
+
+    rigid_apply(m, a, o);
+    return dist2(o, b) < 2.5e-5f * (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]) + 1e-6f;
+}
+
+/* Where the scene's move had p in the older frame. */
+static void rigid_undo(const Rigid *m, const float *p, float *o)
+{
+    float x = p[0] - m->t[0], y = p[1] - m->t[1], z = p[2] - m->t[2];
+    int i;
+
+    for (i = 0; i < 3; i++)
+        o[i] = m->r[0][i] * x + m->r[1][i] * y + m->r[2][i] * z;
+}
+
+/* Per newer draw: a still piece of the scene, which only the camera's own
+ * move carried from its older place, every vertex of it (scene_check): 1
+ * from its pair's vertices, 2 from those scene_vertex finds. */
+static unsigned char *scene_ok;
+static size_t scene_cap;
+static Rigid scene_move;
+
+/* Room for this picture's draws in pair_of, scene_ok and scroll_ok, and none
+ * marked yet: before the pairing and the checks, which all ask with_scene.
+ * pair_check_flat comes before scene_check, and read the last picture's
+ * marks, past their end when this one had more draws (a crash on a Switch). */
+static int marks_reset(size_t n)
+{
+    if (!grow((void **)&pair_of, &pair_cap, n + 1, sizeof(int)) ||
+        !grow((void **)&scene_ok, &scene_cap, n + 1, 1) || !grow((void **)&scroll_ok, &scroll_cap, n + 1, 1))
+        return 0;
+    memset(scene_ok, 0, n + 1);
+    memset(scroll_ok, 0, n + 1);
+    return 1;
+}
+
+static int with_scene(const Frame *newer, const IDraw *b)
+{
+    return scene_ok[b - newer->draw.a];
+}
+
+/* The older vertex the scene's move brought to vertex p of draw b, or NULL. */
+static const uint8_t *scene_vertex(const Frame *older, const IDraw *b, const uint8_t *p)
+{
+    const GdlFvfLayout *l = &b->layout;
+    const uint8_t *q;
+    float o[3];
+
+    rigid_undo(&scene_move, (const float *)(p + l->pos_off), o);
+    q = vlookup_at(older, b->mesh, l, p, o);
+    return q && rigid_fits(&scene_move, (const float *)(q + l->pos_off), (const float *)(p + l->pos_off)) ? q : NULL;
+}
+
 static int scrolled_pair(const Frame *older, const IDraw *a, const Frame *newer, const IDraw *b)
 {
     const GdlFvfLayout *l = &b->layout;
@@ -1033,6 +1874,26 @@ static int scrolled_pair(const Frame *older, const IDraw *a, const Frame *newer,
     return 1;
 }
 
+/* Which corner of the older picture on the screen shows what corner i of
+ * the newer one does, or -1: it shows something else now. The game lists
+ * the corners of one picture in two orders (DrawBlit's two ways): by their
+ * numbers alone the panel's frame was folded to a line, and gone, on each
+ * new screen (LU #6). */
+static int corner_of(const Frame *older, const IDraw *q, const Frame *newer, const IDraw *b, int i)
+{
+    const GdlFvfLayout *l = &b->layout;
+    size_t stride = (size_t)l->stride;
+    const uint8_t *uv = newer->v.a + b->voff + l->tex_off[0], *was = older->v.a + q->voff + l->tex_off[0];
+    int k;
+
+    if (!l->ntex || memcmp(was + (size_t)i * stride, uv + (size_t)i * stride, 8) == 0)
+        return i;
+    for (k = 0; k < q->nverts; k++)
+        if (memcmp(was + (size_t)k * stride, uv + (size_t)i * stride, 8) == 0)
+            return k;
+    return -1;
+}
+
 /* The vertices to draw for the newer draw b: blended with its pair a (an
  * older draw, or -1) when they are the same vertices, else vertex by
  * vertex through vlookup (blend_by_vertex), else b's own. *how: 0, 1
@@ -1046,7 +1907,70 @@ static const uint8_t *vertices_between(const Frame *older, int a, const Frame *n
     int i;
 
     *how = 0;
-    if (!out || a == -2) /* pair_check_flat */
+    if (!out)
+        return own;
+    if (flats_ok && b->own && GDL_LOOSE(newer->own.a[b->own - 1].o.model)) {
+        const Place *p = &place[b->own - 1];
+        if (newer->own.a[b->own - 1].o.model == GDL_PARTICLE && !places_ok)
+            return own;
+        if (p->ok == 4) { /* it still faces the camera: only its middle moves */
+            float c[3];
+            place_point((const float(*)[4])p->m, b->c, c);
+            memcpy(out, own, b->vbytes);
+            for (i = 0; i < b->nverts; i++) {
+                float *v = (float *)(out + (size_t)i * stride + l->pos_off);
+                v[0] += c[0] - b->c[0], v[1] += c[1] - b->c[1], v[2] += c[2] - b->c[2];
+            }
+            *how = 1;
+            return out;
+        }
+        const IDraw *q = p->ok ? &older->draw.a[(b - newer->draw.a) + p->shift] : NULL;
+        if (!q || q->nverts != b->nverts || memcmp(&q->layout, l, sizeof(*l)) != 0)
+            return own;
+        int on_screen = newer->own.a[b->own - 1].o.model == GDL_FLAT;
+        if (on_screen && q->tex[0] != b->tex[0])
+            return own;
+        memcpy(out, own, b->vbytes);
+        for (i = 0; i < b->nverts; i++) {
+            int k = on_screen ? corner_of(older, q, newer, b, i) : i;
+            if (k < 0)
+                return own;
+            lerp_vertex(out + (size_t)i * stride, older->v.a + q->voff + (size_t)k * stride, l, t);
+        }
+        *how = 1;
+        return out;
+    }
+    if (places_ok && b->own && place[b->own - 1].ok && !l->rhw) {
+        const Place *p = &place[b->own - 1];
+        const uint8_t *old = p->ok == 2 ? older->v.a + older->draw.a[(b - newer->draw.a) + p->shift].voff : NULL;
+        memcpy(out, own, b->vbytes);
+        for (i = 0; i < b->nverts; i++) {
+            float *v = (float *)(out + (size_t)i * stride + l->pos_off), q[3];
+            place_point((const float(*)[4])p->m, v, v);
+            if (old) {
+                place_point((const float(*)[4])p->old, (const float *)(old + (size_t)i * stride + l->pos_off), q);
+                v[0] = q[0] + (v[0] - q[0]) * t, v[1] = q[1] + (v[1] - q[1]) * t, v[2] = q[2] + (v[2] - q[2]) * t;
+            }
+        }
+        *how = 1;
+        return out;
+    }
+    if (places_cut && !l->rhw && !flat(newer, b))
+        return own;
+    if (with_scene(newer, b)) {
+        memcpy(out, own, b->vbytes);
+        for (i = 0; i < b->nverts; i++) {
+            uint8_t *v = out + (size_t)i * stride;
+            const uint8_t *q = scene_ok[b - newer->draw.a] == 1
+                                   ? older->v.a + older->draw.a[a].voff + (size_t)i * stride
+                                   : scene_vertex(older, b, v);
+            if (q)
+                lerp_vertex(v, q, l, t);
+        }
+        *how = 1;
+        return out;
+    }
+    if (a == -2) /* pair_check_flat */
         return own;
     if (a >= 0 && close_enough(newer, &older->draw.a[a], b) && same_uv(older, &older->draw.a[a], newer, b)) {
         memcpy(out, own, b->vbytes);
@@ -1055,7 +1979,7 @@ static const uint8_t *vertices_between(const Frame *older, int a, const Frame *n
         *how = 1;
         return out;
     }
-    if (a >= 0 && scroll_ok && scroll_ok[b - newer->draw.a]) {
+    if (a >= 0 && scroll_ok[b - newer->draw.a]) {
         memcpy(out, own, b->vbytes);
         for (i = 0; i < b->nverts; i++)
             lerp_vertex(out + (size_t)i * stride, older->v.a + older->draw.a[a].voff + (size_t)i * stride, l, t);
@@ -1307,9 +2231,17 @@ static int motion(const Frame *older, const Frame *newer, size_t i, float *dx, f
     float sx = 0.0f, sy = 0.0f, ax, ay, bx, by;
     int v, n = 0;
 
+    if (with_scene(newer, b)) {
+        float o[3];
+        rigid_undo(&scene_move, b->c, o);
+        if (!project(u, o, &ax, &ay) || !project(u, b->c, &bx, &by))
+            return 0;
+        *dx = bx - ax, *dy = by - ay;
+        return 1;
+    }
     if (pair_of[i] >= 0) {
         const IDraw *a = &older->draw.a[pair_of[i]];
-        if (close_enough(newer, a, b) && same_uv(older, a, newer, b)) {
+        if (close_enough(newer, a, b) && pair_uv(older, newer, i)) {
             if (l->rhw) {
                 *dx = b->c[0] - a->c[0], *dy = b->c[1] - a->c[1];
                 return 1;
@@ -1355,7 +2287,7 @@ static void pair_check_flat(const Frame *older, const Frame *newer)
         float px = b->layout.rhw ? 1.0f : 2.0f / 480.0f, dx, dy;
         int side, found = 0, agree = 0;
         float d2;
-        if (!flat(newer, b) || !motion(older, newer, i, &dx, &dy) ||
+        if (b->known || !flat(newer, b) || !motion(older, newer, i, &dx, &dy) ||
             (d2 = dx * dx + dy * dy) < FLAT_JUMP * FLAT_JUMP * px * px)
             continue;
         for (side = -1; side <= 1 && !agree; side += 2) {
@@ -1368,7 +2300,7 @@ static void pair_check_flat(const Frame *older, const Frame *newer)
                     break;
                 k += (size_t)side;
                 r = &newer->draw.a[k];
-                if (r->tex[0] != b->tex[0] || r->key != b->key || r->layout.rhw != b->layout.rhw || !flat(newer, r))
+                if (r->tex[0] != b->tex[0] || r->key != b->key || r->layout.rhw != b->layout.rhw || r->known || !flat(newer, r))
                     continue;
                 found = 1;
                 if (motion(older, newer, k, &ex, &ey) &&
@@ -1395,6 +2327,165 @@ static int several(const Frame *older, uint64_t sig)
     return k->head[0] >= 0 && older->draw.a[k->head[0]].next >= 0;
 }
 
+/* An orthonormal frame on three points, as rows; 0 when they are too near
+ * a line, or each other, to turn anything by. */
+static int point_frame(const float *a, const float *b, const float *c, float f[3][3])
+{
+    float n;
+    int i;
+
+    for (i = 0; i < 3; i++)
+        f[0][i] = b[i] - a[i], f[1][i] = c[i] - a[i];
+    n = sqrtf(f[0][0] * f[0][0] + f[0][1] * f[0][1] + f[0][2] * f[0][2]);
+    if (n < 1.0f)
+        return 0;
+    for (i = 0; i < 3; i++)
+        f[0][i] /= n;
+    n = f[1][0] * f[0][0] + f[1][1] * f[0][1] + f[1][2] * f[0][2];
+    for (i = 0; i < 3; i++)
+        f[1][i] -= n * f[0][i];
+    n = sqrtf(f[1][0] * f[1][0] + f[1][1] * f[1][1] + f[1][2] * f[1][2]);
+    if (n < 1.0f)
+        return 0;
+    for (i = 0; i < 3; i++)
+        f[1][i] /= n;
+    f[2][0] = f[0][1] * f[1][2] - f[0][2] * f[1][1];
+    f[2][1] = f[0][2] * f[1][0] - f[0][0] * f[1][2];
+    f[2][2] = f[0][0] * f[1][1] - f[0][1] * f[1][0];
+    return 1;
+}
+
+/* The game transforms its vertices itself, so a camera move carries every
+ * still piece of the level by one turn and shift. On the screen that is no
+ * one move: as the camera zooms in, the pieces at the edges move out, each
+ * its own way, and pair_check_whole took them for wrong pairs. They were
+ * drawn where the newer frame has them, beside neighbours blended half
+ * way: black gaps in A1's floor and walls every other picture (LU #6, an
+ * AYN Odin 2). The turn and shift that carries the most whole pairs'
+ * centres is the camera's (three pairs give one; SCENE_TRIES threes, the
+ * same ones every time), if it carries SCENE_MIN of them and a quarter. A
+ * draw is with the scene when the move carries every vertex of it from one
+ * the older frame had, its pair's or the same texture coordinates' there,
+ * and it then blends with those, so pieces that meet still meet.
+ * A camera that jumps (most of the scene further than close_enough) is a
+ * cut, and nothing blends by it. Looked for only when a pair moves far
+ * enough for the checks to drop it. GDL_INTERP_SCENE=0 turns it off, to
+ * see the difference. */
+#define SCENE_TRIES 64
+#define SCENE_MIN 12
+
+typedef struct Centres { /* a whole pair's, older and newer */
+    float a[3], b[3];
+} Centres;
+
+static void scene_check(const Frame *older, const Frame *newer)
+{
+    static int *pick, *order;
+    static Centres *cen;
+    static size_t pick_cap, order_cap, cen_cap;
+    size_t i, n = newer->draw.n;
+    int m = 0, far_ = 0, best = 0, k, j, v;
+    static int on = -1;
+    uint32_t seed = 1;
+    Rigid s, top;
+
+    if (on < 0)
+        on = !getenv("GDL_INTERP_SCENE") || atoi(getenv("GDL_INTERP_SCENE")) != 0;
+
+    if (!on || !vguard() || !grow((void **)&pick, &pick_cap, n + 1, sizeof(int)))
+        return;
+    for (i = 0; i < n; i++) {
+        const IDraw *b = &newer->draw.a[i], *a;
+        const GdlUniforms *u = &newer->u.a[b->u];
+        float ax, ay, bx, by;
+        if (pair_of[i] < 0 || b->nverts <= 0 || flat(newer, b))
+            continue;
+        a = &older->draw.a[pair_of[i]];
+        if (!pair_uv(older, newer, i))
+            continue;
+        pick[m++] = (int)i;
+        if (!project(u, a->c, &ax, &ay) || !project(u, b->c, &bx, &by) ||
+            (ax - bx) * (ax - bx) + (ay - by) * (ay - by) >= VMATCH * VMATCH)
+            far_ = 1;
+    }
+    if (!far_ || m < SCENE_MIN || !grow((void **)&order, &order_cap, (size_t)m, sizeof(int)) ||
+        !grow((void **)&cen, &cen_cap, (size_t)m, sizeof(*cen)))
+        return;
+    for (j = 0; j < m; j++) {
+        const float *a = older->draw.a[pair_of[pick[j]]].c, *b = newer->draw.a[pick[j]].c;
+        memcpy(cen[j].a, a, sizeof cen[j].a);
+        memcpy(cen[j].b, b, sizeof cen[j].b);
+        order[j] = j;
+    }
+    for (k = 0; k < SCENE_TRIES; k++) {
+        const float *a[3], *b[3];
+        float fa[3][3], fb[3][3];
+        int x, y, z, miss = 0;
+        for (j = 0; j < 3; j++) {
+            const Centres *d;
+            seed = seed * 1664525u + 1013904223u;
+            d = &cen[(seed >> 8) % (uint32_t)m];
+            a[j] = d->a;
+            b[j] = d->b;
+        }
+        if (!point_frame(a[0], a[1], a[2], fa) || !point_frame(b[0], b[1], b[2], fb))
+            continue;
+        for (x = 0; x < 3; x++)
+            for (y = 0; y < 3; y++)
+                for (s.r[x][y] = 0.0f, z = 0; z < 3; z++)
+                    s.r[x][y] += fb[z][x] * fa[z][y];
+        for (x = 0; x < 3; x++)
+            s.t[x] = b[0][x] - (s.r[x][0] * a[0][0] + s.r[x][1] * a[0][1] + s.r[x][2] * a[0][2]);
+        if (!rigid_fits(&s, a[1], b[1]) || !rigid_fits(&s, a[2], b[2]))
+            continue;
+        /* Counted only as far as it can still carry more than the best: the
+         * pieces the last tries missed come first, and most tries find the
+         * same move again and miss the same ones. */
+        for (j = 0; j < m && miss < m - best; j++) {
+            int d = order[j];
+            if (!rigid_fits(&s, cen[d].a, cen[d].b))
+                order[j] = order[miss], order[miss++] = d;
+        }
+        if (m - miss > best)
+            best = m - miss, top = s;
+    }
+    if (debug >= 4)
+        fprintf(stderr, "gdl: interp scene: %d of %d whole pairs move with the camera\n", best, m);
+    if (best < SCENE_MIN || best * 4 < m)
+        return;
+    for (j = 0, k = 0; j < m; j++) {
+        const IDraw *a = &older->draw.a[pair_of[pick[j]]], *b = &newer->draw.a[pick[j]];
+        if (rigid_fits(&top, a->c, b->c))
+            k += close_enough(newer, a, b);
+    }
+    if (k * 2 < best)
+        return;
+    scene_move = top;
+    for (i = 0; i < n; i++) {
+        const IDraw *b = &newer->draw.a[i], *a = pair_of[i] >= 0 ? &older->draw.a[pair_of[i]] : NULL;
+        const GdlFvfLayout *l = &b->layout;
+        size_t stride = (size_t)l->stride;
+        if (b->known || b->nverts <= 0 || flat(newer, b))
+            continue;
+        /* Its pair's vertices, whatever its texture does (it may scroll). */
+        if (a && a->nverts == b->nverts && a->layout.stride == l->stride && a->layout.pos_off == l->pos_off) {
+            for (v = 0; v < b->nverts; v++)
+                if (!rigid_fits(&top, (const float *)(older->v.a + a->voff + (size_t)v * stride + l->pos_off),
+                                (const float *)(newer->v.a + b->voff + (size_t)v * stride + l->pos_off)))
+                    break;
+            scene_ok[i] = v == b->nverts;
+        }
+        if (scene_ok[i] || !l->ntex || !vtable_ok)
+            continue;
+        /* Paired with another piece like it, or with none: its vertices
+         * where the scene's move had them. */
+        for (v = 0; v < b->nverts; v++)
+            if (!scene_vertex(older, b, newer->v.a + b->voff + (size_t)v * stride))
+                break;
+        scene_ok[i] = v == b->nverts ? 2 : 0;
+    }
+}
+
 /* Whole pairs that moved: where the game draws the same piece more than
  * once (a grunt's shoulder plate on each grunt), a piece whose own older
  * draw had another signature (the grunt in its hit flash) or wasn't drawn
@@ -1408,7 +2499,9 @@ static int several(const Frame *older, uint64_t sig)
  *  - like pair_check_flat, the nearest draw with its texture and key
  *    before or after it (the same model's next piece) would move another
  *    way (by more than a quarter of its move, and VSTRAY).
- * With blend_by_vertex's checks, GDL_INTERP_VGUARD=0 turns it off. */
+ * A piece the camera's own move carries there (scene_check) stays as it
+ * is: a zoom moves the pieces at the edges off the median, each its own
+ * way. With blend_by_vertex's checks, GDL_INTERP_VGUARD=0 turns it off. */
 static void pair_check_whole(const Frame *older, const Frame *newer)
 {
     static int *drop;
@@ -1428,7 +2521,7 @@ static void pair_check_whole(const Frame *older, const Frame *newer)
         if (pair_of[i] < 0 || flat(newer, b))
             continue;
         a = &older->draw.a[pair_of[i]];
-        if (close_enough(newer, a, b) && same_uv(older, a, newer, b) && motion(older, newer, i, &dx, &dy))
+        if (close_enough(newer, a, b) && pair_uv(older, newer, i) && motion(older, newer, i, &dx, &dy))
             mx[m] = dx, my[m++] = dy;
     }
     if (m) {
@@ -1442,7 +2535,7 @@ static void pair_check_whole(const Frame *older, const Frame *newer)
         if (pair_of[i] < 0 || flat(newer, b))
             continue;
         a = &older->draw.a[pair_of[i]];
-        if (!close_enough(newer, a, b) || !same_uv(older, a, newer, b) || !motion(older, newer, i, &dx, &dy) ||
+        if (with_scene(newer, b) || !close_enough(newer, a, b) || !pair_uv(older, newer, i) || !motion(older, newer, i, &dx, &dy) ||
             (d2 = dx * dx + dy * dy) < VMATCH * VMATCH)
             continue;
         if ((dx - sx) * (dx - sx) + (dy - sy) * (dy - sy) >= VMATCH * VMATCH && several(older, b->sig)) {
@@ -1462,7 +2555,7 @@ static void pair_check_whole(const Frame *older, const Frame *newer)
                     break;
                 k += (size_t)side;
                 r = &newer->draw.a[k];
-                if (r->tex[0] != b->tex[0] || r->key != b->key || flat(newer, r))
+                if (r->tex[0] != b->tex[0] || r->key != b->key || r->known || flat(newer, r))
                     continue;
                 found = 1;
                 if (motion(older, newer, k, &ex, &ey) &&
@@ -1480,6 +2573,220 @@ static void pair_check_whole(const Frame *older, const Frame *newer)
     while (n)
         pair_of[drop[--n]] = -2;
 }
+
+/* Whole pairs that turned too far. Half way between two places each vertex
+ * is on the straight line between them, which is close to the arc for a
+ * small turn; but a piece turned half round passes through its own middle.
+ * The light over the Tower's portals is a cylinder that spins, and where
+ * its animation starts again it turns about 145 degrees in a frame: the
+ * picture between had it squeezed to a third of its width (LU #6). A piece
+ * whose edges across the strip (a vertex to the next but one: along a
+ * cylinder's rim, where the edges up its side don't change) would shrink
+ * under TURN of their length in both frames, a turn past 90 degrees, is
+ * drawn as the newer frame has it. GDL_INTERP_TURN=0 turns it off. */
+#define TURN 0.7071f
+
+/* How long the edges across the strip are half way between older draw a and
+ * newer draw b, next to the shorter of the two frames'; 1 as soon as none
+ * can come under `least` (no square roots: most pieces hardly turn). */
+static float turn_shrink(const Frame *older, const IDraw *a, const Frame *newer, const IDraw *b, float least)
+{
+    size_t stride = (size_t)b->layout.stride;
+    const uint8_t *pa = older->v.a + a->voff + b->layout.pos_off, *pb = newer->v.a + b->voff + b->layout.pos_off;
+    float la = 0.0f, lb = 0.0f, lm = 0.0f, least2 = least * least;
+    int pass, v, c;
+
+    for (pass = 0; pass < 2; pass++) {
+        for (v = 2; v < b->nverts; v++) {
+            const float *a0 = (const float *)(pa + (size_t)(v - 2) * stride), *a1 = (const float *)(pa + (size_t)v * stride);
+            const float *b0 = (const float *)(pb + (size_t)(v - 2) * stride), *b1 = (const float *)(pb + (size_t)v * stride);
+            float ea = 0.0f, eb = 0.0f, em = 0.0f;
+            for (c = 0; c < 3; c++) {
+                float x = a1[c] - a0[c], y = b1[c] - b0[c], m = 0.5f * (x + y);
+                ea += x * x, eb += y * y, em += m * m;
+            }
+            if (!pass) {
+                if (em < least2 * ea)
+                    break;
+            } else {
+                la += sqrtf(ea), lb += sqrtf(eb), lm += sqrtf(em);
+            }
+        }
+        if (!pass && v >= b->nverts)
+            return 1.0f;
+    }
+    la = SDL_min(la, lb);
+    return la > 0.0f ? lm / la : 1.0f;
+}
+
+/* Pieces that spin where they are: the Tower's portal swirl (four slices,
+ * drawn one after the other) and the light over it (one cylinder). Nothing
+ * hides their shrinking, as a swung sword's own travel does, and their
+ * animations skip ahead: the swirl turns 18 degrees in most frames, 36 or
+ * 54 in some, the light 46. At 54 the swirl shrank by a ninth, and one of
+ * its slices, moved past VMATCH, was drawn as the newer frame has it with
+ * the other three blended: a gap in the disc (LU #6). So a run of draws
+ * alike that turns about its own middle is drawn whole as the newer frame
+ * has it when half way it would shrink under SPIN (a turn past 40 degrees,
+ * a sixteenth), or when any one of the run isn't blended. */
+#define SPIN 0.94f
+#define SPIN_EACH 5   /* vertices in each draw, and in the run: fewer is */
+#define SPIN_VERTS 12 /* a scrap of a character's strips */
+#define SPIN_STILL 0.997f /* a turn under 9 degrees: not spinning */
+
+/* Whether the run of draws i..end-1, paired as in `was`, turns about its
+ * own middle; its worst shrink in *shrink. */
+static int spins(const Frame *older, const Frame *newer, const int *was, size_t i, size_t end, float *shrink)
+{
+    float ca[3] = {0, 0, 0}, cb[3] = {0, 0, 0}, r2 = 0.0f, lo = 2.0f, hi = 0.0f;
+    size_t k;
+    int n = 0, v, c;
+
+    for (k = i; k < end; k++) {
+        const IDraw *b = &newer->draw.a[k], *a;
+        float m;
+        if (was[k] < 0)
+            continue;
+        a = &older->draw.a[was[k]];
+        if (a->nverts != b->nverts || !same_uv(older, a, newer, b))
+            continue;
+        m = turn_shrink(older, a, newer, b, 2.0f);
+        lo = SDL_min(lo, m), hi = SDL_max(hi, m);
+        for (v = 0; v < b->nverts; v++) {
+            const float *p = (const float *)(older->v.a + a->voff + (size_t)v * b->layout.stride + b->layout.pos_off);
+            const float *q = (const float *)(newer->v.a + b->voff + (size_t)v * b->layout.stride + b->layout.pos_off);
+            for (c = 0; c < 3; c++)
+                ca[c] += p[c], cb[c] += q[c];
+        }
+        n += b->nverts;
+    }
+    if (n < SPIN_VERTS || lo >= SPIN_STILL || hi - lo > 0.05f)
+        return 0;
+    for (c = 0; c < 3; c++)
+        ca[c] /= (float)n, cb[c] /= (float)n;
+    for (k = i; k < end; k++)
+        for (v = 0; v < newer->draw.a[k].nverts; v++)
+            r2 += dist2((const float *)(newer->v.a + newer->draw.a[k].voff +
+                                        (size_t)v * newer->draw.a[k].layout.stride + newer->draw.a[k].layout.pos_off), cb);
+    *shrink = lo;
+    /* Its middle moved under half its size (the light rises as it turns; a
+     * sword swung 40 degrees about its hilt moves by more than its size). */
+    return dist2(ca, cb) < r2 / (float)n * 0.25f;
+}
+
+/* The slices of a disc. The Tower's portal swirl is four slices drawn one
+ * after the other, alike but for their texture coordinates. When it turned
+ * further than usual in a frame, a slice was nearer to the older place of
+ * the next one round and pair_nearest gave it that: no longer blended as a
+ * whole with the others, it left a dark wedge for a picture (LU #6). So the
+ * draws of such a run take the older ones with their own texture
+ * coordinates, but only all together: each has exactly one, no two the
+ * same one, and so paired the run turns about its own middle. (A scrolled
+ * texture gives a piece its neighbour's coordinates: the Tower's sky, where
+ * one piece taking the next one's place left a black seam.)
+ * GDL_INTERP_SLICES=0 turns it off, to compare. */
+#define SLICES 8 /* the most in a disc */
+
+static void pair_slices(const Frame *older, const Frame *newer)
+{
+    static int on = -1;
+    static int *was;
+    static size_t was_cap;
+    size_t i, k, end;
+
+    if (on < 0)
+        on = !getenv("GDL_INTERP_SLICES") || atoi(getenv("GDL_INTERP_SLICES")) != 0;
+    if (!on || !grow((void **)&was, &was_cap, newer->draw.n + 1, sizeof(int)))
+        return;
+    for (i = 0; i < newer->draw.n; i = end) {
+        const IDraw *b = &newer->draw.a[i];
+        int right = 1, c, n, j;
+        float shrink;
+        for (end = i + 1; end < newer->draw.n && b->sig && newer->draw.a[end].sig == b->sig && newer->draw.a[end].known == b->known; end++)
+            ;
+        if (end - i < 2 || end - i > SLICES || b->known || b->nverts < SPIN_EACH || !b->layout.ntex || flat(newer, b))
+            continue;
+        for (k = i; k < end && right; k++)
+            right = pair_of[k] >= 0 && older->draw.a[pair_of[k]].nverts == newer->draw.a[k].nverts &&
+                    same_uv(older, &older->draw.a[pair_of[k]], newer, &newer->draw.a[k]);
+        if (right)
+            continue; /* as they are */
+        for (k = i; k < end; k++) {
+            was[k] = -1;
+            for (c = bucket_find(b->sig)->head[0], n = 0; c >= 0 && n < NEAREST_SCAN; c = older->draw.a[c].next, n++) {
+                if (older->draw.a[c].nverts != newer->draw.a[k].nverts ||
+                    !same_uv(older, &older->draw.a[c], newer, &newer->draw.a[k]))
+                    continue;
+                if (was[k] >= 0)
+                    break; /* two */
+                was[k] = c;
+            }
+            if (was[k] < 0 || (c >= 0 && n < NEAREST_SCAN))
+                break;
+            for (j = (int)i; j < (int)k && was[j] != was[k]; j++)
+                ;
+            if (j < (int)k)
+                break;
+        }
+        if (k < end || !spins(older, newer, was, i, end, &shrink))
+            continue;
+        for (k = i; k < end; k++)
+            pair_of[k] = was[k];
+    }
+}
+
+static void pair_check_turn(const Frame *older, const Frame *newer, const int *was)
+{
+    static int on = -1;
+    size_t i, k, end;
+
+    if (on < 0)
+        on = !getenv("GDL_INTERP_TURN") || atoi(getenv("GDL_INTERP_TURN")) != 0;
+    if (!on)
+        return;
+    for (i = 0; i < newer->draw.n; i = end) {
+        const IDraw *b = &newer->draw.a[i];
+        int blended = 0, left = 0, scene = 0, verts = 0;
+        float worst = 1.0f, shrink;
+        /* The run: draws alike, one after the other. */
+        for (end = i + 1; end < newer->draw.n && b->sig && newer->draw.a[end].sig == b->sig && newer->draw.a[end].known == b->known; end++)
+            ;
+        if (b->known || b->nverts < 3 || flat(newer, b))
+            continue;
+        for (k = i; k < end; k++) {
+            const IDraw *d = &newer->draw.a[k], *a;
+            float m;
+            if (with_scene(newer, d)) { /* the camera's move, no spin; needs its pair */
+                scene++;
+                continue;
+            }
+            verts += d->nverts;
+            if (pair_of[k] < 0 || !close_enough(newer, a = &older->draw.a[pair_of[k]], d) || !pair_uv(older, newer, k)) {
+                left++;
+                continue;
+            }
+            m = turn_shrink(older, a, newer, d, SPIN);
+            if (m < TURN) {
+                if (debug >= 4)
+                    fprintf(stderr, "gdl: interp turn %u: %d vertices, %.2f of its size between: drawn as the newer "
+                            "frame has it\n", (unsigned)k, d->nverts, m);
+                pair_of[k] = -2;
+                left++;
+                continue;
+            }
+            worst = SDL_min(worst, m);
+            blended++;
+        }
+        if (!blended || scene || b->nverts < SPIN_EACH || verts < SPIN_VERTS || (worst >= SPIN && !left) || !spins(older, newer, was, i, end, &shrink))
+            continue;
+        if (debug >= 4)
+            fprintf(stderr, "gdl: interp spin %u: %u draws, %d vertices, %.2f of its size between, %d not blended: "
+                    "drawn as the newer frame has it\n", (unsigned)i, (unsigned)(end - i), verts, shrink, left);
+        for (k = i; k < end; k++)
+            pair_of[k] = -2;
+    }
+}
+
 /* scroll_ok: which newer draws blend as scrolled pairs (scrolled_pair):
  * each one whose welded pieces (union-find over the vertices at the same
  * place, to a 64th of a unit) all blend, as a whole pair or a scrolled
@@ -1510,10 +2817,12 @@ static int whole_kind(const Frame *older, const Frame *newer, size_t i)
 {
     const IDraw *b = &newer->draw.a[i], *a;
 
+    if (b->known || with_scene(newer, b))
+        return 1;
     if (pair_of[i] < 0 || b->layout.rhw || flat(newer, b))
         return 0;
     a = &older->draw.a[pair_of[i]];
-    if (close_enough(newer, a, b) && same_uv(older, a, newer, b))
+    if (close_enough(newer, a, b) && pair_uv(older, newer, i))
         return 1;
     return scrolled_pair(older, a, newer, b) ? 2 : 0;
 }
@@ -1525,13 +2834,9 @@ static void scroll_check(const Frame *older, const Frame *newer)
     size_t i, j, n = newer->draw.n, nw = 0, total = 0;
     int any = 0;
 
-    if (scroll_ok)
-        memset(scroll_ok, 0, scroll_cap);
-    if (!vguard() || !grow((void **)&scroll_ok, &scroll_cap, n + 1, 1) ||
-        !grow((void **)&weld_set, &weld_set_cap, n + 1, sizeof(int)) || !grow((void **)&kind, &kind_cap, n + 1, 1) ||
-        !grow((void **)&bad, &bad_cap, n + 1, 1))
+    if (!vguard() || !grow((void **)&weld_set, &weld_set_cap, n + 1, sizeof(int)) ||
+        !grow((void **)&kind, &kind_cap, n + 1, 1) || !grow((void **)&bad, &bad_cap, n + 1, 1))
         return;
-    memset(scroll_ok, 0, n + 1);
     for (i = 0; i < n; i++) {
         const IDraw *b = &newer->draw.a[i];
         weld_set[i] = (int)i;
@@ -1573,7 +2878,93 @@ static void scroll_check(const Frame *older, const Frame *newer)
         scroll_ok[i] = kind[i] == 2 && !bad[weld_find((int)i)];
 }
 
+static int *pair_was; /* pair_of before the checks that leave pairs out */
+static size_t pair_was_cap;
 static unsigned dbg_unblended;
+
+/* The draws whose place in between is known by whose they are (after
+ * places): vertices_between asks no pair for them, so the pairing, the
+ * vertex table and the checks leave them out. In the Tower that is nearly
+ * all of 7,000 draws, and pairing them by likeness took a Switch 30 ms.
+ * Returns how many of the newer frame's are of something the older one had. */
+static size_t know(Frame *older, Frame *newer)
+{
+    int world = places_ok || places_cut;
+    size_t i, n = 0;
+
+    for (i = 0; i < older->draw.n; i++) {
+        IDraw *a = &older->draw.a[i];
+        a->known = flats_ok && a->own && (GDL_LOOSE(older->own.a[a->own - 1].o.model) || (world && !a->layout.rhw));
+    }
+    for (i = 0; i < newer->draw.n; i++) {
+        IDraw *b = &newer->draw.a[i];
+        const Place *p = b->own ? &place[b->own - 1] : NULL;
+        b->known = flats_ok && p && (GDL_LOOSE(newer->own.a[b->own - 1].o.model) ||
+                                     (!b->layout.rhw && (places_ok ? p->ok : places_cut && !flat(newer, b))));
+        n += b->known && p->kept;
+    }
+    return n;
+}
+
+/* Draws what the view left behind that belongs in the viewport vp. */
+static void draw_left(const Frame *older, const Frame *newer, const D3DVIEWPORT8 *vp)
+{
+    static uint8_t *buf;
+    static size_t cap;
+    int k, i;
+
+    for (k = 0; k < nleft; k++) {
+        const IDraw *a = &older->draw.a[left[k]];
+        GdlTexture *tex[GDL_MAX_STAGES];
+        GdlPalette *pal[GDL_MAX_STAGES];
+        DWORD rs[D3DRS_MAX];
+        GdlUniforms u = older->u.a[a->u];
+        GdlStateView sv;
+        GdlDraw d;
+
+        if (memcmp(&older->vp.a[a->vp], vp, sizeof(*vp)) != 0 || !grow((void **)&buf, &cap, a->vbytes, 1))
+            continue;
+        memcpy(buf, older->v.a + a->voff, a->vbytes);
+        for (i = 0; i < a->nverts; i++) {
+            float *p = (float *)(buf + (size_t)i * (size_t)a->layout.stride + a->layout.pos_off);
+            place_point((const float(*)[4])left_at, p, p);
+        }
+        memcpy(u.mvp, newer->u.a[left_u].mvp, sizeof(u.mvp));
+        memcpy(rs, older->rs.a + a->rs, sizeof(rs));
+        rs[D3DRS_CULLMODE] = a->cull;
+        memcpy(tex, a->tex, sizeof(tex));
+        memcpy(pal, a->pal, sizeof(pal));
+        sv.rs = rs;
+        sv.ts = older->ts.a + a->ts;
+        sv.tex = tex;
+        sv.pal = pal;
+        sv.vp = vp;
+        memset(&d, 0, sizeof(d));
+        d.key = &older->key.a[a->key];
+        d.layout = &a->layout;
+        d.u = &u;
+        d.vertices = buf;
+        d.vertex_bytes = a->vbytes;
+        d.gl_mode = a->gl_mode;
+        if (a->nidx) {
+            d.indices = older->idx.a + a->ioff;
+            d.nindices = a->nidx;
+        } else {
+            d.count = a->count;
+        }
+        gdl_glb_draw_in(&d, &sv);
+        stats.draws++;
+        stats.left++;
+    }
+}
+
+/* Whether b is a solid piece of the world. */
+static int solid(const Frame *f, const IDraw *b)
+{
+    const GdlOwner *o = b->own ? &f->own.a[b->own - 1].o : NULL;
+
+    return o && !GDL_LOOSE(o->model) && !o->through && !b->layout.rhw && covers(f->rs.a + b->rs);
+}
 
 /* Draws the in-between frame into the current target (gl_d3d.c sets it):
  * the newer frame's commands, each paired draw blended a fraction t of the
@@ -1593,11 +2984,20 @@ static int render_between(float t, const D3DVIEWPORT8 *now_vp)
     const IDraw *prev = NULL; /* the draw before, if nothing came between */
     uint32_t applied_rs = (uint32_t)-1, applied_ts = (uint32_t)-1; /* pool entries in D3D__* now */
     size_t i, paired;
-    int s, helper;
+    uint64_t left_before;
+    int s, helper, left_now = 0; /* 1: the world's solid pieces are being drawn */
 
     if (!newer->draw.n || older->bad || newer->bad)
         return 0;
     gdl_glb_counts(&gl_at[0], &gl_at[1], &gl_at[2]);
+    if (!marks_reset(newer->draw.n) || !pair_uv_reset(newer->draw.n))
+        return 0;
+    {
+        uint64_t t0 = SDL_GetPerformanceCounter();
+        places(older, newer, t);
+        paired = know(older, newer);
+        stats.t_pair += SDL_GetPerformanceCounter() - t0;
+    }
     helper = helper_on();
     if (helper) {
         H.older = older;
@@ -1606,9 +3006,10 @@ static int render_between(float t, const D3DVIEWPORT8 *now_vp)
     }
     {
         uint64_t t0 = SDL_GetPerformanceCounter();
-        paired = pair_frames(older, newer);
+        paired += pair_frames(older, newer);
         pair_nearest(older, newer);
         paired += pair_rest(older, newer);
+        pair_slices(older, newer);
         stats.t_pair += SDL_GetPerformanceCounter() - t0;
     }
     if (debug < 0) {
@@ -1617,6 +3018,7 @@ static int render_between(float t, const D3DVIEWPORT8 *now_vp)
             atexit(gdl_interp_report);
     }
     dbg_unblended = 0;
+    left_before = stats.left;
     {
         uint64_t t0 = SDL_GetPerformanceCounter();
         if (helper)
@@ -1631,7 +3033,12 @@ static int render_between(float t, const D3DVIEWPORT8 *now_vp)
         if (!helper)
             vtable_build(older);
         pair_check_flat(older, newer);
+        scene_check(older, newer);
+        if (!grow((void **)&pair_was, &pair_was_cap, newer->draw.n + 1, sizeof(int)))
+            return 0;
+        memcpy(pair_was, pair_of, newer->draw.n * sizeof(int));
         pair_check_whole(older, newer);
+        pair_check_turn(older, newer, pair_was);
         scroll_check(older, newer);
         stats.t_vtable += SDL_GetPerformanceCounter() - t0;
     }
@@ -1666,6 +3073,15 @@ static int render_between(float t, const D3DVIEWPORT8 *now_vp)
     for (i = 0; i < newer->cmd.n; i++) {
         const ICmd *c = &newer->cmd.a[i];
         uint32_t want = c->type == CMD_DRAW ? newer->draw.a[c->i].vp : newer->clear.a[c->i].vp;
+        if (nleft) { /* with the solid pieces, before anything see-through */
+            int now = c->type == CMD_DRAW && want == vp && solid(newer, &newer->draw.a[c->i]);
+            if (left_now && !now) {
+                draw_left(older, newer, &st_vp);
+                nleft = 0;
+                prev = NULL;
+            }
+            left_now = c->type == CMD_DRAW && solid(newer, &newer->draw.a[c->i]);
+        }
         if (want != vp) {
             vp = want;
             st_vp = newer->vp.a[vp];
@@ -1760,8 +3176,8 @@ static int render_between(float t, const D3DVIEWPORT8 *now_vp)
     if (helper)
         helper_wait(); /* it has made them all; the frames may change now */
     if (debug)
-        fprintf(stderr, "gdl: interp: %u draws, %u paired, %u not blended\n", (unsigned)newer->draw.n,
-                (unsigned)paired, dbg_unblended);
+        fprintf(stderr, "gdl: interp: %u draws, %u paired, %u not blended, %u of what the view left behind\n",
+                (unsigned)newer->draw.n, (unsigned)paired, dbg_unblended, (unsigned)(stats.left - left_before));
     gdl_glb_viewport(now_vp);
     {
         uint64_t g, l, k;

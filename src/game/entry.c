@@ -52,6 +52,8 @@ void gdl_statehash_write_dump(const char *path, uint64_t frame); /* statehash.c 
 /* The game's own (decomp: controls.c, player.c). */
 extern int active_players;
 extern int controller_lost;
+extern int lbl_00BCDF8C;           /* main.c's main_state: 9 in play */
+extern int paused, help, cam_wait; /* a menu, a help page, a scripted camera */
 void inactivate_player(int num);
 extern int gdl_frame_replaying; /* platform.c: a rollback replay's frame */
 
@@ -204,6 +206,10 @@ static void frame_stats(uint64_t f)
     static uint64_t gpu_last;
     /* GDL_FRAME_SLEEP (timer.c) and the process's CPU time. */
     static uint64_t sleep_n_last, sleep_us_last, cpu_last;
+    /* Since the first frame: the time gone by, what the frames should have
+     * taken, and how many ended a quarter of a frame early or more. */
+    static uint64_t real_all, due_all;
+    static unsigned short_all;
     Uint64 now, freq, dt;
     uint64_t shown;
     unsigned late;
@@ -224,6 +230,13 @@ static void frame_stats(uint64_t f)
         dt = (now - last) * 1000000u / freq; /* us */
         sum += dt;
         n++;
+        {
+            uint64_t due = gdl_config.fixed_clock ? 0 : gdl_clock_vsync_us();
+            due = due ? due : 34000u;
+            real_all += dt;
+            due_all += due;
+            short_all += dt < due * 3 / 4;
+        }
         if (dt > worst)
             worst = dt;
         if (dt > 34000u)
@@ -253,6 +266,8 @@ static void frame_stats(uint64_t f)
         }
         printf("gdl: frame stats to %llu: mean %.2f ms (%.1f fps), worst %.2f ms, %u of %u over 34 ms\n",
                (unsigned long long)f, sum / 1000.0 / n, 1e6 * n / (double)sum, worst / 1000.0, over, n);
+        printf("gdl: test clock %llu: real %llu ms, game %llu ms, short %u\n", (unsigned long long)f,
+               (unsigned long long)(real_all / 1000u), (unsigned long long)(due_all / 1000u), short_all);
         {
             uint64_t sn, sus, margin, cpu = gdl_process_cpu_us();
             gdl_timer_sleep_stats(&sn, &sus, &margin);
@@ -296,6 +311,7 @@ static void on_frame(void)
     uint64_t f = gdl_clock_frame();
 
     frame_stats(f);
+    gdl_timer_play(lbl_00BCDF8C == 9 && !(paused | help | cam_wait));
 
     if (crash_frame && f == crash_frame) {
         printf("gdl: crash test (GDL_CRASH_TEST=%llu)\n", (unsigned long long)f);
@@ -413,24 +429,19 @@ int gdl_game_main(int argc, char **argv)
         if (!gdl_config.headless && !getenv("GDL_FRAMES")) {
             static const char help[] =
                 "The game files weren't found, or aren't the US Xbox release.\n\n"
-#if defined(_WIN32)
-                "Put your own disc image next to gdl.exe as gdl.iso, or the files extracted from it in a "
-                "folder named disc there.";
-#elif defined(__APPLE__)
-                "Put your own disc image next to Legacy Unbound.app as gdl.iso, or the files extracted from "
-                "it in a folder named disc there. In Documents, Desktop or Downloads, macOS asks first: "
-                "allow Legacy Unbound in System Settings > Privacy & Security > Files and Folders, or use "
-                "another folder.";
-#else
-                "Put your own disc image next to gdl as gdl.iso, or the files extracted from it in a folder "
-                "named disc there.";
+                "Start the game again and choose your own disc image (.iso) under Game files, in the launcher or on "
+                "the start screen. It can have any name and be in any folder."
+#if defined(__APPLE__)
+                " In Documents, Desktop or Downloads, macOS asks first: allow Legacy Unbound in System Settings > "
+                "Privacy & Security > Files and Folders, or use another folder."
 #endif
+                ;
             /* LU issue #2: disc/ holds what a PC's DVD drive reads of the
              * disc (main.c finds it). */
             static const char video[] =
                 "The disc folder holds only VIDEO_TS. That's the disc's small video part, the only part a "
                 "PC's DVD drive can read, and the game isn't in it. The game needs a full image of your disc, "
-                "made on an Xbox or a drive made for dumping Xbox discs, next to the game as gdl.iso.";
+                "made on an Xbox or a drive made for dumping Xbox discs. Choose it under Game files.";
             char text[1800];
             const char *log = getenv("GDL_LOG"), *launched = getenv("GDL_FROM_LAUNCHER");
             const char *vo = getenv("GDL_DISC_VIDEO_ONLY");

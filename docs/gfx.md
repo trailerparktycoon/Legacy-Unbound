@@ -1,144 +1,123 @@
 # gfx: Xbox Direct3D 8 on OpenGL 3.3 core
 
-`src/platform/xdk/gfx` (with `src/platform/gl`) implements the D3D8 and
-D3DX8 functions the game calls ([platform-api.md](platform-api.md), gfx
-table) on a GL 3.3 core context, and `include/xdk/d3d8.h` declares them.
-Texture formats and decoders come from the texfmt module
-(`include/xdk/d3d8_formats.h`).
+`src/platform/xdk/gfx` and `src/platform/gl` provide the D3D8 and D3DX8 functions
+the game calls ([platform-api.md](platform-api.md), gfx table), drawn with OpenGL.
+`include/xdk/d3d8.h` declares them. Texture formats are in
+[texture-formats.md](texture-formats.md).
 
-Everything here was written from the API names, the decorated names, public
-D3D8 and OpenGL documentation and observation of the retail XBE (call sites
-and the globals game code touches, read with capstone). No XDK headers,
-samples or emulator code. The findings below came from the player's
-`default.xbe` and `shell3D.pdb` and name addresses, not bytes.
+It is written from API names, public D3D8 and OpenGL documentation, and what the
+retail XBE does. No XDK headers, samples or emulator code.
 
 ## How it works
 
-- **Device.** `Direct3D_CreateDevice` keeps the present parameters and
-  creates a back buffer FBO (RGBA8 colour texture, D24S8 renderbuffer) at
-  the back buffer size. Every draw and clear goes there.
-- **Present.** `D3DDevice_Swap` calls `gdl_d3d_swap_hook`, which is
-  `gdl_platform_end_frame`: the frame end calls `gdl_gl_begin_frame`
-  (src/platform/gl/gl.c), which blits the FBO to the window letterboxed,
-  then swaps, advances audio, timers and the clock. So one Xbox Swap is one
-  port frame, and src/platform/sdl is unchanged. Without a device the frame
-  end clears as before.
-- **State.** Render and texture-stage state live in `D3D__RenderState`,
-  `D3D__TextureState` and `D3D__DirtyFlags`, the same globals the game's
-  inline D3D code writes (below). At each draw the state that changes the
-  program (FVF, lighting and lights, material sources, fog, alpha test,
-  texture-stage ops and arguments, which stages sample a texture) is packed
-  into a `GdlShaderKey`; a hash table maps keys to generated GLSL programs.
-  Blend, depth, cull, stencil and colour mask are GL state behind a cache
-  that skips redundant calls; samplers are cached per texture.
-- **Draws.** Vertices are read from the game's host memory at draw time
-  and streamed into ring buffers (`gl_d3d.c`: a vertex and an index ring,
-  each orphaned when it wraps; uniforms are only sent when they change).
-  The game draws a few vertices at a time, about 4,800 draws a frame, and
-  69% of them are in the same state as the draw before, so consecutive
-  non-indexed triangle draws in identical state (shader key, uniforms,
-  render and texture state, textures, palettes) are gathered into one
-  indexed triangle list. The batch is drawn when the state changes, and
-  before anything that changes or reads what it uses (`gdl_glb_flush`:
-  clear, viewport, present, read-back, texture and palette locks, a
-  resource's release). Both 3,000-frame replays stay pixel-identical. On
-  the owner's Switch it halved the pad replay (392 s to 192 s uncapped),
-  and on the PC it went from 31.8 s to 18.1 s. `GDL_GFX_BATCH=0` turns
-  batching off. About half of what still broke a batch was stage 0's
-  texture (or palette) alone, so a batch now also takes draws that differ
-  only there: up to 8 textures, each on its own unit (slot 0 on unit 0,
-  the others after the four stages'), in up to 16 runs of draws. Its key
-  has `tex0_slots` set; the vertex shader finds its run from
-  `gl_VertexID` against the runs' first vertices, and the fragment shader
-  samples that slot's texture with `textureGrad` (derivatives taken
-  before the branch). A texture already in the batch under another
-  palette ends it, since a texture has one upload at a time. On A1 with
-  `GDL_INTERPOLATE` it took the GL submits from about 430 a frame to 230,
-  pictures unchanged; `GDL_GFX_BATCH_TEX=0` turns it off. Quad lists and quad strips become indexed
-  triangles (`gdl_prim_expand`), polygons become fans. Pretransformed
-  (`XYZRHW`) vertices are mapped from pixels to clip space in the shader.
-  The common Xbox set is there: DrawVertices, DrawIndexedVertices,
-  DrawVerticesUP, DrawIndexedVerticesUP, SetIndices, SetVertexShader with
-  FVF codes (programmable shaders are refused with a warning).
-- **Textures.** Textures, surfaces, palettes and buffers keep the Xbox
-  resource header first (`D3DResource`, `D3DPixelContainer`, `D3DSurface`,
-  with `GDL_XDK_SIZE` checks) and host fields after it. Lock hands out host
-  memory in the Xbox layout (swizzled, linear, DXT or P8, as the game
-  writes it); a locked texture is marked dirty and decoded with
-  `gdl_texfmt_decode` and uploaded on its next draw. P8 textures re-upload
-  when their palette changes.
-- **Overlay and movies.** `UpdateOverlay`, while `EnableOverlay` is on,
-  copies the surface's texels (level 0 of its texture, through
-  `gdl_texfmt_decode`) into a GL texture of the overlay's own, and every
-  frame end then shows that in place of the back buffer: the destination
-  rectangle in the game's 640x480 is the 4:3 picture, pillarboxed in a
-  wider window. `EnableOverlay(FALSE)`, or freeing the texture, turns it
-  off. The 64-bit builds' movie player draws through it
-  ([movies.md](movies.md)). `WmvCreateDecoder` fails with `E_FAIL`:
-  `CWMVPlayer::OpenFile` calls it as `(path, 0, 1, 0, &decoder)` and
-  returns at once on a negative result, before touching the decoder, so
-  the boot path's x86 player skips every movie. VQ movies use ordinary
-  textures.
+### Device and frames
+
+- `Direct3D_CreateDevice` makes a back buffer (an FBO). Every draw and clear goes
+  there.
+- `D3DDevice_Swap` ends the frame. The back buffer is copied to the window,
+  letterboxed, then the sound, timers and clock advance. One Xbox Swap is one port
+  frame.
+
+### State
+
+Render and texture state live in the same global arrays the game's own code writes
+(below). At each draw, the state that changes the shader is packed into a
+`GdlShaderKey`, and a table maps each key to a generated GLSL program. Other state
+goes through a cache that skips repeated GL calls.
+
+### Draws
+
+Vertices are read from the game's memory at draw time and streamed into ring
+buffers (`gl_d3d.c`). Quads become indexed triangles, and polygons become fans.
+
+**Batching.** The game makes about 4,800 small draws a frame, and most use the same
+state as the one before. Draws in a row with the same state become one.
+
+- A batch is drawn when the state changes, and before anything that changes or
+  reads what it uses (`gdl_glb_flush`).
+- Draws that differ only in stage 0's texture share a batch too: up to 8 textures
+  in up to 16 runs. The vertex shader finds its run from `gl_VertexID`.
+- It halved the time of a replay on the Switch, and the pictures are identical.
+- `GDL_GFX_BATCH=0` turns it off. `GDL_GFX_BATCH_TEX=0` turns off only the sharing
+  between textures.
+
+Programmable shaders are refused with a warning. The game doesn't use them.
+
+### Textures
+
+Textures, surfaces, palettes and buffers start with the Xbox's own header, and the
+port's fields come after it. Lock gives the game memory in the Xbox layout. The
+texture is decoded and uploaded at its next draw. A paletted texture is uploaded
+again when its palette changes.
+
+### Overlay and movies
+
+While `EnableOverlay` is on, `UpdateOverlay`'s picture is shown in place of the back
+buffer, in 4:3. The port's movie player draws through it ([movies.md](movies.md)).
+
+`WmvCreateDecoder` fails on purpose. On the boot path that makes the game's own
+player skip every movie.
 
 ## Findings from the retail XBE
 
 ### Game code writes D3D globals directly (the open risk)
 
-Yes. The XDK headers' inline `SetRenderState` and `SetTextureStageState`
-write the D3D shadow arrays from game code. From the PDB publics:
-`D3D__DirtyFlags` is at 0xD0190, `D3D__TextureState` at 0xD0198 (4 stages
-of 32 DWORDs), `D3D__RenderState` at 0xD0398 (146 DWORDs), next to
-`g_pDevice` (0xD0170) and `g_pPushBuffer` (0xD0174). Writers:
-`g3ddx8hal::Enable/DisableRenderState`, `InitializeDisplay`, `main`,
+The XDK's inline `SetRenderState` and `SetTextureStageState` write these arrays from
+game code:
+
+| Global | Address | Size |
+| --- | --- | --- |
+| `D3D__DirtyFlags` | 0xD0190 | |
+| `D3D__TextureState` | 0xD0198 | 4 stages of 32 DWORDs |
+| `D3D__RenderState` | 0xD0398 | 146 DWORDs |
+
+Written by `g3ddx8hal::Enable/DisableRenderState`, `InitializeDisplay`, `main`,
 `pbBlitSetupDrawRegs`, `_pbBlitSetDrawRegs`, `sSetGFXEnv`, `setPrimInfo`,
-`_SetMultiPassTextureParams`, `sDrawGeom`. Game code never reads or writes
-`g_pDevice` or the push buffer, so no fault handler is needed: the port
-defines the three globals as real arrays and reads them at draw time. The
-game's own code (once built) must reach them under these names, so the
-decomp should declare them as `extern DWORD D3D__RenderState[]` etc. (see
-handoff.md).
+`_SetMultiPassTextureParams` and `sDrawGeom`.
+
+The port defines them as real arrays and reads them at draw time. Game code never
+touches `g_pDevice` or the push buffer, so nothing else is needed.
 
 ### SetRenderState_Simple
 
-`@D3DDevice_SetRenderState_Simple@8` takes a push-buffer header in ECX and
-the value in EDX: `(1 << 18) | method`, where the method is an NV2A Kelvin
-register offset. The inline caller then stores the value in
-`D3D__RenderState` itself. Observed pairs (method -> shadow index):
-0x300 -> 60 alpha test enable, 0x304 -> 59 blend enable, 0x33C -> 58
-alpha func, 0x340 -> 61 alpha ref, 0x344 -> 62 src blend, 0x348 -> 63 dest
-blend, 0x354 -> 57 depth func, 0x35C -> 64 depth write. The port maps the
-method to the index (the others in `d3d_state.c` follow the public NV097
-method names and are unconfirmed).
+`@D3DDevice_SetRenderState_Simple@8` takes a push-buffer header in ECX and the value
+in EDX. The header is `(1 << 18) | method`, where the method is an NV2A register
+offset. The caller then stores the value in `D3D__RenderState` itself.
+
+| Method | Index | State |
+| --- | --- | --- |
+| 0x300 | 60 | alpha test enable |
+| 0x304 | 59 | blend enable |
+| 0x33C | 58 | alpha func |
+| 0x340 | 61 | alpha ref |
+| 0x344 | 62 | source blend |
+| 0x348 | 63 | destination blend |
+| 0x354 | 57 | depth func |
+| 0x35C | 64 | depth write |
+
+The others in `d3d_state.c` follow the public NV097 method names and are
+unconfirmed.
 
 Values are GL enums: compares 0x200-0x207, blend factors 0x300-0x308,
 cull/front faces 0x900/0x901, stencil ops 0x1E00..., shade mode 0x1D01.
 
 ### Render-state and texture-state indices
 
-- 57-64 are observed directly (above), 92 is lighting (written with dirty
-  flag 0x1200). The device's start-up table (`g_InitialRenderStates`)
-  begins at index 57 and its defaults fix 57-116: ZFUNC LEQUAL, ALPHAFUNC
-  ALWAYS, ..., BLENDOP 0x8006, SWATHWIDTH 4, FOGEND/FOGDENSITY 1.0,
-  LIGHTING 1, LOCALVIEWER 1, COLORVERTEX 1, material sources 2,1,0,0,
-  POINTSIZE 1.0, POINTSIZE_MAX 64.0, SWAPFILTER unset.
-- Complex states (117 on: fill mode, cull mode, texture factor, ...) are
-  inferred from that table (fill 0x1B02 at 120-121, front face 0x900 and
-  cull 0x901 at 127-128, texture factor 0xFFFFFFFF at 129) and only reached
-  through their own functions, so the exact numbers don't affect the game.
-- Texture stages: InitializeDisplay writes indices 0-1 (address 1 = wrap),
-  3-5 (filters 2 = linear), 12/14/15 (color op 4 = modulate, texture,
-  diffuse) and 16/18/19 for alpha, and stage 1 ops 12 and 16 = 1 (disable);
-  `_SetMultiPassTextureParams` uses ops 5 and 0xE. TEXCOORDINDEX is 28.
-- Texture ops match the public D3D8 numbering up to 12 (1-5 confirmed by
-  the writes); from 13 the Xbox has BLENDCURRENTALPHA, BLENDTEXTUREALPHA,
-  BLENDFACTORALPHA, BLENDTEXTUREALPHAPM. Found in the boot path: the
-  levels draw stage 1 with op 0xE, CURRENT and TFACTOR (0), which is the
-  whole world as BLENDTEXTUREALPHA and black as BLENDFACTORALPHA.
+- **Render states 57-64** are observed directly (above). 92 is lighting. The
+  device's start-up table (`g_InitialRenderStates`) fixes 57-116 by its defaults.
+- **From 117 on** (fill mode, cull mode, texture factor) the numbers are inferred
+  from that table: fill at 120-121, front face at 127, cull at 128, texture factor
+  at 129. The game reaches them only through their own functions, so the numbers
+  don't affect it.
+- **Texture stages:** 0-1 address, 3-5 filters, 12, 14 and 15 colour, 16, 18 and 19
+  alpha, 28 TEXCOORDINDEX.
+- **Texture ops** match the public D3D8 numbers up to 12. From 13 the Xbox has
+  BLENDCURRENTALPHA, BLENDTEXTUREALPHA, BLENDFACTORALPHA and BLENDTEXTUREALPHAPM.
+  Levels use 0xE, and only BLENDTEXTUREALPHA draws them right.
 
 ### Calls the symbol map doesn't name
 
-The platform-api counts miss these D3D calls, reached from unnamed code or
-folded symbols; the port implements them:
+The port also provides these, which are reached from unnamed code:
 
 | Address | Called from | What it is |
 | --- | --- | --- |
@@ -175,11 +154,9 @@ buffers. Primitive types seen in `g3ddx8hal::BeginPrimitive`: 1 points,
 
 ## Open items
 
-- Pretransformed z: the shader divides `XYZRHW` z by the depth buffer's
-  integer range (2^24-1 for D24S8), on the assumption that the Xbox screen
-  space uses it. `GDL_D3D_RHW_ZSCALE` overrides it. Confirm in xemu.
-- Not yet emulated: fill mode, polygon offset (ZBIAS), texture transforms
-  and texgen, bump mapping, point sprites, the overlay, render targets
-  other than the back buffer, programmable vertex and pixel shaders.
-- Swap paces through the platform frame end; `BlockUntilVerticalBlank` is
-  a no-op.
+- **Pretransformed z.** The shader divides `XYZRHW` z by 2^24-1, on the assumption
+  that the Xbox's screen space uses the depth buffer's range. `GDL_D3D_RHW_ZSCALE`
+  overrides it. Not confirmed in xemu yet.
+- **Not emulated:** fill mode, polygon offset, texture transforms and texgen, bump
+  mapping, point sprites, other render targets, and programmable shaders.
+- `BlockUntilVerticalBlank` does nothing. Swap paces the game.

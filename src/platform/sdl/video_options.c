@@ -199,6 +199,12 @@ static int hd_none(void)
 {
     return gdl_video_hd_pack && !gdl_video_hd_pack();
 }
+/* A pack imported as the game runs: it is on, and only the next start
+ * uses it. */
+static int hd_imported(void)
+{
+    return gdl_video_hd_pack && gdl_video_hd_pack() == 2;
+}
 /* The line with no pack: the desktop's and the Switch's, and Android's,
  * where A imports one. */
 static const char *const hd_none_words[] = {"No pack", "Import pack"};
@@ -259,6 +265,7 @@ static struct {
     int cur;     /* the page's choice; -1 shows other_value */
     int running; /* the running game's choice when the page opened */
     int changed; /* stepped since the page opened */
+    int chosen;  /* stepped in this run */
     int unsaved; /* stepped, but not in gdl.ini yet */
     char other_value[32];
 } state[NOPTIONS];
@@ -310,7 +317,11 @@ int gdl_video_option_restart(int i)
 
 int gdl_video_option_pending(int i)
 {
-    return i >= 0 && i < NOPTIONS && options[i].restart && state[i].cur != state[i].running;
+    if (i < 0 || i >= NOPTIONS || !options[i].restart)
+        return 0;
+    if (state[i].cur != state[i].running)
+        return 1;
+    return options[i].word == hd_word && state[i].cur == 0 && hd_imported();
 }
 
 void gdl_video_options_open(void)
@@ -372,7 +383,7 @@ void gdl_video_option_step(int i, int dir)
         }
     }
     state[i].cur = c;
-    state[i].changed = 1;
+    state[i].changed = state[i].chosen = 1;
     if (o->apply)
         o->apply(o->choices[c].value);
     /* Saved now, not when the page closes: a game closed on the page
@@ -414,4 +425,23 @@ int gdl_video_options_close(void)
     if (failed && !gdl_config_path()[0])
         fprintf(stderr, "gdl: graphics: no settings file (headless without GDL_CONFIG); nothing saved\n");
     return failed && !saved ? -1 : saved;
+}
+
+void gdl_video_options_next_run(void (*fn)(const char *env, const char *value))
+{
+    int i;
+
+    for (i = 0; i < NOPTIONS; i++) {
+        const Option *o = &options[i];
+        const char *set = getenv(o->env), *v;
+
+        if (!state[i].chosen || state[i].cur < 0)
+            continue;
+        v = o->choices[state[i].cur].value;
+        if (set && *set ? strcmp(set, v) == 0 : !state[i].unsaved)
+            continue;
+        fprintf(stderr, "gdl: graphics: %s=%s for the next run: %s\n", o->env, v,
+                set && *set ? "it is set in the environment, which wins over gdl.ini" : "gdl.ini couldn't be written");
+        fn(o->env, v);
+    }
 }

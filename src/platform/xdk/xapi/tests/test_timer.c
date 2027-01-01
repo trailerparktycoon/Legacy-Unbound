@@ -128,6 +128,21 @@ static void held_due(void)
     CHECK_EQ(gdl_held_due_us(100000u, 104000u, 33333u), 120666u);
 }
 
+/* A clock that was up for hours: it goes on evenly past the point where
+ * ticks * 1000000 no longer fits in 64 bits. */
+static void long_uptime(void)
+{
+    static const uint64_t freqs[] = {1000000000u, 24000000u, 19200000u, 10000000u}; /* Linux, Macs, the Switch, Windows */
+
+    for (int i = 0; i < 4; i++) {
+        uint64_t f = freqs[i], at = UINT64_MAX / 1000000u;
+
+        for (int s = -2; s <= 2; s++)
+            CHECK_EQ(gdl_ticks_us(at + (uint64_t)(s + 1) * f, f) - gdl_ticks_us(at + (uint64_t)s * f, f), 1000000);
+        CHECK_EQ(gdl_ticks_us(f * 86400u * 365u + f / 4, f), 86400ull * 365u * 1000000u + 250000u);
+    }
+}
+
 int main(int argc, char **argv)
 {
     static const uint64_t periodic_frames[] = {1, 2, 3, 4, 5, 7};
@@ -138,6 +153,7 @@ int main(int argc, char **argv)
     if (argc > 1 && strcmp(argv[1], "live") == 0)
         return live_run();
     CHECK(gdl_config.fixed_clock);
+    long_uptime();
     gdl_clock_init(1);
     held_due();
 
@@ -236,6 +252,12 @@ int main(int argc, char **argv)
     CHECK_EQ(gdl_vsync_next_vblank(100000, 133334, 16667), 116667);
     CHECK_EQ(gdl_vsync_next_vblank(100000, 105000, 16667), 105000);
     CHECK_EQ(gdl_vsync_next_vblank(100000, 90000, 0), 100000);
+    /* While frames keep coming late (the Switch): the vblank just past, one
+     * or more after the due one, or the due one for a frame that is early. */
+    CHECK_EQ(gdl_vsync_behind_start_us(100000, 150000, 33333, 16667), 133333);
+    CHECK_EQ(gdl_vsync_behind_start_us(100000, 166667, 33333, 16667), 150000);
+    CHECK_EQ(gdl_vsync_behind_start_us(100000, 133333, 33333, 16667), 133333);
+    CHECK_EQ(gdl_vsync_behind_start_us(100000, 116667, 33333, 16667), 133334);
     /* The next frame's start at 60 Hz (33.3 ms a frame). A frame end in
      * the wait's lead, nothing having waited for the vblank (Android's
      * render thread): a period after this frame's start, not now, so each

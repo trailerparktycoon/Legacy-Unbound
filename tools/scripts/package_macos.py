@@ -73,12 +73,13 @@ Install
 2. Make a folder for the game, in Documents or Applications, say, and
    drag Legacy Unbound.app into it in the Finder. (Dragging it there
    matters: macOS runs an app it hasn't seen moved from a temporary
-   copy, where it can't find your disc or update itself.)
-3. Put your copy of the game in that folder, beside the app (not inside
-   it):
-     - the files extracted from your disc, in a folder named disc
-       (disc/default.xbe and the rest), or
-     - your disc image, named gdl.iso.
+   copy, where it can't update itself.)
+3. Once it is open (below), click Game files and choose your copy of the
+   game:
+     - your disc image (.iso), under any name and in any folder but inside
+       the app, or
+     - the folder of the files extracted from your disc (the one with
+       default.xbe in it).
 
 The first open
 --------------

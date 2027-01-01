@@ -7,6 +7,7 @@
 
 #include "launcher_core.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,10 +22,12 @@ typedef struct {
     char what[96], model[64];
     int parsed;
     int base; /* from the shipped picks: counted, never saved */
+    int part; /* the line before it goes on: that was too long for one text */
 } Line;
 
 static Line *lines;
 static int nlines, cap_lines;
+static int unread; /* the file is there but couldn't be read: its lines aren't here */
 
 const char *tr_shipped(void)
 {
@@ -55,7 +58,7 @@ const char *tr_choices_target(int dev, int *is_shipped)
     return path;
 }
 
-static void add_line(const char *buf, int base)
+static void add_line(const char *buf, int base, int part)
 {
     Line *l;
 
@@ -70,33 +73,75 @@ static void add_line(const char *buf, int base)
     l = &lines[nlines++];
     memset(l, 0, sizeof *l);
     snprintf(l->text, sizeof l->text, "%s", buf);
-    l->parsed = buf[0] != '#' && sscanf(buf, "%95s %63s", l->what, l->model) == 2;
+    l->parsed = !part && buf[0] != '#' && sscanf(buf, "%95s %63s", l->what, l->model) == 2;
     l->base = base;
+    l->part = part;
     if (base && !l->parsed)
         nlines--; /* the shipped file's comments aren't ours to keep */
 }
 
+/* Adds the file's lines after those there are. 0, also when there is no
+ * file, or -1 when it can't be read, as while another program holds it. */
+static int read_lines(const char *path)
+{
+    FILE *f = tp_open_choices(path);
+    char buf[256];
+    int n = nlines, ok, part = 0, ended;
+
+    if (!f)
+        return errno == ENOENT ? 0 : -1;
+    while (fgets(buf, sizeof buf, f)) {
+        ended = strchr(buf, '\n') != NULL;
+        buf[strcspn(buf, "\r\n")] = 0;
+        add_line(buf, 0, part);
+        part = !ended;
+    }
+    ok = !ferror(f);
+    fclose(f);
+    if (!ok)
+        nlines = n;
+    return ok ? 0 : -1;
+}
+
+/* Reads the file that couldn't be read before. The picks made since go
+ * after its lines, so they count over them. 0 on success. */
+static int read_again(const char *path)
+{
+    int first = 0, n = nlines, got;
+    Line *made;
+
+    while (first < n && lines[first].base)
+        first++;
+    made = (Line *)malloc(sizeof(Line) * (size_t)(n - first + 1));
+    if (!made || read_lines(path) != 0) {
+        free(made);
+        return -1;
+    }
+    got = nlines - n;
+    if (n > first && got > 0) {
+        memcpy(made, lines + first, sizeof(Line) * (size_t)(n - first));
+        memmove(lines + first, lines + n, sizeof(Line) * (size_t)got);
+        memcpy(lines + first + got, made, sizeof(Line) * (size_t)(n - first));
+    }
+    free(made);
+    unread = 0;
+    return 0;
+}
+
 void tr_choices_load(const char *path, const char *base)
 {
-    FILE *f;
     char buf[256];
 
     nlines = 0;
     while (base && *base) {
         size_t n = strcspn(base, "\r\n");
         snprintf(buf, sizeof buf, "%.*s", (int)(n < sizeof buf - 1 ? n : sizeof buf - 1), base);
-        add_line(buf, 1);
+        add_line(buf, 1, 0);
         base += n;
         while (*base == '\r' || *base == '\n')
             base++;
     }
-    if (!(f = fopen(path, "r")))
-        return;
-    while (fgets(buf, sizeof buf, f)) {
-        buf[strcspn(buf, "\r\n")] = 0;
-        add_line(buf, 0);
-    }
-    fclose(f);
+    unread = read_lines(path) != 0;
 }
 
 int tr_choices_save(const char *path)
@@ -105,6 +150,8 @@ int tr_choices_save(const char *path)
     FILE *f;
     int i, ok;
 
+    if (unread && read_again(path) != 0)
+        return -1; /* saving now would lose what is in it */
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     if (!(f = fopen(tmp, "w")))
         return -1;
@@ -116,26 +163,52 @@ int tr_choices_save(const char *path)
     for (i = 0; i < nlines; i++) {
         if (lines[i].base)
             continue;
-        if (lines[i].parsed)
-            fprintf(f, "%s %s\n", lines[i].what, lines[i].model);
-        else
-            fprintf(f, "%s\n", lines[i].text);
+        if (lines[i].parsed) {
+            int n = 0; /* where a note after the model starts */
+            sscanf(lines[i].text, "%*95s %*63s%n", &n);
+            fprintf(f, "%s %s%s", lines[i].what, lines[i].model, lines[i].text + n);
+        } else {
+            fprintf(f, "%s", lines[i].text);
+        }
+        if (i + 1 == nlines || !lines[i + 1].part)
+            fprintf(f, "\n");
     }
-    ok = fclose(f) == 0;
-    return ok ? tp_replace_file(tmp, path) : -1;
+    /* On a full disk the picks from before stay. */
+    ok = !ferror(f);
+    if (fclose(f) != 0 || !ok) {
+        remove(tmp);
+        return -1;
+    }
+    return tp_replace_file(tmp, path);
+}
+
+static int prefix_ieq(const char *s, const char *pre)
+{
+    for (; *pre; pre++, s++) {
+        char a = *s == '\\' ? '/' : *s, c = *pre == '\\' ? '/' : *pre;
+        if (a >= 'a' && a <= 'z') a = (char)(a - 32);
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+        if (a != c)
+            return 0;
+    }
+    return 1;
+}
+
+/* The same folder or key, in any case and with either slash. */
+static int same_line(const char *a, const char *b)
+{
+    return prefix_ieq(a, b) && strlen(a) == strlen(b);
 }
 
 /* The line for what: the file's own (base 0) first, else the shipped one
- * when any is 1. */
+ * when any is 1. Of several the last, which is the one the build takes. */
 static Line *find_line_in(const char *what, int any)
 {
-    int i;
-    for (i = 0; i < nlines; i++)
-        if (lines[i].parsed && !lines[i].base && !strcmp(lines[i].what, what))
-            return &lines[i];
-    for (i = 0; any && i < nlines; i++)
-        if (lines[i].parsed && lines[i].base && !strcmp(lines[i].what, what))
-            return &lines[i];
+    int i, base;
+    for (base = 0; base <= any; base++)
+        for (i = nlines - 1; i >= 0; i--)
+            if (lines[i].parsed && lines[i].base == base && same_line(lines[i].what, what))
+                return &lines[i];
     return NULL;
 }
 
@@ -155,9 +228,13 @@ void tr_choice_set(const char *what, const char *model)
     Line *l = find_line_in(what, 0);
 
     if (!model) {
-        if (l) {
-            memmove(l, l + 1, sizeof(Line) * (size_t)(nlines - (l - lines) - 1));
-            nlines--;
+        /* All of the file's lines for it, or an earlier one would count again. */
+        for (; l; l = find_line_in(what, 0)) {
+            int n = 1;
+            while (l + n < lines + nlines && l[n].part)
+                n++;
+            memmove(l, l + n, sizeof(Line) * (size_t)(nlines - (l - lines) - n));
+            nlines -= n;
         }
         return;
     }
@@ -178,18 +255,6 @@ void tr_choice_set(const char *what, const char *model)
     snprintf(l->model, sizeof l->model, "%s", model);
 }
 
-static int prefix_ieq(const char *s, const char *pre)
-{
-    for (; *pre; pre++, s++) {
-        char a = *s == '\\' ? '/' : *s, c = *pre == '\\' ? '/' : *pre;
-        if (a >= 'a' && a <= 'z') a = (char)(a - 32);
-        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
-        if (a != c)
-            return 0;
-    }
-    return 1;
-}
-
 const char *tr_choice_for(uint64_t key, const char *dir, int *from)
 {
     char k[24], d[128];
@@ -207,7 +272,7 @@ const char *tr_choice_for(uint64_t key, const char *dir, int *from)
     for (i = 0; i < nlines; i++) {
         const char *w = lines[i].what;
         size_t n = strlen(w);
-        if (lines[i].parsed && n > bestlen && w[n - 1] == '/' && prefix_ieq(d, w)) {
+        if (lines[i].parsed && n > bestlen && prefix_ieq(d, w)) {
             best = find_line(w)->model;
             bestlen = n;
         }
@@ -219,6 +284,18 @@ const char *tr_choice_for(uint64_t key, const char *dir, int *from)
     *from = 0;
     best = tr_choice_get("*");
     return best ? best : tp_models[0].name;
+}
+
+void tr_pick(uint64_t key, const char *dir, const char *model)
+{
+    char what[24], want[64];
+    int from;
+
+    snprintf(want, sizeof want, "%s", model ? model : tr_choice_for(0, dir, &from));
+    snprintf(what, sizeof what, "%016llx", (unsigned long long)key);
+    tr_choice_set(what, NULL);
+    if (strcmp(tr_choice_for(key, dir, &from), want) != 0)
+        tr_choice_set(what, want);
 }
 
 /* ---- the index ---- */
@@ -296,7 +373,7 @@ int tr_index_build(const char *disc, const char *work_dir, volatile int *done, v
     char path[1100], tmp[1110], line[256];
     FILE *f;
     IndexWalk iw;
-    int n;
+    int n, ok = 0;
 
     nentries = nfolders = 0;
     index_ready = 0;
@@ -324,14 +401,19 @@ int tr_index_build(const char *disc, const char *work_dir, volatile int *done, v
     iw.done = done;
     iw.cancel = cancel;
     n = tp_disc_walk(disc, index_cb, &iw);
-    if (iw.out)
-        fclose(iw.out);
+    if (iw.out) {
+        ok = !ferror(iw.out);
+        ok = fclose(iw.out) == 0 && ok;
+    }
     if (n < 0 || (cancel && *cancel)) {
         remove(tmp);
         nentries = nfolders = 0;
         return -1;
     }
-    tp_replace_file(tmp, path);
+    /* Kept for the next time only when all of it was written: the page
+     * would list the textures of half a disc from then on. */
+    if (!ok || tp_replace_file(tmp, path) != 0)
+        remove(tmp);
     index_ready = 1;
     return 0;
 }

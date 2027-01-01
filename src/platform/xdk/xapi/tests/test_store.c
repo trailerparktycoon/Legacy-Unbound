@@ -6,7 +6,8 @@
  * U:\ reaches its disk, into the same slot, and never over a save the
  * session didn't bring; a delete stays in the session; a set that isn't
  * whole, that gives this console a character it didn't bring, or that
- * leaves out one it did, is refused. */
+ * leaves out one it did, is refused. What does go to the disk is within the
+ * game's limits, whatever the game holds. */
 #include "xdk/xapi.h"
 
 #include "../savestore.h"
@@ -96,6 +97,7 @@ static int disk_body(const char *user, int slot, unsigned char *data)
 {
     char path[GDL_PATH_MAX];
     unsigned char xsv[20 + GDL_CHAR_SIZE];
+    XCALCSIG_SIGNATURE sig;
     FILE *f;
     size_t got;
 
@@ -107,7 +109,9 @@ static int disk_body(const char *user, int slot, unsigned char *data)
     if (got != sizeof(xsv))
         return 0;
     memcpy(data, xsv + 20, GDL_CHAR_SIZE);
-    return 1;
+    /* Only one the game would load: signed as it signs them. */
+    sign(data, GDL_CHAR_SIZE, &sig);
+    return memcmp(&sig, xsv, 20) == 0;
 }
 
 /* A save put on a console's disk behind the session's back. */
@@ -153,6 +157,16 @@ static int gold(const unsigned char *s)
     return s[0x350 + 0x30] | s[0x350 + 0x31] << 8;
 }
 
+/* character() far into the game: 250 crystals in class 0's nine counts and
+ * vibration on High, the most the game itself gives either. */
+static void far_on(unsigned char *s, const char *name, int gold)
+{
+    character(s, name, gold);
+    for (int w = 0; w < 9; w++)
+        s[0x350 + 0x1E + 2 * w] = 250;
+    s[0x2971] = 3;
+}
+
 /* Record i of a set: its seat and slot. */
 static int rec_seat(const unsigned char *set, int i)
 {
@@ -176,6 +190,50 @@ static void rec_redo(unsigned char *set, int i, int gold_xor, int seat, int slot
     gdl_char_pack(rec, body, seat < 0 ? s : (unsigned)seat, slot < 0 ? t : (unsigned)slot);
 }
 
+/* A joiner's character far into the game goes through a session as the
+ * game wrote it: into the set, to the game, and back to its own disk. */
+static void far_on_session(void)
+{
+    static unsigned char a[GDL_CHAR_SIZE], back[GDL_CHAR_SIZE];
+    static unsigned char own[GDL_CHAR_SLOTS * GDL_CHAR_RECORD], set[GDL_STORE_MAX];
+    const unsigned char *recs[4] = {NULL, own};
+    const int nrecs[4] = {0, 1};
+    size_t len;
+
+    use_disk("far-on");
+    far_on(a, "FAR", 100);
+    disk_put("far-on", 4, a);
+    CHECK_EQ(gdl_store_mine(1, own), 1);
+    len = gdl_store_assign(set, NULL, 3, recs, nrecs);
+    CHECK_EQ(gdl_store_load(set, len, 1), 0);
+    gdl_store_view(1);
+    CHECK(game_load(4, back));
+    CHECK(memcmp(back, a, GDL_CHAR_SIZE) == 0);
+    /* Played on from what the session gave it, and saved. */
+    back[0x350 + 0x30] = a[0x350 + 0x30] = 101;
+    game_save(4, back);
+    CHECK(disk_body("far-on", 4, back));
+    CHECK(memcmp(back, a, GDL_CHAR_SIZE) == 0);
+
+    /* Dropped before its first save, then back in its place: the disk still
+     * holds the save the match began with, so what it saves from then on
+     * goes there. Even one the limits change (50 potions: the set holds 9). */
+    a[0x350] = 50;
+    disk_put("far-on", 4, a);
+    CHECK_EQ(gdl_store_mine(1, own), 1);
+    len = gdl_store_assign(set, NULL, 3, recs, nrecs);
+    CHECK_EQ(gdl_store_load_resume(set, len, 1), 0);
+    gdl_store_resume_live();
+    gdl_store_view(1);
+    CHECK(game_load(4, back));
+    CHECK_EQ(back[0x350], 9);
+    back[0x350 + 0x30] = 102;
+    game_save(4, back);
+    CHECK(disk_body("far-on", 4, back));
+    CHECK_EQ(gold(back), 102);
+    gdl_store_view(-1);
+}
+
 /* The write barrier (file.c gdl_xapi_write_barrier) sees the default
  * viewer: a frame it sends back starts as the first run did. */
 static int barriers, barrier_viewer = 99;
@@ -184,6 +242,240 @@ static void barrier_hook(void)
 {
     barriers++;
     barrier_viewer = gdl_store_viewer();
+}
+
+/* A character as the game itself writes one: the rumble a new one has, more
+ * than 99 of a crystal, picked-up speed past 999, never saved before. */
+static void plain(unsigned char *s, const char *name, int g)
+{
+    static const float speed = 1500.0f;
+
+    character(s, name, g);
+    s[0xB] = 0xFF;
+    s[0x350 + 0x1E + 2 * 7] = 225;             /* crystals[7] */
+    s[0x350 + 0x34 + 4] = 7;                   /* powerup 0: speed */
+    memcpy(s + 0x350 + 0x34 + 8, &speed, 4);
+    s[0x2971] = 2;
+}
+
+/* A character the game writes nowhere by itself: indexes past their tables,
+ * a name with no end, gold below 0. */
+static void out_of_limits(unsigned char *s)
+{
+    plain(s, "MALLORY!", 1);
+    s[0x8] = 0xFF;                  /* class 0x7FFF */
+    s[0x9] = 0x7F;
+    s[0xA] = 200;                   /* colour */
+    s[0x350 + 0x0] = 0xFF;          /* potions -1 */
+    s[0x350 + 0x1] = 0xFF;
+    memset(s + 0x350 + 0x30, 0xFF, 4); /* gold -1 */
+    s[0x350 + 0x34 + 4] = 5;        /* an attack powerup, element 15 */
+    s[0x350 + 0x34 + 12] = 0x0F;
+    s[0x2970] = 0xEE;               /* control scheme */
+}
+
+/* The set two players start from: the host's one character and the
+ * joiner's own. */
+static size_t two_set(unsigned char *set, const char *host, const char *joiner)
+{
+    static unsigned char hrecs[GDL_CHAR_SLOTS * GDL_CHAR_RECORD], jrecs[GDL_CHAR_SLOTS * GDL_CHAR_RECORD];
+    const unsigned char *recs[4] = {hrecs, jrecs, NULL, NULL};
+    int n[4] = {0};
+
+    use_disk(host);
+    n[0] = gdl_store_mine(0, hrecs);
+    use_disk(joiner);
+    n[1] = gdl_store_mine(1, jrecs);
+    return gdl_store_assign(set, NULL, 3, recs, n);
+}
+
+/* A joiner's own save, out of the limits: the session keeps what the game
+ * wrote, the disk gets it within them and signed. One the game writes by
+ * itself goes to the disk byte for byte. */
+static void disk_within_limits(void)
+{
+    static unsigned char set[GDL_STORE_MAX], c[GDL_CHAR_SIZE], want[GDL_CHAR_SIZE], back[GDL_CHAR_SIZE];
+    size_t len;
+
+    plain(c, "HOST", 1);
+    disk_put("limits-host", 0, c);
+    plain(c, "MINE", 2);
+    disk_put("limits", 3, c);
+    len = two_set(set, "limits-host", "limits");
+    CHECK_EQ(len, GDL_STORE_HEAD + 2 * (size_t)GDL_CHAR_RECORD);
+    CHECK_EQ(gdl_store_load(set, len, 1), 0);
+    gdl_store_view(1);
+    CHECK(game_load(3, back));
+    CHECK(memcmp(back, c, GDL_CHAR_SIZE) == 0);
+
+    plain(c, "MINE", 77);
+    game_save(3, c);
+    CHECK(disk_body("limits", 3, back));
+    CHECK(memcmp(back, c, GDL_CHAR_SIZE) == 0);
+
+    for (int slot = 3; slot < 5; slot++) { /* its own slot, and a new character's */
+        out_of_limits(c);
+        memcpy(want, c, sizeof(want));
+        CHECK(gdl_char_clamp(want) >= 7);
+        game_save(slot, c);
+        CHECK(game_load(slot, back));
+        CHECK(memcmp(back, c, GDL_CHAR_SIZE) == 0);
+        CHECK(disk_body("limits", slot, back));
+        CHECK(memcmp(back, want, GDL_CHAR_SIZE) == 0);
+        CHECK_EQ(gdl_char_clamp(back), 0);
+    }
+    gdl_store_view(-1);
+}
+
+static HANDLE open_rw(const char *path)
+{
+    return CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 3, NULL, OPEN_ALWAYS, 0x10000080, NULL);
+}
+
+/* A save the game would refuse to load never goes over one it would. */
+static void disk_signed(void)
+{
+    static unsigned char set[GDL_STORE_MAX], c[GDL_CHAR_SIZE], back[GDL_CHAR_SIZE];
+    size_t len;
+    DWORD put;
+    HANDLE h;
+
+    plain(c, "GOOD", 5);
+    disk_put("signed", 0, c);
+    len = two_set(set, "limits-host", "signed");
+    CHECK_EQ(gdl_store_load(set, len, 1), 0);
+    gdl_store_view(1);
+    h = open_rw("U:\\000000000030\\Game.xsv");
+    CHECK(h != INVALID_HANDLE_VALUE);
+    CHECK(WriteFile(h, "not the signature...", 20, &put, NULL) && put == 20);
+    CloseHandle(h);
+    CHECK(disk_body("signed", 0, back));
+    CHECK(memcmp(back, c, GDL_CHAR_SIZE) == 0);
+    gdl_store_view(-1);
+}
+
+/* The options file on this console's disk: its size, or -1 for none. */
+static int disk_options(int opts[8])
+{
+    size_t got;
+    GdlPath p;
+    FILE *f;
+
+    if (gdl_xapi_resolve("T:\\GameOptions.opt", &p) != 0 || !(f = fopen(p.host_path, "rb")))
+        return -1;
+    got = fread(opts, 1, 8 * sizeof(int), f);
+    if (got == 8 * sizeof(int) && fgetc(f) != EOF)
+        got++;
+    fclose(f);
+    return (int)got;
+}
+
+/* Player 1's options, saved in a session: within the limits and only whole.
+ * The game's difficulty indexes a table of three each time a level loads. */
+static void options_within_limits(void)
+{
+    static unsigned char set[GDL_STORE_MAX], own[GDL_CHAR_SLOTS * GDL_CHAR_RECORD];
+    static const int good[8] = {255, 0, 1, -128, 40, 2, 1, 2};
+    static const int wild[8] = {300, -1, 5, 9000, -9000, 0x7FFFFFFF, -3, 77};
+    static const int held[8] = {255, 0, 1, 256, -256, 2, 0, 2};
+    const unsigned char *recs[4] = {own, NULL, NULL, NULL};
+    int n[4] = {0}, opts[8];
+    size_t len;
+    DWORD put;
+    HANDLE h;
+
+    use_disk("options");
+    n[0] = gdl_store_mine(0, own);
+    len = gdl_store_assign(set, NULL, 1, recs, n);
+    CHECK_EQ(gdl_store_load(set, len, 0), 0);
+    h = open_rw("T:\\GameOptions.opt");
+    CHECK(WriteFile(h, good, sizeof(good), &put, NULL));
+    CloseHandle(h);
+    CHECK_EQ(disk_options(opts), (int)sizeof(opts));
+    CHECK(memcmp(opts, good, sizeof(opts)) == 0);
+    h = open_rw("T:\\GameOptions.opt");
+    CHECK(WriteFile(h, wild, sizeof(wild), &put, NULL));
+    CloseHandle(h);
+    CHECK_EQ(disk_options(opts), (int)sizeof(opts));
+    CHECK(memcmp(opts, held, sizeof(opts)) == 0);
+    /* More than the game's 32 bytes: the disk's stay as they were. */
+    h = open_rw("T:\\GameOptions.opt");
+    CHECK(WriteFile(h, good, sizeof(good), &put, NULL) && WriteFile(h, good, 4, &put, NULL));
+    CloseHandle(h);
+    CHECK_EQ(disk_options(opts), (int)sizeof(opts));
+    CHECK(memcmp(opts, held, sizeof(opts)) == 0);
+}
+
+/* Joining mid-game, the start's set can hold a character under this seat,
+ * a player's who has since left. Until this console's own characters are in
+ * (gdl_store_seat_set) none of it is this console's: a host that never
+ * sends them can't have the character saved here, in a slot free here. */
+static void late_needs_own(void)
+{
+    static unsigned char set[GDL_STORE_MAX], own[GDL_CHAR_SLOTS * GDL_CHAR_RECORD];
+    static unsigned char c[GDL_CHAR_SIZE], back[GDL_CHAR_SIZE];
+    size_t len;
+    int n;
+
+    plain(c, "LEFT", 9);
+    disk_put("late-left", 5, c);
+    len = two_set(set, "limits-host", "late-left");
+    plain(c, "OWN", 3);
+    disk_put("late-own", 0, c);
+    use_disk("late-own");
+    n = gdl_store_mine(1, own);
+    CHECK_EQ(n, 1);
+    CHECK_EQ(gdl_store_load_late(set, len, 1), 0);
+    gdl_store_view(1);
+    CHECK_EQ(game_list(), 1 << 5);
+    CHECK(game_load(5, c));
+    game_save(5, c);
+    CHECK(game_load(5, back));
+    CHECK(!disk_body("late-own", 5, back));
+    /* Its own are in: it saves as any player. */
+    CHECK_EQ(gdl_store_seat_set(1, own, n), 0);
+    CHECK_EQ(game_list(), 1 << 0);
+    plain(c, "NEW", 4);
+    game_save(5, c);
+    CHECK(disk_body("late-own", 5, back));
+    CHECK(memcmp(back, c, GDL_CHAR_SIZE) == 0);
+    gdl_store_view(-1);
+}
+
+/* Back after a drop, the disk's save is one the match started from: the
+ * slot is still this console's, whether the save is just as the game wrote
+ * it or held a value the match's records had to bring within the limits. */
+static void resume_own_slot(void)
+{
+    static unsigned char set[GDL_STORE_MAX], c[GDL_CHAR_SIZE], back[GDL_CHAR_SIZE];
+    size_t len;
+
+    plain(c, "PLAIN", 10);
+    disk_put("resume", 0, c);
+    plain(c, "EDITED", 20);
+    c[0x350] = 50; /* 50 potions: the match's record has 9 */
+    disk_put("resume", 1, c);
+    plain(c, "WROTE", 30);
+    disk_put("resume", 2, c);
+    len = two_set(set, "limits-host", "resume");
+    CHECK_EQ(gdl_store_load_resume(set, len, 1), 0);
+    gdl_store_view(1);
+    /* Slot 2: the match's last save before the drop, out of the limits in
+     * the session, is on the disk within them. */
+    out_of_limits(c);
+    game_save(2, c);
+    gdl_char_clamp(c);
+    disk_put("resume", 2, c);
+    plain(c, "LATER", 31); /* one more in the replay, not on the disk */
+    game_save(2, c);
+    gdl_store_resume_live();
+    for (int slot = 0; slot < 3; slot++) {
+        plain(c, "BACK", 100 + slot);
+        game_save(slot, c);
+        CHECK(disk_body("resume", slot, back));
+        CHECK_EQ(gold(back), 100 + slot);
+    }
+    gdl_store_view(-1);
 }
 
 int main(void)
@@ -455,6 +747,37 @@ int main(void)
         CHECK(GDL_STORE_MAX >= GDL_STORE_HEAD + 32 * (size_t)GDL_CHAR_RECORD);
     }
 
+    /* A damaged file in a slot isn't a save the session didn't bring: the
+     * menus show that slot empty, so a character saved there goes to the
+     * disk, not only into the session. */
+    {
+        char p[GDL_PATH_MAX];
+        FILE *f;
+
+        use_disk("damaged");
+        snprintf(p, sizeof(p), "%s/damaged/U/000000000034", test_root);
+        CHECK_EQ(gdl_host_mkdirs(p), 0);
+        strncat(p, "/Game.xsv", sizeof(p) - strlen(p) - 1);
+        f = fopen(p, "wb");
+        CHECK(f && fwrite("cut short", 1, 9, f) == 9);
+        if (f)
+            fclose(f);
+        CHECK_EQ(gdl_store_mine(1, jown), 0);
+        recs[0] = own;
+        nrecs[0] = 1;
+        recs[1] = jown;
+        nrecs[1] = 0;
+        len = gdl_store_assign(two, prefs, 3, recs, nrecs);
+        CHECK_EQ(gdl_store_load(two, len, 1), 0);
+        gdl_store_view(1);
+        CHECK_EQ(game_list(), 0);
+        character(c, "HELEN", 5150);
+        game_save(4, c);
+        gdl_store_view(-1);
+        CHECK(disk_body("damaged", 4, back));
+        CHECK(memcmp(back, c, GDL_CHAR_SIZE) == 0);
+    }
+
     /* Four players with all eight slots full each: 32 records. Each
      * player's U:\ holds its own eight (here read from one folder as each
      * seat in turn, with the gold telling them apart), every console loads
@@ -617,8 +940,118 @@ int main(void)
             CHECK(disk_body("full", 7, back));
             CHECK_EQ(gold(back), 9999);
             gdl_store_view(-1);
+            /* A start that failed with its saves loaded (net.c
+             * gdl_net_start), a returning player's here, whose replay
+             * writes nothing to the disk: from then on every player has
+             * the disk's own saves, as with no session. */
+            CHECK_EQ(gdl_store_load_resume(four, len, 3), 0);
+            gdl_store_view(3);
+            gdl_store_end();
+            CHECK(!gdl_store_active());
+            CHECK_EQ(gdl_store_viewer(), -1);
+            for (int plyr = 0; plyr < 4; plyr++) {
+                gdl_store_view(plyr);
+                CHECK_EQ(game_list(), 0xFF);
+                CHECK(game_load(7, back));
+                CHECK_EQ(gold(back), plyr ? 7400 + plyr - 1 : 9999);
+                character(c, "LOCAL", 7400 + plyr);
+                game_save(7, c);
+                CHECK(disk_body("full", 7, back));
+                CHECK_EQ(gold(back), 7400 + plyr);
+            }
+            gdl_store_end(); /* none to end: the same */
+            CHECK_EQ(game_list(), 0xFF);
+        }
+
+        /* Joining mid-game in a seat another player had: the match played
+         * again from its start has that player's characters in the seat
+         * (here the set's, then those of one who joined after it), and
+         * what they save there never reaches this console's disk, not even
+         * a slot it has free. Its own characters come at its first frame,
+         * and its saves reach its disk from then on. */
+        {
+            static unsigned char late_mine[GDL_CHAR_SLOTS * GDL_CHAR_RECORD], second[GDL_CHAR_SLOTS * GDL_CHAR_RECORD];
+
+            use_disk("second");
+            character(c, "SECOND", 2001);
+            disk_put("second", 1, c);
+            CHECK_EQ(gdl_store_mine(3, second), 1);
+            use_disk("late");
+            character(c, "LATE", 3001);
+            disk_put("late", 1, c);
+            character(c, "LATE", 3002);
+            disk_put("late", 2, c);
+            CHECK_EQ(gdl_store_mine(3, late_mine), 2);
+
+            CHECK_EQ(gdl_store_load_late(four, len, 3), 0);
+            gdl_store_view(3);
+            CHECK_EQ(game_list(), 0xFF);
+            CHECK(game_load(1, back));
+            CHECK_EQ(gold(back), 1001);
+            character(c, "FIRST", 1101);
+            game_save(1, c);
+            game_save(5, c);
+            CHECK(game_load(5, back));
+            CHECK_EQ(gold(back), 1101);
+            CHECK(disk_body("late", 1, back));
+            CHECK_EQ(gold(back), 3001);
+            CHECK(!disk_body("late", 5, back));
+            /* The next one in the seat brought one character. */
+            CHECK_EQ(gdl_store_seat_restore(3, second, 1), 0);
+            CHECK_EQ(game_list(), 1 << 1);
+            CHECK(game_load(1, back));
+            CHECK_EQ(gold(back), 2001);
+            character(c, "SECOND", 2101);
+            game_save(1, c);
+            game_save(6, c);
+            CHECK(disk_body("late", 1, back));
+            CHECK_EQ(gold(back), 3001);
+            CHECK(!disk_body("late", 6, back));
+            /* This console's own: exactly those, checked first. */
+            CHECK_EQ(gdl_store_seat_check(3, second, 1), -1);
+            CHECK_EQ(gdl_store_seat_check(3, late_mine, 1), -1);
+            CHECK_EQ(gdl_store_seat_check(3, late_mine, 2), 0);
+            CHECK(game_load(1, back));
+            CHECK_EQ(gold(back), 2101);
+            CHECK_EQ(gdl_store_seat_set(3, late_mine, 2), 0);
+            CHECK_EQ(game_list(), 1 << 1 | 1 << 2);
+            CHECK(game_load(2, back));
+            CHECK_EQ(gold(back), 3002);
+            character(c, "LATE", 3101);
+            game_save(1, c);
+            game_save(5, c);
+            CHECK(disk_body("late", 1, back));
+            CHECK_EQ(gold(back), 3101);
+            CHECK(disk_body("late", 5, back));
+            CHECK_EQ(gold(back), 3101);
+            CHECK(disk_body("late", 2, back));
+            CHECK_EQ(gold(back), 3002);
+            CHECK_EQ(gdl_store_seat_restore(3, second, 1), -1); /* its own seat now */
+            gdl_store_view(-1);
+            /* On the others' consoles the seat's characters change too. */
+            CHECK_EQ(gdl_store_mine(0, late_mine), 3);
+            use_disk("full");
+            CHECK_EQ(gdl_store_mine(0, full[0]), 8);
+            nrecs[3] = 8;
+            len = gdl_store_assign(four, prefs, 0xF, recs, nrecs);
+            CHECK_EQ(gdl_store_load(four, len, 0), 0);
+            CHECK_EQ(gdl_store_seat_set(3, second, 1), 0);
+            gdl_store_view(3);
+            CHECK_EQ(game_list(), 1 << 1);
+            CHECK(game_load(1, back));
+            CHECK_EQ(gold(back), 2001);
+            gdl_store_view(0);
+            CHECK_EQ(game_list(), 0xFF);
+            gdl_store_view(-1);
         }
     }
+
+    far_on_session();
+    disk_within_limits();
+    disk_signed();
+    options_within_limits();
+    late_needs_own();
+    resume_own_slot();
 
     gdl_host_remove_tree(test_root);
     return check_result("xapi_store");

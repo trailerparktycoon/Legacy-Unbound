@@ -231,8 +231,10 @@ const char *ui_fit_end(UiCanvas *c, int face, float size, float w, const char *s
 {
     int n = (int)strlen(s);
 
-    if (ui_text_width(c, face, size, s) <= w || n + 4 > outsz)
+    if (ui_text_width(c, face, size, s) <= w || outsz < 5)
         return s;
+    if (n > outsz - 3)
+        n = outsz - 3; /* what out has room for, less the letter below */
     while (n > 0) {
         do
             n--;
@@ -249,9 +251,9 @@ const char *ui_fit_mid(UiCanvas *c, int face, float size, float w, const char *s
 {
     int n = (int)strlen(s), cut = 0;
 
-    if (ui_text_width(c, face, size, s) <= w || n + 4 > outsz)
+    if (ui_text_width(c, face, size, s) <= w || outsz < 5)
         return s;
-    for (cut = 1; cut < n; cut++) {
+    for (cut = n + 4 > outsz ? n + 4 - outsz : 1; cut < n; cut++) { /* from what out has room for */
         int a = (n - cut) / 2, b = a + cut;
         while (a > 0 && ((unsigned char)s[a] & 0xC0) == 0x80)
             a--;

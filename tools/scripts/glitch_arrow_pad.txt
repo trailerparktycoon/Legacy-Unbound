@@ -1,0 +1,39 @@
+# Pad script for glitch_pictures.py's streak run (format: docs/xapi.md): a new
+# character in the Tower shoots an arrow to the left (1488) and pauses with
+# it in the air (1520). The run without the arrow leaves out the 1488 line.
+0 0 NONE
+200 0 START
+260 0 NONE
+300 0 A
+360 0 NONE
+400 0 A
+460 0 NONE
+620 0 UP
++6 0 NONE
++20 0 RIGHT
++6 0 NONE
++20 0 A
++6 0 NONE
+690 0 RIGHT
+694 0 NONE
+710 0 RIGHT
+714 0 NONE
+758 0 A
+764 0 NONE
+900 0 A
++6 0 NONE
+960 0 A
++6 0 NONE
+1020 0 A
++6 0 NONE
+1080 0 A
++6 0 NONE
+1140 0 A
++6 0 NONE
+1200 0 A
++6 0 NONE
+1470 0 LX=-32768
+1484 0 NONE
+1488 0 A
+1520 0 A START
+1524 0 NONE

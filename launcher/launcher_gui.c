@@ -5,8 +5,10 @@
  * letterboxed into the window. */
 #include "launcher_gui.h"
 
+#include "gdl_gamescope.h"
 #include "gdl_invite.h"
 #include "gdl_platform.h"
+#include "gdl_room_keys.h"
 #include "launcher_core.h"
 #include "lc_links.h"
 #include "lc_update.h"
@@ -18,6 +20,9 @@
 #include "ui_notes.h"
 #include "ui_report.h"
 #include "ui_saves.h"
+#include "ui_disc.h"
+#include "lc_pick.h"
+#include "lc_window.h"
 #include "ui_scene.h"
 
 #include <SDL.h>
@@ -238,6 +243,7 @@ static struct {
     float drop_x, drop_y, drop_w, drop_h;
     /* Controls. */
     int pad_tab, capture;
+    SDL_Scancode key_at; /* the pressed key's position, 0 when not known */
     int nbinds;
     const GdlSetting *binds[MAX_BINDS];
     /* Messages. */
@@ -268,7 +274,7 @@ static struct {
     int hd_style;    /* the style the next build makes: [video] hd_style */
     uint64_t hd_bytes[2];
     char hd_model[64];
-    char sd_drive[8];
+    char sd_drive[256]; /* tp_find_sd_card */
     /* The review (PAGE_REVIEW). */
     int rv_folder, rv_tex, rv_thumb0;
     float rv_cx, rv_cy;
@@ -277,10 +283,13 @@ static struct {
     int report_on, report_opened;
     /* "Saves" (docs/cross-save.md): its pages over the window. */
     int saves_on;
+    /* "Game files" (ui_disc.h), where there is no file window. */
+    int disc_on;
 } st;
 
 static UiReport report;
 static UiSaves saves;
+static UiDisc disc_page;
 
 static Hit hits[MAX_HITS], last_hits[MAX_HITS];
 static int nhits, nlast_hits;
@@ -684,10 +693,114 @@ static void upd_banner(UiCanvas *c, float x, float y, float w, float h)
 
 /* ---- jobs ---- */
 
+static SDL_Window *win;
+static uint64_t clock0; /* st.t's zero */
+
+static void clock_now(void)
+{
+    st.t = (double)(SDL_GetPerformanceCounter() - clock0) / SDL_GetPerformanceFrequency();
+}
+
+/* ---- the game files (gdl_disc_pick.h) ---- */
+
+static void disc_choose(void);
+
+static void disc_take(const char *path)
+{
+    char text[600], name[80];
+    int r = lc_disc_set(path);
+
+    if (r == GDL_DISC_OK) {
+        toast("Your game files are set. Press Play.");
+        return;
+    }
+    if (r < 0) {
+        modal_open("Your choice couldn't be saved", "The settings file couldn't be written. Is the drive full?", NULL,
+                   NULL);
+        return;
+    }
+    snprintf(text, sizeof text, "%s: %s", gdl_disc_name(path, name, sizeof name),
+             r == GDL_DISC_NOT_XBOX && gdl_disc_is_folder(path)
+                 ? "There's no default.xbe in this folder. Choose the folder that holds the files extracted from your "
+                   "disc, or a disc image (.iso)."
+                 : gdl_disc_check_text(r));
+    modal_open("That can't be used", text, "Choose another", disc_choose);
+}
+
+static void disc_choose(void)
+{
+    static char path[2048];
+    int r;
+
+    drop_close();
+    r = lc_pick_disc(win, path, sizeof path);
+    clock_now(); /* the file window held the loop: a toast counts from now */
+    if (r > 0)
+        disc_take(path);
+    if (r >= 0)
+        return;
+    /* No file window here: the page the game itself has. */
+    disc_page.launcher = 1;
+    ui_disc_open(&disc_page, lc_install_dir(), lc_has_disc() ? lc_disc_where() : "",
+                 lc_disc_lost(NULL)[0] ? lc_disc_help() : NULL);
+    st.disc_on = 1;
+}
+
+static void disc_after(int r)
+{
+    if (r == UI_DISC_KEEP)
+        return;
+    st.disc_on = 0;
+    if (r == UI_DISC_PICKED)
+        disc_take(disc_page.picked);
+    ui_disc_close(&disc_page);
+}
+
+static void disc_key(SDL_Keycode sym)
+{
+    unsigned b = 0;
+
+    switch (sym) {
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER: b = UI_DISC_B_OK; break;
+    case SDLK_ESCAPE:
+    case SDLK_BACKSPACE: b = UI_DISC_B_BACK; break;
+    case SDLK_UP: b = UI_DISC_B_UP; break;
+    case SDLK_DOWN: b = UI_DISC_B_DOWN; break;
+    case SDLK_LEFT:
+    case SDLK_PAGEUP: b = UI_DISC_B_LEFT; break;
+    case SDLK_RIGHT:
+    case SDLK_PAGEDOWN: b = UI_DISC_B_RIGHT; break;
+    default: break;
+    }
+    if (b)
+        disc_after(ui_disc_input(&disc_page, b));
+}
+
+/* The Game files card, and Play with none. */
+static void disc_ask(void)
+{
+    int why;
+
+    lc_disc_again(0);
+    if (lc_disc_lost(&why)[0] && !lc_has_disc())
+        modal_open(why == GDL_DISC_GONE ? "Can't open your game files" : "Can't use your game files", lc_disc_help(),
+                   "Choose another", disc_choose);
+    else if (lc_disc_video_only())
+        modal_open("That's the disc's video part", lc_disc_help(), "Choose disc image", disc_choose);
+    else
+        disc_choose();
+}
+
 static void play(void)
 {
     char err[600];
 
+    lc_disc_again(1);
+    if (!lc_has_disc()) {
+        disc_ask();
+        return;
+    }
     if (lc_play(err, sizeof err, 0, NULL) != 0) {
         modal_open("The game didn't start", err, NULL, NULL);
         return;
@@ -698,7 +811,7 @@ static void play(void)
 
 static void open_folder(void)
 {
-    char url[1200], dir[1024];
+    char url[1200], dir[1024], shown[1100];
     size_t n;
 
     snprintf(dir, sizeof dir, "%s", gdl_config_path());
@@ -706,7 +819,7 @@ static void open_folder(void)
     while (n > 0 && dir[n - 1] != '/' && dir[n - 1] != '\\')
         dir[--n] = 0;
     /* file:///C:/... on Windows; a POSIX path already starts with its /. */
-    snprintf(url, sizeof url, dir[0] == '/' ? "file://%s" : "file:///%s", dir);
+    snprintf(url, sizeof url, dir[0] == '/' ? "file://%s" : "file:///%s", gdl_disc_shown(dir, shown, sizeof shown));
     if (!dir[0] || SDL_OpenURL(url) != 0)
         modal_open("Something went wrong", "The settings folder couldn't be opened.", NULL, NULL);
 }
@@ -714,10 +827,11 @@ static void open_folder(void)
 /* Portable mode (gdl_portable.h): settings and saves next to the game. */
 static void portable_switch(void)
 {
-    char msg[1200];
-    int on = !lc_portable_on();
+    char own[1200], msg[1800];
+    int on = !lc_portable_on(), rc = lc_portable_set(on, own, (int)sizeof own);
 
-    if (lc_portable_set(on, msg, (int)sizeof msg) != 0) {
+    gdl_disc_shown(own, msg, sizeof msg);
+    if (rc != 0) {
         modal_open("Nothing was changed", msg, NULL, NULL);
         return;
     }
@@ -791,13 +905,15 @@ static void field(UiCanvas *c, int id, float x, float y, float w, float h, const
 {
     char buf[128];
     int hov = st.hover == id && !dim;
+    int asks = st.capture >= 0 && id == ID_BIND + st.capture; /* "Press a key" needs the arrow's room */
     uint32_t border = active ? ACCENT : hov ? OUTLINE_HOVER : OUTLINE;
 
     ui_round_rect(c, x, y, w, h, 8, hov ? CARD_HOVER : CARD);
     ui_round_frame(c, x, y, w, h, 8, 1, border);
     ui_text(c, UI_REGULAR, 13, x + 12, y + h / 2 + ui_font_ascent(c, UI_REGULAR, 13) * 0.36f,
-            dim ? DIM : TEXT, ui_fit_end(c, UI_REGULAR, 13, w - 36, label, buf, sizeof buf));
-    chevron(c, x + w - 15, y + h / 2, dim ? DIM : MUTED);
+            dim ? DIM : TEXT, ui_fit_end(c, UI_REGULAR, 13, w - (asks ? 24 : 36), label, buf, sizeof buf));
+    if (!asks)
+        chevron(c, x + w - 15, y + h / 2, dim ? DIM : MUTED);
     hit(id, x, y, w, h);
 }
 
@@ -931,22 +1047,29 @@ static void page_home(UiCanvas *c)
 {
     float x = SIDE_W + 40, y = st.hero + 28, w;
     float cw = (LW - x - 40 - 24) / 3;
-    const char *exe = lc_game_exe();
+    char build[1100];
+    const char *exe = gdl_disc_shown(lc_game_exe(), build, sizeof build);
     char line[1100];
+    int why;
 
     button(c, ID_PLAY, x, y, 150, 56, "PLAY", 1, 19);
     w = button_w(c, "Graphics", 16, 44);
     button(c, ID_TO_GRAPHICS, x + 162, y, w, 56, "Graphics", 0, 16);
     upd_banner(c, x + 162 + w + 12, y, LW - 40 - (x + 162 + w + 12), 56);
     y += 56 + 18;
-    card(c, ID_CARD + 0, x, y, cw, "Game files",
-         lc_has_disc()          ? lc_disc_where()
-         : lc_disc_video_only() ? "Only VIDEO_TS: click for why"
-                                : "Not found yet: click for how",
-         lc_has_disc() ? 1 : -1);
+    if (!lc_disc_known())
+        snprintf(line, sizeof line, "Looking for your game files"); /* launcher_gui_run, after this picture */
+    else if (lc_disc_lost(&why)[0] && !lc_has_disc())
+        snprintf(line, sizeof line, "Can't %s %s", why == GDL_DISC_GONE ? "open" : "use", lc_disc_lost(NULL));
+    else if (lc_has_disc())
+        gdl_disc_shown(lc_disc_where(), line, sizeof line);
+    else
+        snprintf(line, sizeof line, "%s",
+                 lc_disc_video_only() ? "Only VIDEO_TS: click for why" : "Click to choose your disc image");
+    card(c, ID_CARD + 0, x, y, cw, "Game files", line, !lc_disc_known() ? 0 : lc_has_disc() ? 1 : -1);
     card(c, ID_CARD + 1, x + cw + 12, y, cw, "Game build", exe[0] ? exe : "Not built yet: click for how",
          exe[0] ? 1 : -1);
-    snprintf(line, sizeof line, "%s", gdl_config_path()[0] ? gdl_config_path() : "No settings folder");
+    gdl_disc_shown(gdl_config_path()[0] ? gdl_config_path() : "No settings folder", line, sizeof line);
     card(c, ID_CARD + 2, x + 2 * (cw + 12), y, cw, "Settings", line, 0);
     /* For when the game won't start, or went wrong: the same steps as the
      * game's own (launcher/ui_report.c). */
@@ -998,9 +1121,11 @@ static void saves_after(int r)
         saves_end();
 }
 
-static void saves_key(SDL_Keycode sym)
+static void saves_key(const SDL_Keysym *k)
 {
+    SDL_Keycode sym = k->sym;
     unsigned b = 0;
+    int c;
 
     if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER)
         b = UI_SAVES_B_OK;
@@ -1014,14 +1139,8 @@ static void saves_key(SDL_Keycode sym)
         b = UI_SAVES_B_LEFT;
     else if (sym == SDLK_RIGHT)
         b = UI_SAVES_B_RIGHT;
-    else if (sym == SDLK_BACKSPACE)
-        ui_saves_type(&saves, '\b');
-    else if ((sym >= SDLK_a && sym <= SDLK_z) || (sym >= SDLK_0 && sym <= SDLK_9))
-        ui_saves_type(&saves, (int)sym);
-    else if (sym >= SDLK_KP_1 && sym <= SDLK_KP_9)
-        ui_saves_type(&saves, '1' + (int)(sym - SDLK_KP_1));
-    else if (sym == SDLK_KP_0)
-        ui_saves_type(&saves, '0');
+    else if ((c = gdl_room_key(k)) != 0)
+        ui_saves_type(&saves, c);
     if (b)
         saves_after(ui_saves_input(&saves, b));
 }
@@ -1034,10 +1153,10 @@ static void saves_poll(void)
 
 static void saves_folder(void)
 {
-    char url[1200];
+    char url[1200], shown[1100];
     const char *dir = lc_user_dir();
 
-    snprintf(url, sizeof url, dir[0] == '/' ? "file://%s" : "file:///%s", dir);
+    snprintf(url, sizeof url, dir[0] == '/' ? "file://%s" : "file:///%s", gdl_disc_shown(dir, shown, sizeof shown));
     if (!dir[0] || SDL_OpenURL(url) != 0)
         modal_open("Something went wrong", "The saves folder couldn't be opened.", NULL, NULL);
 }
@@ -1151,10 +1270,29 @@ static void row_label(int r, int i, char *buf, int n)
         row_value(r, buf, n);
 }
 
+/* What the recommended settings are for, w wide at most: the graphics card
+ * without its driver's details, "(radeonsi, vangogh, LLVM ...)" or
+ * "/PCIe/SSE2", and cut before the screen's size is. */
+static void hardware_note(UiCanvas *c, float w, char *out, size_t size)
+{
+    static const char here[] = "For this " LC_HERE ": ";
+    char card[sizeof st.hw.renderer], fit[sizeof st.hw.renderer], screen[64] = ".", *end;
+
+    snprintf(card, sizeof card, "%s", st.hw.renderer);
+    if (((end = strstr(card, " (")) != NULL || (end = strstr(card, "/PCIe")) != NULL) && end > card)
+        *end = 0;
+    if (!card[0])
+        snprintf(card, sizeof card, "%s", st.hw.hz > 0 ? "your graphics card" : "unknown");
+    if (st.hw.hz > 0)
+        snprintf(screen, sizeof screen, ", on a %dx%d %d Hz screen.", st.hw.screen_w, st.hw.screen_h, st.hw.hz);
+    w -= ui_text_width(c, UI_REGULAR, 12, here) + ui_text_width(c, UI_REGULAR, 12, screen);
+    snprintf(out, size, "%s%s%s", here, ui_fit_end(c, UI_REGULAR, 12, w, card, fit, sizeof fit), screen);
+}
+
 static void page_graphics(UiCanvas *c)
 {
     float top = st.hero + 62, x0 = SIDE_W + 32;
-    char note[160], why[NROWS][128], label[64], v[64];
+    char note[256], why[NROWS][128], label[64], v[64];
     const char *notes[NROWS] = {0};
     int r, nnotes = 0;
     float ny, w;
@@ -1178,14 +1316,8 @@ static void page_graphics(UiCanvas *c)
     ny = top + ROWS_PER_COLUMN * 41 + 12;
     for (r = 0; r < nnotes; r++, ny += 18)
         ui_text(c, UI_REGULAR, 12, x0, ny, MUTED, notes[r]);
-    if (st.hw.hz > 0)
-        snprintf(note, sizeof note, "For this " LC_HERE ": %s, on a %dx%d %d Hz screen.",
-                 st.hw.renderer[0] ? st.hw.renderer : "your graphics card", st.hw.screen_w, st.hw.screen_h,
-                 st.hw.hz);
-    else
-        snprintf(note, sizeof note, "For this " LC_HERE ": %s.", st.hw.renderer[0] ? st.hw.renderer : "unknown");
-    ui_text(c, UI_REGULAR, 12, x0, ny, MUTED,
-            ui_fit_end(c, UI_REGULAR, 12, LW - x0 - 32, note, why[0], sizeof why[0]));
+    hardware_note(c, LW - x0 - 32, note, sizeof note);
+    ui_text(c, UI_REGULAR, 12, x0, ny, MUTED, note);
     w = button_w(c, "Use the settings for this " LC_HERE, 14, 44);
     button(c, ID_RECOMMEND, x0, LH - 22 - 46, w, 46, "Use the settings for this " LC_HERE, 1, 14);
     {
@@ -1206,6 +1338,33 @@ static void tab(UiCanvas *c, int id, float x, float y, float w, const char *labe
     hit(id, x, y, w, 30);
 }
 
+/* A key as this keyboard marks it. gdl.ini names positions: "Q" is the key
+ * marked A on a French keyboard. The name itself when the layout has none
+ * for it, or a letter past Latin-1, which the font may not have. */
+static const char *key_mark(const char *name)
+{
+    SDL_Keycode k = SDL_GetKeyFromScancode(SDL_GetScancodeFromName(name));
+
+    return k && ((k & SDLK_SCANCODE_MASK) || k < 0x100) ? SDL_GetKeyName(k) : name;
+}
+
+/* The same for a control's saved keys, "Backspace, Escape". */
+static const char *keys_label(const char *v, char *out, size_t size)
+{
+    char name[32];
+    size_t n = 0, len;
+
+    if (SDL_GetScancodeFromName(v) != SDL_SCANCODE_UNKNOWN)
+        return key_mark(v);
+    for (out[0] = 0; *v && n < size; v += len + (v[len] == ',')) {
+        v += strspn(v, " ");
+        len = strcspn(v, ",");
+        snprintf(name, sizeof name, "%.*s", (int)len, v);
+        n += (size_t)snprintf(out + n, size - n, "%s%s", n ? ", " : "", key_mark(name));
+    }
+    return out;
+}
+
 static void page_controls(UiCanvas *c)
 {
     float top = st.hero + 18, x0 = SIDE_W + 32, colw = (LW - x0 - 32) / 4;
@@ -1222,12 +1381,14 @@ static void page_controls(UiCanvas *c)
         int col = i / 6, row = i % 6;
         float x = x0 + col * colw, y = top + row * 36;
         const char *v = saved(st.binds[i]->env), *label = v;
-        char buf[64];
+        char buf[64], keys[64];
         if (st.pad_tab) {
             int k = choice_index(c_pad, N(c_pad), v);
             label = k >= 0 ? c_pad[k].label : v;
         } else if (st.capture == i) {
             label = "Press a key";
+        } else {
+            label = keys_label(v, keys, sizeof keys);
         }
         if (!*label)
             label = "(none)";
@@ -1254,7 +1415,7 @@ static volatile int hd_fetch_cancel, hd_fetch_done, hd_fetch_ok;
  * upscaler gets it first, then starts. 1 + the card waiting on it, or 0. */
 static int hd_then;
 static volatile int hd_copy_done = 1, hd_copy_ok;
-static char hd_copy_err[256];
+static char hd_copy_err[480];
 
 /* The picks: the shipped ones built in, and the file they are edited in
  * (tr_choices_target). Players never see them; with --dev the model and
@@ -1267,6 +1428,23 @@ void launcher_gui_set_notice(const char *title, const char *text)
 {
     notice_title = title;
     notice_text = text;
+}
+
+/* A disc image or folder dropped on the window: picked. 0 when it is
+ * something else. */
+static int disc_dropped(const char *what)
+{
+    static char path[2048];
+
+    lc_path_own(what, path, sizeof path);
+    if (!gdl_disc_image_name(path) && !gdl_disc_is_folder(path))
+        return 0;
+    if (!st.report_on && !st.saves_on) {
+        if (st.disc_on)
+            disc_after(UI_DISC_CLOSE);
+        disc_take(path);
+    }
+    return 1;
 }
 
 /* An invite link opened while the window is up (macOS hands links to the
@@ -1337,7 +1515,8 @@ static void hd_refresh(void)
             st.hd_built[i] = tp_pack_style(lc_hd_pack(i));
     }
     st.sd_drive[0] = 0;
-    if (!st.typical)
+    /* Only with a pack to copy: macOS asks the player before the first look. */
+    if (!st.typical && st.hd_count[1] > 0)
         tp_find_sd_card(st.sd_drive, sizeof st.sd_drive);
 }
 
@@ -1366,7 +1545,7 @@ static int SDLCALL hd_fetch_thread(void *u)
 
 static int SDLCALL hd_copy_thread(void *u)
 {
-    char dst[64], dir[64];
+    char dst[400], dir[300];
     (void)u;
     snprintf(dir, sizeof dir, "%s/switch/gdl", st.sd_drive);
     tp_mkdirs(dir);
@@ -1401,7 +1580,7 @@ static void hd_start(int nx)
     int is_shipped;
 
     if (!lc_hd_disc()[0]) {
-        card_help(0);
+        disc_ask();
         return;
     }
     snprintf(dir, sizeof dir, "%s", out);
@@ -1474,7 +1653,7 @@ static float hd_model_x, hd_model_y, hd_use_x, hd_use_y, hd_style_x, hd_style_y;
 static void hd_click(int id)
 {
     int i;
-    char url[1200], dir[1100];
+    char url[1200], dir[1100], shown[1100];
     size_t n;
 
     switch (id) {
@@ -1530,7 +1709,7 @@ static void hd_click(int id)
             dir[--n] = 0;
         tp_mkdirs(dir);
         /* file:///C:/... on Windows; a POSIX path already starts with its /. */
-    snprintf(url, sizeof url, dir[0] == '/' ? "file://%s" : "file:///%s", dir);
+        snprintf(url, sizeof url, dir[0] == '/' ? "file://%s" : "file:///%s", gdl_disc_shown(dir, shown, sizeof shown));
         if (SDL_OpenURL(url) != 0)
             modal_open("Something went wrong", "The folder couldn't be opened.", NULL, NULL);
         break;
@@ -1560,11 +1739,19 @@ static void hd_poll(void)
         hd_refresh();
         if (hd_pr.result == 0) {
             hd_size(hd_pr.bytes, size, sizeof size);
-            if (st.hd_nx)
+            if (st.hd_nx && st.sd_drive[0])
+                /* The button hd_card shows in place of Open the folder. */
                 snprintf(msg, sizeof msg,
-                         "%d textures at 2x, %s. Copy the switch folder inside switch-sd to the root of the "
-                         "SD card (Open the folder shows it)%s. The game finds the pack there by itself.",
-                         hd_pr.textures, size, st.sd_drive[0] ? ", or click Copy to the SD card" : "");
+                         "%d textures at 2x, %s. Click Copy to %s to put the pack on the SD card. The game finds "
+                         "it there by itself.",
+                         hd_pr.textures, size, st.sd_drive);
+            else if (st.hd_nx)
+                /* The file alone, never its switch folder: the Finder's Replace
+                 * would delete the card's own, with the saves in it. */
+                snprintf(msg, sizeof msg,
+                         "%d textures at 2x, %s. Copy hd-textures.gtp to switch/gdl on the SD card (Open the "
+                         "folder, then switch, then gdl). The game finds it there by itself.",
+                         hd_pr.textures, size);
             else {
                 /* The player asked for them: a pack made is a pack used. */
                 if (SDL_strcasecmp(saved("GDL_HD_TEXTURES"), "off") == 0)
@@ -1638,8 +1825,7 @@ static void hd_card(UiCanvas *c, int nx, float x, float y, float w, float h)
     if (nx)
         ui_text_wrap(c, UI_REGULAR, 12, x + 18, y + 76, w - 36, 17, MUTED,
                      "2x, to fit the Switch's memory; cut from this " LC_HERE "'s pack in seconds when there is one. "
-                     "Then copy the switch folder inside switch-sd to the root of the SD card: the game "
-                     "finds switch/gdl/hd-textures.gtp there by itself.");
+                     "Then copy hd-textures.gtp to switch/gdl on the SD card: the game finds it there.");
     else
         ui_text_wrap(c, UI_REGULAR, 12, x + 18, y + 76, w - 36, 17, MUTED,
                      "4x, every texture on your disc, on your graphics card: about 15 minutes on a fast one. "
@@ -1687,7 +1873,8 @@ static void hd_card(UiCanvas *c, int nx, float x, float y, float w, float h)
         float bw = button_w(c, "Build for the Switch", 13, 32);
         button(c, other ? ID_BLOCK : ID_HD_BUILD_NX, x + 18, by, bw, 40, "Build for the Switch", !other, 13);
         if (st.sd_drive[0] && st.hd_count[1] > 0) {
-            snprintf(line, sizeof line, hd_copy_done ? "Copy to %s" : "Copying...", st.sd_drive);
+            const char *card = strrchr(st.sd_drive, '/'); /* "E:", or the mount's own name */
+            snprintf(line, sizeof line, hd_copy_done ? "Copy to %.24s" : "Copying...", card ? card + 1 : st.sd_drive);
             button(c, ID_HD_COPY, x + 18 + bw + 10, by, button_w(c, line, 13, 28), 40, line, 0, 13);
         } else {
             button(c, ID_HD_FOLDER, x + 18 + bw + 10, by, button_w(c, "Open the folder", 13, 28), 40,
@@ -1879,12 +2066,6 @@ static void rv_poll(void)
     }
 }
 
-/* What the folder's line would give a texture with no line of its own. */
-static const char *rv_folder_model(const char *dir, int *from)
-{
-    return tr_choice_for(0, dir, from);
-}
-
 static const char *rv_folder_line(char *out, size_t n)
 {
     const TrFolder *f = tr_folder_at(st.rv_folder);
@@ -1896,17 +2077,10 @@ static void rv_pick(int tile)
 {
     const TrTex *t = tr_tex_at(st.rv_tex);
     const TrFolder *f = tr_folder_at(st.rv_folder);
-    const char *model, *folder_model;
-    char key[24];
-    int from;
 
     if (!t || !f || rv_job || tile < 0 || tile > rv_nmodels)
         return;
-    model = tile < rv_nmodels ? rv_models[tile] : TR_ORIGINAL;
-    snprintf(key, sizeof key, "%016llx", (unsigned long long)t->key);
-    tr_choice_set(key, NULL);
-    folder_model = rv_folder_model(f->dir, &from);
-    tr_choice_set(key, strcmp(model, folder_model) ? model : NULL);
+    tr_pick(t->key, f->dir, tile < rv_nmodels ? rv_models[tile] : TR_ORIGINAL);
     rv_save();
 }
 
@@ -1985,10 +2159,9 @@ static void rv_click(int id)
     }
     case ID_RV_CLEAR: {
         const TrTex *t = tr_tex_at(st.rv_tex);
-        char key[24];
-        if (t) {
-            snprintf(key, sizeof key, "%016llx", (unsigned long long)t->key);
-            tr_choice_set(key, NULL);
+        const TrFolder *f = tr_folder_at(st.rv_folder);
+        if (t && f) {
+            tr_pick(t->key, f->dir, NULL);
             rv_save();
         }
         break;
@@ -2542,7 +2715,8 @@ static void draw(UiCanvas *c)
     else if (st.saves_on) {
         saves.t = st.t;
         ui_saves_draw(c, &saves, LW, LH);
-    }
+    } else if (st.disc_on)
+        ui_disc_draw(c, &disc_page, LW, LH);
     caption_buttons(c);
     memcpy(last_hits, hits, sizeof(Hit) * (size_t)nhits);
     nlast_hits = nhits;
@@ -2562,20 +2736,16 @@ static void go(int page)
 
 static void card_help(int i)
 {
-    static char text[1600];
-
     if (i == 0) {
-        if (lc_disc_video_only()) {
-            modal_open("That's the disc's video part", lc_disc_help(), NULL, NULL);
-            return;
-        }
-        snprintf(text, sizeof text, "The game runs from your own disc. %s", lc_disc_help());
-        modal_open("Game files", text, NULL, NULL);
+        disc_ask();
     } else if (i == 1)
         modal_open("Game build",
 #ifdef __APPLE__
                    "The game isn't in the app. Download Legacy Unbound again from the same release, or "
                    "build the game yourself (docs/macos.md).",
+#elif defined(__linux__)
+                   "Download gdl from the same release into the launcher's folder, or build the "
+                   "game yourself (docs/build.md).",
 #else
                    "Download gdl.exe from the same release into the launcher's folder, or build the "
                    "game yourself (docs/build.md).",
@@ -2694,7 +2864,14 @@ static int key(SDL_Keycode k)
 {
     if (st.capture >= 0) {
         if (k != SDLK_ESCAPE) {
-            const char *name = SDL_GetKeyName(k);
+            const char *name = st.key_at ? SDL_GetScancodeName(st.key_at) : SDL_GetKeyName(k);
+            char number[16];
+            /* A position SDL has no name for, or one a list would break
+             * ("Keypad ,"): its number, as the game's Buttons page has it. */
+            if (st.key_at && (SDL_GetScancodeFromName(name) != st.key_at || (name[1] && strchr(name, ',')))) {
+                snprintf(number, sizeof number, "Key %d", (int)st.key_at);
+                name = number;
+            }
             if (name && *name)
                 save(st.binds[st.capture]->env, name);
         }
@@ -2726,15 +2903,65 @@ static int key(SDL_Keycode k)
     return 0;
 }
 
+/* A pressed key with its position, which is what a control saves: the game
+ * reads gdl.ini's key names as positions, on every keyboard layout. */
+static void key_down(const SDL_Keysym *ks)
+{
+    st.key_at = ks->scancode;
+    key(ks->sym);
+    st.key_at = SDL_SCANCODE_UNKNOWN;
+}
+
 /* ---- the window ---- */
 
-static SDL_Window *win;
 static float fit = 1, off_x, off_y; /* layout to window coordinates */
+static int whole_screen;            /* gamescope: no window to move or size */
 
 static void to_layout(int wx, int wy, float *x, float *y)
 {
     *x = (wx - off_x) / fit;
     *y = (wy - off_y) / fit;
+}
+
+void launcher_gui_window_size(int room_w, int room_h, int *w, int *h)
+{
+    float most = fminf(room_w / LW, room_h / LH);
+    float k = floorf(most * 0.75f * 4 + 0.5f) / 4; /* quarter steps: text sizes come out even */
+
+    if (k < 1.0f)
+        k = 1.0f;
+    if (k > most)
+        k = most;
+    *w = (int)(LW * k);
+    *h = (int)(LH * k);
+}
+
+/* Where the window opens: in the middle of the main screen's free part (a
+ * taskbar or menu bar left out), at the size above. In gamescope (the Steam
+ * Deck's Game Mode) it is the whole screen, as the game is (platform.c). */
+static SDL_Window *open_window(void)
+{
+    Uint32 flags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_BORDERLESS | SDL_WINDOW_RESIZABLE;
+    int x = SDL_WINDOWPOS_CENTERED, y = SDL_WINDOWPOS_CENTERED, w = (int)LW, h = (int)LH;
+    SDL_Rect r;
+
+#if defined(__linux__)
+    /* Not on the Deck's desktop: windows do fit there. */
+    whole_screen = gdl_gamescope_from(getenv("XDG_CURRENT_DESKTOP"), NULL) != NULL;
+#endif
+    if (whole_screen) {
+        flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        if (SDL_GetDisplayBounds(0, &r) == 0 && r.w > 0 && r.h > 0) {
+            w = r.w;
+            h = r.h;
+        }
+    } else if (SDL_GetDisplayUsableBounds(0, &r) == 0 && r.w > 0 && r.h > 0) {
+        launcher_gui_window_size(r.w, r.h, &w, &h);
+        x = r.x + (r.w - w) / 2;
+        y = r.y + (r.h - h) / 2;
+    }
+    lc_window_hints();
+    return SDL_CreateWindow("Legacy Unbound", x, y, w, h, flags);
 }
 
 static SDL_HitTestResult SDLCALL hit_test(SDL_Window *w, const SDL_Point *pt, void *u)
@@ -2743,6 +2970,8 @@ static SDL_HitTestResult SDLCALL hit_test(SDL_Window *w, const SDL_Point *pt, vo
     float x, y;
 
     (void)u;
+    if (whole_screen)
+        return SDL_HITTEST_NORMAL;
     SDL_GetWindowSize(w, &ww, &wh);
     if (!st.maximised) {
         int l = pt->x < e, r = pt->x >= ww - e, t = pt->y < e, b = pt->y >= wh - e;
@@ -2766,15 +2995,23 @@ static SDL_HitTestResult SDLCALL hit_test(SDL_Window *w, const SDL_Point *pt, vo
     return SDL_HITTEST_NORMAL;
 }
 
-/* The window icon, the same as the .exe's (ui_icon.c). The pixels live as
- * long as the program. */
+/* The window icon, the same as the .exe's (ui_icon.c). On the Mac it takes
+ * the place of the app's own in the Dock, so it is as large as the Dock
+ * shows one. The pixels live as long as the program. */
+#if defined(__APPLE__)
+#define ICON 512
+#elif defined(__linux__)
+#define ICON 128
+#else
+#define ICON 64
+#endif
 static SDL_Surface *make_icon(void)
 {
     static unsigned char *rgba;
 
-    if (!rgba && !(rgba = ui_icon_rgba(64)))
+    if (!rgba && !(rgba = ui_icon_rgba(ICON)))
         return NULL;
-    return SDL_CreateRGBSurfaceWithFormatFrom(rgba, 64, 64, 32, 64 * 4, SDL_PIXELFORMAT_ABGR8888);
+    return SDL_CreateRGBSurfaceWithFormatFrom(rgba, ICON, ICON, 32, ICON * 4, SDL_PIXELFORMAT_ABGR8888);
 }
 
 static void state_init(int typical)
@@ -2791,15 +3028,122 @@ static void state_init(int typical)
         graphics_caps_apply();
 }
 
-int launcher_gui_run(void)
-{
+/* The window's picture: the canvas at the window's own pixels, and the
+ * texture that shows it. */
+static struct {
     SDL_Renderer *ren;
-    SDL_Texture *tex = NULL;
-    uint32_t *px = NULL;
-    int tw = 0, th = 0, first_run;
-    uint64_t start = SDL_GetPerformanceCounter(), last = start;
+    SDL_Texture *tex;
+    uint32_t *px;
+    int w, h;         /* the canvas's size */
+    int max_w, max_h; /* the largest texture there can be */
+    uint64_t last;    /* when the last frame was drawn */
+    SDL_threadID thread;
+    int busy;
+} view;
+
+/* A new canvas of w x h pixels. 0 on success. */
+static int view_size(int w, int h)
+{
+    if (view.tex && view.w == w && view.h == h)
+        return 0;
+    if (view.tex)
+        SDL_DestroyTexture(view.tex);
+    free(view.px);
+    view.tex = SDL_CreateTexture(view.ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+    view.px = malloc((size_t)w * h * 4);
+    view.w = w;
+    view.h = h;
+    ui_font_flush();
+    if (view.tex && view.px) {
+        SDL_SetTextureScaleMode(view.tex, SDL_ScaleModeLinear); /* only past CANVAS_MAX */
+        return 0;
+    }
+    fprintf(stderr, "launcher: no %d x %d picture: %s\n", w, h, SDL_GetError());
+    if (view.tex)
+        SDL_DestroyTexture(view.tex);
+    view.tex = NULL;
+    return -1;
+}
+
+/* A 5K screen's height; a larger window shows the canvas scaled up. */
+#define CANVAS_MAX (2880 / LH)
+
+/* The time since the last frame, and the hero's height on its way. */
+static void view_time(void)
+{
+    uint64_t now = SDL_GetPerformanceCounter();
+    float target = hero_target();
+
+    st.t = (double)(now - clock0) / SDL_GetPerformanceFrequency();
+    st.dt = (double)(now - view.last) / SDL_GetPerformanceFrequency();
+    view.last = now;
+    st.hero += (target - st.hero) * fminf(1.0f, (float)st.dt * 12.0f);
+    if (fabsf(st.hero - target) < 0.5f)
+        st.hero = target;
+}
+
+/* Draws the window at the size it has now. */
+static void view_draw(void)
+{
+    int ow = 0, oh = 0, ww, wh;
+    SDL_Rect dst;
+    float k, ck;
     UiCanvas c;
 
+    SDL_GetRendererOutputSize(view.ren, &ow, &oh);
+    SDL_GetWindowSize(win, &ww, &wh);
+    if (ow <= 0 || oh <= 0 || ww <= 0 || wh <= 0)
+        return;
+    fit = fminf(ww / LW, wh / LH);
+    off_x = (ww - LW * fit) / 2;
+    off_y = (wh - LH * fit) / 2;
+    k = fminf(ow / LW, oh / LH);
+    dst.w = (int)(LW * k + 0.01f); /* 1.7f * LW is just under 1632 */
+    dst.h = (int)(LH * k + 0.01f);
+    dst.x = (ow - dst.w) / 2;
+    dst.y = (oh - dst.h) / 2;
+    ck = fminf(k, CANVAS_MAX);
+    if (view.max_w > 0 && view.max_h > 0)
+        ck = fminf(ck, fminf(view.max_w / LW, view.max_h / LH));
+    if (dst.w <= 0 || dst.h <= 0 ||
+        view_size(ck < k ? (int)(LW * ck) : dst.w, ck < k ? (int)(LH * ck) : dst.h) != 0)
+        return;
+    ui_canvas_init(&c, view.px, view.w, view.h, view.w / LW);
+    st.hover = hit_at(st.mx, st.my);
+    draw(&c);
+    SDL_UpdateTexture(view.tex, NULL, view.px, view.w * 4);
+    SDL_SetRenderDrawColor(view.ren, 18, 19, 28, 255);
+    SDL_RenderClear(view.ren);
+    SDL_RenderCopy(view.ren, view.tex, NULL, &dst);
+    SDL_RenderPresent(view.ren);
+}
+
+/* While the window is dragged to another screen or by an edge, Windows and
+ * macOS hold the main loop up; SDL still hands each event to the watchers
+ * as it happens. Drawing from here keeps the picture sharp and the right
+ * size on the way. */
+static int SDLCALL view_live(void *u, SDL_Event *ev)
+{
+    (void)u;
+    if (ev->type != SDL_WINDOWEVENT || view.busy || SDL_ThreadID() != view.thread ||
+        (ev->window.event != SDL_WINDOWEVENT_SIZE_CHANGED && ev->window.event != SDL_WINDOWEVENT_EXPOSED))
+        return 1;
+    if (ev->window.event == SDL_WINDOWEVENT_EXPOSED &&
+        SDL_GetPerformanceCounter() - view.last < SDL_GetPerformanceFrequency() / 30)
+        return 1;
+    view.busy = 1;
+    view_time();
+    view_draw();
+    view.busy = 0;
+    return 1;
+}
+
+int launcher_gui_run(void)
+{
+    SDL_RendererInfo info;
+    int first_run;
+
+    clock0 = view.last = SDL_GetPerformanceCounter();
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_SCALING, "1");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) {
         fprintf(stderr, "launcher: SDL_Init: %s\n", SDL_GetError());
@@ -2831,9 +3175,9 @@ int launcher_gui_run(void)
      * updates. GDL_FAKE_TRANSLOCATED shows the message for checking it. */
     if (strstr(lc_app_bundle(), "/AppTranslocation/") || getenv("GDL_FAKE_TRANSLOCATED"))
         modal_open("Move the app first",
-                   "macOS is running Legacy Unbound from a temporary copy, where it can't see your disc or "
-                   "update itself. Quit, drag Legacy Unbound.app into the folder that holds your disc folder "
-                   "in the Finder, and open it from there.",
+                   "macOS is running Legacy Unbound from a temporary copy, where it can't "
+                   "update itself. Quit, drag Legacy Unbound.app into another folder in the Finder, and open it "
+                   "from there.",
                    NULL, NULL);
 #endif
     {
@@ -2845,8 +3189,7 @@ int launcher_gui_run(void)
         else if (off)
             printf("launcher: no update check: %s\n", off);
     }
-    win = SDL_CreateWindow("Legacy Unbound", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, (int)LW,
-                           (int)LH, SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_BORDERLESS | SDL_WINDOW_RESIZABLE);
+    win = open_window();
     if (!win) {
         fprintf(stderr, "launcher: no window: %s\n", SDL_GetError());
         return 1;
@@ -2860,30 +3203,40 @@ int launcher_gui_run(void)
             SDL_FreeSurface(ic);
         }
     }
-    ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!ren)
-        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
-    if (!ren) {
+    view.ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!view.ren)
+        view.ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+    if (!view.ren) {
         fprintf(stderr, "launcher: no renderer: %s\n", SDL_GetError());
         return 1;
     }
+    lc_window_made(win); /* only now: an OpenGL renderer makes the window again */
+    if (SDL_GetRendererInfo(view.ren, &info) == 0) {
+        view.max_w = info.max_texture_width;
+        view.max_h = info.max_texture_height;
+    }
+    view.thread = SDL_ThreadID();
+    SDL_AddEventWatch(view_live, NULL);
     while (!st.quit) {
         SDL_Event ev;
         Uint32 flags = SDL_GetWindowFlags(win);
         int shown = !(flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN));
         int animating = fabsf(st.hero - hero_target()) > 0.0f;
         int got = shown ? SDL_WaitEventTimeout(&ev, animating ? 16 : 66) : SDL_WaitEvent(&ev);
-        int ow, oh, ww, wh, dw, dh;
-        uint64_t now;
-        float target;
 
         st.maximised = (flags & SDL_WINDOW_MAXIMIZED) != 0;
         while (got) {
             float x, y;
             switch (ev.type) {
             case SDL_QUIT: st.quit = 1; break;
+            case SDL_WINDOWEVENT:
+                /* Back from another program, where the player may have
+                 * plugged the drive in or copied the files. */
+                if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED && lc_disc_known())
+                    lc_disc_again(0);
+                break;
             case SDL_DROPFILE:
-                if (ev.drop.file)
+                if (ev.drop.file && !disc_dropped(ev.drop.file))
                     invite_dropped(ev.drop.file);
                 SDL_free(ev.drop.file);
                 break;
@@ -2894,9 +3247,15 @@ int launcher_gui_run(void)
                 if (ev.button.button == SDL_BUTTON_LEFT) {
                     to_layout(ev.button.x, ev.button.y, &x, &y);
                     st.pressed = hit_at(x, y);
+                    if (!st.disc_on && ui_disc_second(&disc_page, ev.button.clicks))
+                        st.pressed = ID_NONE;
                 }
                 break;
             case SDL_MOUSEWHEEL:
+                if (st.disc_on) {
+                    ui_disc_scroll(&disc_page, ev.wheel.y > 0 ? -3 : ev.wheel.y < 0 ? 3 : 0);
+                    break;
+                }
                 if (st.modal && st.modal_notes)
                     modal_scroll(-ev.wheel.preciseY * 42);
                 break;
@@ -2919,6 +3278,11 @@ int launcher_gui_run(void)
                     }
                     if (st.saves_on && id != ID_MIN && id != ID_MAX && id != ID_CLOSE) {
                         saves_after(ui_saves_click(&saves, x, y));
+                        st.pressed = ID_NONE;
+                        break;
+                    }
+                    if (st.disc_on && id != ID_MIN && id != ID_MAX && id != ID_CLOSE) {
+                        disc_after(ui_disc_mouse(&disc_page, x, y, ev.button.clicks));
                         st.pressed = ID_NONE;
                         break;
                     }
@@ -2949,67 +3313,39 @@ int launcher_gui_run(void)
                     report_key(&ev.key);
                 else if (st.saves_on) {
                     if (!ev.key.repeat)
-                        saves_key(ev.key.keysym.sym);
+                        saves_key(&ev.key.keysym);
+                } else if (st.disc_on) {
+                    disc_key(ev.key.keysym.sym); /* a held arrow goes on */
                 } else if (!ev.key.repeat)
-                    key(ev.key.keysym.sym);
+                    key_down(&ev.key.keysym);
                 break;
             default: break;
             }
             got = SDL_PollEvent(&ev);
         }
-        now = SDL_GetPerformanceCounter();
-        st.t = (double)(now - start) / SDL_GetPerformanceFrequency();
-        st.dt = (double)(now - last) / SDL_GetPerformanceFrequency();
-        last = now;
+        view_time();
         upd_poll();
         report_poll();
         saves_poll();
-        target = hero_target();
-        st.hero += (target - st.hero) * fminf(1.0f, (float)st.dt * 12.0f);
-        if (fabsf(st.hero - target) < 0.5f)
-            st.hero = target;
         if (!shown)
             continue;
-        SDL_GetRendererOutputSize(ren, &ow, &oh);
-        SDL_GetWindowSize(win, &ww, &wh);
-        fit = fminf(ww / LW, wh / LH);
-        off_x = (ww - LW * fit) / 2;
-        off_y = (wh - LH * fit) / 2;
-        {
-            float pf = fminf(ow / LW, oh / LH);
-            dw = (int)(LW * pf);
-            dh = (int)(LH * pf);
-            if (dw != tw || dh != th) {
-                if (tex)
-                    SDL_DestroyTexture(tex);
-                free(px);
-                tw = dw;
-                th = dh;
-                tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tw, th);
-                px = malloc((size_t)tw * th * 4);
-                ui_font_flush();
-            }
-            ui_canvas_init(&c, px, tw, th, tw / LW);
-            st.hover = hit_at(st.mx, st.my);
-            draw(&c);
-            SDL_UpdateTexture(tex, NULL, px, tw * 4);
-            SDL_SetRenderDrawColor(ren, 18, 19, 28, 255);
-            SDL_RenderClear(ren);
-            {
-                SDL_Rect dst = {(ow - tw) / 2, (oh - th) / 2, tw, th};
-                SDL_RenderCopy(ren, tex, NULL, &dst);
-            }
-            SDL_RenderPresent(ren);
-        }
+        view_draw();
+        /* The game files, looked for with the window already drawn: the look
+         * can take a while (launcher_core.h), and holds this loop. */
+        if (!lc_disc_known())
+            lc_disc_again(1);
     }
+    SDL_DelEventWatch(view_live, NULL);
     if (st.report_on)
         report_end();
     if (st.saves_on)
         saves_end();
-    if (tex)
-        SDL_DestroyTexture(tex);
-    free(px);
-    SDL_DestroyRenderer(ren);
+    if (st.disc_on)
+        disc_after(UI_DISC_CLOSE);
+    if (view.tex)
+        SDL_DestroyTexture(view.tex);
+    free(view.px);
+    SDL_DestroyRenderer(view.ren);
     SDL_DestroyWindow(win);
     SDL_Quit();
     return 0;
@@ -3027,6 +3363,7 @@ const char *const launcher_gui_states[] = {"home",         "home-modal",       "
                                            "report-type", "report-confirm", "report-sent", "report-saved",
                                            "saves-menu", "saves-pick", "saves-confirm", "saves-done",
                                            "saves-code", "saves-entry", "saves-sync", "saves-pair", "saves-ask",
+                                           "disc", "disc-folder",
                                            NULL};
 
 /* The update dialog's notes for screenshots: GDL_SHOT_NOTES (a Markdown
@@ -3072,7 +3409,7 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
         go(PAGE_HD);
     else if (!strcmp(state, "review"))
         go(PAGE_REVIEW);
-    else if (!strncmp(state, "report-", 7) || !strncmp(state, "saves-", 6))
+    else if (!strncmp(state, "report-", 7) || !strncmp(state, "saves-", 6) || !strncmp(state, "disc", 4))
         go(PAGE_HOME);
     else if (strcmp(state, "home") != 0 && strcmp(state, "home-modal") != 0 && strncmp(state, "home-updat", 10) != 0 &&
              strcmp(state, "home-caption") != 0)
@@ -3103,10 +3440,16 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
     ui_canvas_init(&c, px, w, h, scale);
     if (strstr(state, "-pad"))
         st.pad_tab = 1;
+    lc_disc_again(1);
     /* One frame to lay out the hit list, then the state's clicks. */
     draw(&c);
     if (!strcmp(state, "home-modal"))
-        card_help(0);
+        modal_open("That can't be used", gdl_disc_check_text(GDL_DISC_NOT_XBOX), "Choose another", disc_choose);
+    else if (!strncmp(state, "disc", 4)) {
+        disc_page.launcher = 1;
+        ui_disc_sample(&disc_page, !strcmp(state, "disc-folder"));
+        st.disc_on = 1;
+    }
     else if (strstr(state, "-notes")) {
         const char *sc = getenv("GDL_SHOT_SCROLL");
         upd_ask();
@@ -3210,6 +3553,8 @@ int launcher_gui_screenshot(const char *state, const char *png, float scale, dou
         report_end();
     if (st.saves_on)
         saves_end();
+    if (st.disc_on)
+        disc_after(UI_DISC_CLOSE);
     return ok ? 0 : -1;
 }
 

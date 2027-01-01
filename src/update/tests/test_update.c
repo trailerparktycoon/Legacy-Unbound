@@ -1,11 +1,21 @@
 /* The updater's core with no network (gdl_update.h): versions, SHA-256,
  * SHA256SUMS, the release JSON, URLs and the file swap. argv[1] is a
  * scratch folder for the file tests. */
+#if defined(__linux__) && !defined(__SWITCH__)
+#define _GNU_SOURCE
+#endif
 #include "gdl_update.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__linux__) && !defined(__SWITCH__)
+#include <fcntl.h>
+#include <ftw.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 static int fails;
 
@@ -327,6 +337,201 @@ static int switch_apply(const char *nro, const char *feed)
 }
 
 #if defined(__linux__) && !defined(__SWITCH__)
+/* The Linux build's cleanup at every start (gdl_update_linux_cleanup): only
+ * what an update made goes, never a folder of the player's. */
+#define OWN ".legacy-unbound-update"
+#define TOP "legacy-unbound-linux-x86_64"
+
+static int wipe_one(const char *p, const struct stat *st, int flag, struct FTW *f)
+{
+    (void)st;
+    (void)flag;
+    (void)f;
+    return remove(p);
+}
+
+/* dir/rel, a file that holds its own name, with the folders it needs. */
+static void put(const char *dir, const char *rel)
+{
+    char p[1400];
+
+    snprintf(p, sizeof p, "%s/%s", dir, rel);
+    for (char *s = p + strlen(dir) + 1; (s = strchr(s, '/')) != NULL; s++) {
+        *s = 0;
+        mkdir(p, 0755);
+        *s = '/';
+    }
+    CHECK(write_file(p, rel) == 0);
+}
+
+/* dir/rel is there and holds text. */
+static int holds(const char *dir, const char *rel, const char *text)
+{
+    char p[1400];
+
+    snprintf(p, sizeof p, "%s/%s", dir, rel);
+    return read_is(p, text);
+}
+
+static int kept(const char *dir, const char *rel)
+{
+    return holds(dir, rel, rel);
+}
+
+static int gone(const char *dir, const char *rel)
+{
+    char p[1400];
+    struct stat st;
+
+    snprintf(p, sizeof p, "%s/%s", dir, rel);
+    return lstat(p, &st) != 0;
+}
+
+static void put_link(const char *target, const char *dir, const char *rel)
+{
+    char p[1400];
+
+    snprintf(p, sizeof p, "%s/%s", dir, rel);
+    CHECK(symlink(target, p) == 0);
+}
+
+/* A new install in dir: gdl, gdl-launcher and lib/. */
+static void fresh(const char *dir)
+{
+    nftw(dir, wipe_one, 16, FTW_DEPTH | FTW_PHYS);
+    mkdir(dir, 0755);
+    put(dir, "gdl");
+    put(dir, "gdl-launcher");
+    put(dir, "lib/libavutil.so.59");
+}
+
+/* What 0.9.8's updater leaves when it is cut off in its swap. */
+static void older_leftovers(const char *dir)
+{
+    put(dir, "update/stage/" TOP "/README-linux.txt");
+    put(dir, "update/stage/" TOP "/lib/libavutil.so.59.39.100");
+    put_link("libavutil.so.59.39.100", dir, "update/stage/" TOP "/lib/libavutil.so.59");
+    put(dir, "update/" GDL_UPDATE_LINUX_ASSET);
+    put(dir, "update/" GDL_UPDATE_LINUX_ASSET ".part");
+    put(dir, "gdl.old");
+    put(dir, "lib.old/libavutil.so.58");
+}
+
+static void test_linux_cleanup(const char *base)
+{
+    char dir[1024], other[1024], p[1400];
+    int fd;
+
+    snprintf(dir, sizeof dir, "%s/linux-install", base);
+    snprintf(other, sizeof other, "%s/linux-other", base);
+
+    /* A player's own folders, whatever they are called. */
+    fresh(dir);
+    put(dir, "update/My Disc (USA).iso");
+    put(dir, "update/backup/notes.txt");
+    put(dir, "update/" GDL_UPDATE_LINUX_ASSET);
+    put(dir, "gdl.old/My Disc.iso");
+    put(dir, "lib.old/libmine.so");
+    gdl_update_linux_cleanup(dir);
+    CHECK(kept(dir, "update/My Disc (USA).iso") && kept(dir, "update/backup/notes.txt"));
+    CHECK(kept(dir, "update/" GDL_UPDATE_LINUX_ASSET));
+    CHECK(kept(dir, "gdl.old/My Disc.iso") && kept(dir, "lib.old/libmine.so"));
+
+    /* 0.9.8's leftovers go. */
+    fresh(dir);
+    older_leftovers(dir);
+    gdl_update_linux_cleanup(dir);
+    CHECK(gone(dir, "update") && gone(dir, "gdl.old") && gone(dir, "lib.old"));
+    CHECK(kept(dir, "gdl") && kept(dir, "gdl-launcher") && kept(dir, "lib/libavutil.so.59"));
+
+    /* Both at once: the leftovers go, the player's things stay. */
+    fresh(dir);
+    older_leftovers(dir);
+    put(dir, "update/My Disc.iso");
+    put(dir, "update/stage/mine.txt");
+    put(dir, "lib.old/Discs/My Disc.iso");
+    gdl_update_linux_cleanup(dir);
+    CHECK(kept(dir, "update/My Disc.iso") && kept(dir, "update/stage/mine.txt"));
+    CHECK(gone(dir, "update/" GDL_UPDATE_LINUX_ASSET) && gone(dir, "update/stage/" TOP) && gone(dir, "lib.old"));
+    CHECK(holds(dir, "lib/Discs/My Disc.iso", "lib.old/Discs/My Disc.iso"));
+
+    /* 0.9.8 cut off between a file's two renames: the old one goes back. */
+    fresh(dir);
+    older_leftovers(dir);
+    snprintf(p, sizeof p, "%s/gdl", dir);
+    remove(p);
+    gdl_update_linux_cleanup(dir);
+    CHECK(holds(dir, "gdl", "gdl.old") && gone(dir, "gdl.old"));
+
+    /* Links are never followed out of the folder. */
+    fresh(dir);
+    fresh(other);
+    older_leftovers(other);
+    put(other, "old/gdl");
+    snprintf(p, sizeof p, "%s/update", other);
+    put_link(p, dir, "update");
+    put_link(other, dir, OWN);
+    gdl_update_linux_cleanup(dir);
+    CHECK(!gone(dir, "update") && gone(dir, OWN) && kept(dir, "gdl"));
+    CHECK(kept(other, "update/stage/" TOP "/README-linux.txt") && kept(other, "update/" GDL_UPDATE_LINUX_ASSET));
+    CHECK(kept(other, "old/gdl") && kept(other, "gdl.old"));
+    fresh(dir);
+    older_leftovers(dir);
+    put(dir, OWN "/stage/x");
+    put_link(other, dir, OWN "/stage/out");
+    snprintf(p, sizeof p, "%s/update/stage/" TOP "/gdl", dir);
+    CHECK(symlink(other, p) == 0);
+    gdl_update_linux_cleanup(dir);
+    CHECK(gone(dir, OWN) && gone(dir, "update"));
+    CHECK(kept(other, "gdl") && kept(other, "lib/libavutil.so.59") && kept(other, "old/gdl"));
+
+    /* This version's own folder: broken off before the swap. */
+    fresh(dir);
+    put(dir, OWN "/" GDL_UPDATE_LINUX_ASSET ".part");
+    put(dir, OWN "/stage/" TOP "/gdl");
+    gdl_update_linux_cleanup(dir);
+    CHECK(gone(dir, OWN) && kept(dir, "gdl") && kept(dir, "lib/libavutil.so.59"));
+
+    /* In the swap, gdl in and lib/ on its way: the old ones go back. */
+    fresh(dir);
+    put(dir, OWN "/old/gdl");
+    put(dir, OWN "/old/lib/libavutil.so.58");
+    put(dir, OWN "/old/lib/My Disc.iso");
+    put(dir, OWN "/stage/" TOP "/lib/libavutil.so.60");
+    snprintf(p, sizeof p, "%s/lib/libavutil.so.59", dir);
+    remove(p);
+    snprintf(p, sizeof p, "%s/lib", dir);
+    remove(p);
+    gdl_update_linux_cleanup(dir);
+    CHECK(gone(dir, OWN) && holds(dir, "gdl", OWN "/old/gdl") && kept(dir, "gdl-launcher"));
+    CHECK(holds(dir, "lib/libavutil.so.58", OWN "/old/lib/libavutil.so.58") && gone(dir, "lib/libavutil.so.60"));
+    CHECK(holds(dir, "lib/My Disc.iso", OWN "/old/lib/My Disc.iso"));
+
+    /* After it: the new files stay, and so does what a player had in lib/. */
+    fresh(dir);
+    put(dir, OWN "/done/gdl");
+    put(dir, OWN "/done/lib/libavutil.so.58");
+    put(dir, OWN "/done/lib/My Disc.iso");
+    gdl_update_linux_cleanup(dir);
+    CHECK(gone(dir, OWN) && kept(dir, "gdl") && kept(dir, "lib/libavutil.so.59"));
+    CHECK(gone(dir, "lib/libavutil.so.58") && holds(dir, "lib/My Disc.iso", OWN "/done/lib/My Disc.iso"));
+
+    /* Another process is updating: its folder stays until it is done. */
+    fresh(dir);
+    put(dir, OWN "/stage/" TOP "/gdl");
+    snprintf(p, sizeof p, "%s/" OWN, dir);
+    fd = open(p, O_RDONLY | O_DIRECTORY);
+    CHECK(fd >= 0 && flock(fd, LOCK_EX) == 0);
+    gdl_update_linux_cleanup(dir);
+    CHECK(kept(dir, OWN "/stage/" TOP "/gdl"));
+    close(fd);
+    gdl_update_linux_cleanup(dir);
+    CHECK(gone(dir, OWN));
+
+    nftw(dir, wipe_one, 16, FTW_DEPTH | FTW_PHYS);
+    nftw(other, wipe_one, 16, FTW_DEPTH | FTW_PHYS);
+}
+
 /* test_update linux-apply <install folder> <feed>: the Linux folder
  * build's update as the launcher and the start screen run it, for
  * tools/scripts/update_e2e_linux.py. */
@@ -362,6 +567,12 @@ int main(int argc, char **argv)
 #if defined(__linux__) && !defined(__SWITCH__)
     if (argc > 3 && !strcmp(argv[1], "linux-apply"))
         return linux_apply(argv[2], argv[3]);
+    /* test_update linux-start <install folder>: the launcher's or the game's
+     * start. */
+    if (argc > 2 && !strcmp(argv[1], "linux-start")) {
+        gdl_update_linux_cleanup(argv[2]);
+        return 0;
+    }
 #endif
     test_versions();
     test_sha256();
@@ -370,6 +581,9 @@ int main(int argc, char **argv)
     test_notes();
     test_urls();
     test_files(argc > 1 ? argv[1] : ".");
+#if defined(__linux__) && !defined(__SWITCH__)
+    test_linux_cleanup(argc > 1 ? argv[1] : ".");
+#endif
     printf("test_update: %s (version %s)\n", fails ? "FAIL" : "PASS", gdl_version());
     return fails != 0;
 }

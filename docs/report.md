@@ -1,8 +1,13 @@
 # Problem reports
 
-A player who hits a problem picks **Report a problem** and the report
-reaches the maintainers privately, with or without a GitHub issue. Nothing
-is ever sent without the player choosing to send it.
+**Report a problem** sends a report privately to the maintainers. Nothing is sent unless the
+player chooses to. [privacy.md](privacy.md) is the player's version of what it holds.
+
+- [For players](#for-players)
+- [What a report holds](#what-a-report-holds) and [the bundle](#the-bundle-lur)
+- [Sending](#sending) and [the service](#the-service)
+- [Reading a report](#reading-a-report)
+- [Tests](#tests)
 
 | Part | Where |
 | --- | --- |
@@ -17,52 +22,30 @@ is ever sent without the player choosing to send it.
 
 ## For players
 
-- **In the game**, on the start screen: the **X** button (the Switch's
-  **Y**, by position; **C** on a keyboard). On the first start after a
-  crash (a `crash-*.txt` or `fatal.txt` from the last 3 days that wasn't
-  offered yet) the game asks "The last run crashed. Report it?" once.
-  `GDL_REPORT_PROMPT=0` turns the question off.
-- **In the launcher**, under the Play page's cards, for when the game won't
-  start.
+- **In the game,** on the start screen: **X** (the Switch's **Y**, by position, or **C** on a
+  keyboard). After a crash, the next start asks once whether to report it.
+  `GDL_REPORT_PROMPT=0` turns that off.
+- **In the launcher,** on the Play page, for when the game won't start.
 
 The steps are the same in both:
 
-1. **What happened**, at most 2,000 characters. A keyboard types into it
-   (SDL text input, so the Steam Deck's own keyboard, **STEAM + X**, works
-   too); Enter goes on, Shift+Enter starts a new line, Escape ends typing and
-   a second Escape cancels (any other key, or a click, types again). With
-   the box empty, one Escape cancels. On
-   the Switch the system keyboard (swkbd) opens on the Xbox A's button or a
-   tap. On Android, A's button or a tap opens the on-screen keyboard;
-   B closes it, and the next one cancels, or the first with the box empty.
-   Android's Back always takes two while the keyboard is up: the keyboard
-   takes the first itself. An
-   empty box shows a steady hint; the cursor blinks once something is
-   typed (ctest `report_box`). The Switch's keyboard takes at most 500
-   characters (it refuses a longer limit or a longer starting text), so up
-   to 500 it edits the whole description and past that each opening adds a
-   new line to it, up to 2,000.
-   `GDL_REPORT_FILL=<n>` starts with n characters typed, for testing the
-   limit.
-2. **What will be sent**: each file and its size, and that the report is
-   kept 30 days, read only by the maintainers, never made public, and never
-   holds saves or game files.
-3. **Send and open the issue form**, or **Send without GitHub**.
-4. Sent: the report code. With the issue form, a QR code and the link
-   to the bug form with the code, platform and version filled in (and in
-   the launcher, the form opens in the browser with the description too).
-   Without GitHub: that it was sent privately and the maintainers will read
-   it.
+1. **What happened,** up to 2,000 characters.
+2. **What will be sent:** each file and its size.
+3. **Send and open the issue form,** or **Send without GitHub**.
+4. **The report's code,** and with the issue form a QR code and a link.
 
-If the service can't be reached, refuses it, or reports are off, the
-bundle is saved as `legacy-unbound-report-<UTC time>.lur` with the run
-files and the page says where.
+If the service can't be reached, the report is saved as
+`legacy-unbound-report-<UTC time>.lur` and the page says where.
+
+**Typing.** Enter goes on, and Shift+Enter starts a new line. Escape ends typing, and again
+cancels. The Switch and Android open their own keyboards with A or a tap. The Switch's takes
+500 characters at a time, so a longer description is added in parts. `GDL_REPORT_FILL=<n>`
+starts with n characters, for tests.
 
 ## What a report holds
 
-From the settings folder (and on the Switch also `/switch/gdl/`), only these
-names, each checked against the same list the service has
-(`gdl_report_name_allowed`):
+Only these files, from the settings folder (and `/switch/gdl/` on the Switch). The service has
+the same list (`gdl_report_name_allowed`):
 
 | File | What |
 | --- | --- |
@@ -70,32 +53,29 @@ names, each checked against the same list the service has
 | `gdl.log` (`GDL_LOG`'s file, or the Switch's), `last-run.log` (the launcher's), `previous-run.log` | The log, and the run before's (kept at start so a report after a crash still has it) |
 | `crash-*.txt` (the newest 2), `fatal.txt`, `missing.txt`, `exit-state.txt` | The run files |
 | `desync-*.txt` (the newest 2, each with the session's inputs: docs/netplay.md, "A desync report"), `netplay-stats.txt` | LAN and online play |
-| `gdl.ini` | The settings |
+| `gdl.ini` | The settings, without the sync key |
 
 Never saves (`user/`), the game's files, disc images or HD texture packs.
 
-- **Redaction**: in every file, the home folder (either slash; any case on
-  Windows and macOS; Git Bash's `/c/...` form of it too) and the user's name as a
-  whole word become `<home>`. A name that could be hex, a number, or one of
-  the words the game's lines start with (`gdl`, `crash`, `version`, ...) is
-  left alone, so the version line, addresses and offsets in a crash report
-  never change (tools/symbolize.py reads them). The description is the
-  player's own words and isn't touched.
-- **Text only**: invalid UTF-8 and control characters other than tab, CR
-  and LF become `?`, as the service only takes plain text.
-- **Size**: a log keeps its newest 1.5 MB (from a line's start), any other
-  file its first 512 KB, 6 MB in all. If the packed bundle passes 2 MB the
-  logs give up their oldest lines until it fits.
-- **Where the run files are** (gdl_run.h): the Switch's `sdmc:/switch/gdl/`;
-  elsewhere the settings folder with `gdl.ini`, `last-run.log` and the
-  desync reports (`GDL_USER_DIR`, else SDL's pref path, `gdl-user/` in the
-  working folder for headless runs). At start only the newest 5 crash and 5
-  desync reports are kept.
+- **Redaction:** the home folder and the user's name become `<home>` in every file. A name
+  that could be a number or a word from the log is left alone, so crash addresses stay
+  readable. The description keeps both.
+- **The sync key is left out:** anyone who has it can read and replace the player's saves.
+  From `gdl.ini` go the `[sync] key` line, the comments in `[sync]`, and any commented-out
+  `key` line. From every file goes the key or code in a cross-save address (`/v1/key/...`),
+  which the log has when a sync couldn't reach the service.
+- **Other secrets:** what still looks like a sync key becomes `<hidden>` in every file, the
+  description and the issue form's link (`gdl_report_hide`): `GDL_SYNC_KEY`, or 20 symbols on
+  their own or in fives. So do pairing and download codes, a name and password in an address,
+  and GitHub tokens.
+- **Text only:** anything that isn't plain text becomes `?`.
+- **Size:** a log keeps its newest 1.5 MB, however long it is, and other files their first 512 KB. If the packed
+  report is over 2 MB, the logs lose their oldest lines.
+- **Kept on the device:** the newest 5 crash reports and 5 desync reports.
 
 ## The bundle (.lur)
 
-A format of its own, not a zip, so the service can check it without a general
-archive reader:
+A simple format of its own, so the service can check it easily:
 
 ```
 "LUR1"                      4 bytes
@@ -110,135 +90,66 @@ each file, in the manifest's order, as one gzip member (RFC 1952)
  "files": [{"name": "report.txt", "size": 180, "gz": 151}, ...]}
 ```
 
-`platform` is `windows`, `linux`, `steamdeck` (Linux with `SteamDeck=1`
-or SteamOS), `mac` or `switch`. The gzip writer is `src/report/report_gz.c`
-(deflate with the fixed codes); `tools/scripts/check_lur.py` reads a bundle
-with Python's own gzip and json, as a second check in ctest.
+`platform` is `windows`, `linux`, `steamdeck`, `mac`, `switch` or `android`.
+Each key comes once, spelled as above. The service ignores keys it doesn't know.
+`tools/scripts/check_lur.py` reads a bundle with Python.
 
 ## Sending
 
-1. `GET <url>/v1/challenge` answers `{"challenge": "<32 hex>", "bits": 19,
-   "expires": 120}`.
-2. The proof of work: the first nonce from 0 whose SHA-256 of
-   `<challenge>:<nonce>` (nonce in decimal) has `bits` leading zero bits.
-   19 bits is about 520,000 hashes on average: about 0.13 s on the PC
-   (4 million hashes a second) and 0.7 s on the Switch (the test Switch did about
-   775,000 a second). Each solve varies a lot around the average: the test Switch's
-   five sends took 0.09 to 1.43 s.
-3. `POST <url>/v1/report` with `X-LU-Challenge`, `X-LU-Nonce` and the
-   bundle answers `{"code": "LU-XXXXX-XXXXX"}`: 10 random characters from
-   `0-9 A-Z` without I, L, O and U.
+1. `GET <url>/v1/challenge` gives a challenge and a number of bits.
+2. The game finds a number whose SHA-256 with the challenge starts with that many zero bits.
+   It takes under a second or two, and stops someone from flooding the service.
+3. `POST <url>/v1/report` sends the report and gives a code, `LU-XXXXX-XXXXX`.
 
-The URL is `GDL_REPORT_URL`, else `[report] url` in `gdl.ini`, else
-`https://legacy-unbound.duckdns.org`; `off` never sends (the bundle is only
-saved). A 503 `{"error":"reports are off"}` from the service counts as off.
-Other refusals show the service's own words.
+The address is `GDL_REPORT_URL`, or `[report] url` in `gdl.ini`, or
+`https://legacy-unbound.duckdns.org`. `off` never sends. If the service says reports are off,
+the report is only saved.
 
 ## The issue link
 
-`https://github.com/trailerparktycoon/Legacy-Unbound/issues/new?template=bug.yml`
-with `report`, `platform` (the form's name: Windows, Linux, Steam Deck,
-Mac, Switch), `version`, `title` (the description's first line), `what` and,
-after the crash prompt, `source=crash-prompt`. The ids are `bug.yml`'s. It
-stays under 8,000 characters: a long description is cut and ends "(full
-text in the report)". The QR code holds the short form, without the
-description, so it stays small enough to scan from a TV.
+The link opens the public repository's `bug.yml` form with the report's code, platform,
+version, title and description filled in. It stays under 8,000 characters. The QR code leaves
+out the description, so it can be scanned from a TV.
 
 ## The issue forms and labels
 
-`tools/publish/public/.github/` goes to the public repository with the
-export: `ISSUE_TEMPLATE/bug.yml` (its `report`, `platform`, `version`,
-`what` and `source` ids are the link's), `online.yml`, `idea.yml` and
-`config.yml` (no blank issues), and `workflows/issue-labels.yml`. That
-workflow runs on issues opened and edited, with only `issues: write`, and
-uses no actions: it fetches `.github/scripts/issue_labels.py` from the
-default branch with curl and runs it with the issue body in an environment
-variable, read as text. It adds `platform: pc`, `platform: mac`,
-`platform: linux-deck` or `platform: switch`; `area: <area>` from the bug
-form's dropdown, `area: lan` or `area: online` from the online form;
-`type: crash-report` for `source=crash-prompt`; `needs-logs` on a problem
-form with no report code and nothing attached. A label the repository
-doesn't have is skipped. `python .../issue_labels.py --self-test` runs in
-ci.py's unit step. The forms add `type: bug` or `type: idea` themselves.
+`tools/publish/public/.github/` holds the public repository's issue forms and the workflow
+that labels new issues (`issue-labels.yml`). The workflow runs
+`.github/scripts/issue_labels.py`, which reads the issue as text and adds:
 
-## Privacy: reports and save sync
+- the platform, the area, and the Android device
+- `type: crash-report` when it came from the crash prompt
+- `needs-logs` when there is no report code and nothing attached
 
-Problem reports are above: nothing is sent without the player choosing to
-send it. Cross-save (docs/cross-save.md) uses the same service:
-
-> **Save sync.** When you pick Upload saves, the game sends your save slots
-> (character names, classes, levels, stats and items, about 90 KB) to my
-> server over HTTPS. Nothing else is sent: no account, no device name, no
-> disc data. The server encrypts the saves with your code and keeps only a
-> scrambled form of the code, so I can't read them without it. Anyone who
-> has your code can download the saves until it expires, so share it only
-> with yourself. Saves are deleted 3 days after upload, after 10 downloads,
-> or when you pick Delete from server, whichever comes first. Encrypted
-> copies can stay in server backups for up to 3 more weeks. Your network
-> address is used only in memory to limit abuse and is never written to
-> disk. Export saves and Import saves never use the network.
->
-> **Sync key.** With Saves > Sync turned on, the game sends the same saves
-> when it starts and closes, under a sync key it made and keeps in
-> gdl.ini. The server stores them encrypted with that key, under a
-> scrambled form of it, and cannot read them. Anyone with the key, or a
-> pairing code while it lasts (10 minutes, once), can read and replace your
-> saves, so keep the key private. The server's copy is deleted when you
-> pick Turn off sync, or 90 days after the last sync from any device;
-> encrypted copies can stay in server backups for up to 3 more weeks.
-
-This matches what the report service already promises: no address logs,
-Caddy writes no access log, the free tier only.
+`issue_labels.py --self-test` runs in CI.
 
 ## The service
 
-`server/report` (`gdl-report`), on the online server's VM next to the
-relay, as its own binary, user and units; `server/deploy/README.md`, "The
-report service", has the details.
+`server/report` (`gdl-report`) runs on the online server beside the relay, with its own user.
+`server/deploy/README.md` has the setup.
 
-- **Only** `GET /v1/challenge` and `POST /v1/report`. Nothing can list or
-  read a report over the network.
-- **HTTPS only**, through Caddy with a Let's Encrypt certificate for
-  `legacy-unbound.duckdns.org`; the service listens on `127.0.0.1:8475`.
-- **Limits**: 2 MB an upload, read with a hard limit; the manifest
-  checked; only the names above; plain UTF-8 text only; unpacking stops at
-  8 MB in all (a zip bomb); the description at most 2,000 characters; the
-  version a released one (`dev` refused); the proof of work checked, each
-  challenge used once and good for 120 s. 3 reports an hour and 10 a day
-  per address, 200 a day in all, 8 uploads at once, short timeouts.
-  Addresses are kept only in memory, for the limits.
-- **Storage**: on the VM's own disk, 2 GB at most (then new reports are
-  refused; old ones are never deleted to make room). Deleted after 9 days;
-  the VM's weekly backups (kept 3 weeks) can't leave the folder out, so a
-  report is gone everywhere within 30 days. Uploaded files are only stored,
-  never parsed past the checks, shown or run.
-- **Kill switch**: `"enabled": false` in `/etc/gdl-report/config.json`
-  (or stopping the unit): both endpoints answer "reports are off" and the
-  game saves the report instead.
-- **Resources**: `MemoryMax=128M`, `CPUQuota=25%`, `TasksMax=64`, so the
-  relay keeps its headroom. Always Free only: no new VM, volume, bucket or
-  load balancer.
+- **Nothing can list or read a report** over the network.
+- **HTTPS only,** through Caddy.
+- **Limits:** 2 MB a report, 3 an hour and 10 a day from one address, 200 a day in all. The
+  names, text and size are checked, and a `dev` build is refused.
+- **Addresses** are kept only in memory, for the limits.
+- **Sync keys and save codes are blanked** before a report is stored (`clean.go`): the key in
+  `gdl.ini`, that key anywhere else in the report, and what follows `/v1/key/`, `/v1/sync/` and
+  `/v1/pair/`. Each character becomes `*`. If that fails, the report isn't stored.
+- **Storage:** 2 GB at most. When it is full, new reports are refused. Reports are deleted
+  after 8 days, and are gone from the server's backups within 30.
+- **To turn reports off:** set `"enabled": false` in `/etc/gdl-report/config.json`. The game
+  then saves reports instead.
 
 ### Alerts
 
-The same email as the relay's alarms: the Oracle Notifications topic
-`gdl-relay-alerts`. The service writes each alert to an outbox folder;
-`report_notify.py` (a timer, every minute) publishes them signed as the
-instance.
+`report_notify.py` emails me about new reports, and about new issues on the public
+repository.
 
-- Sources: every report the service stores (with or without GitHub), and
-  new issues on `trailerparktycoon/Legacy-Unbound`, from GitHub's public
-  API every 10 minutes without a token (pull requests skipped; a missing or
-  private repository is logged once and tried again later).
-- The first item after a quiet spell mails at once (the issue's title and
-  link, or the code, platform and version). After that, at most one digest
-  per window (`digest_minutes`, 60), with the counts and the newest five; a
-  window with nothing new sends nothing. The state is on disk, so a restart
-  neither mails again nor loses what was waiting.
-- More than 100 reports in a day (`abuse_per_day`) mails a warning at
-  once, at most once a day.
-- Mails name codes, platforms, versions, counts, issue titles and links:
-  never addresses, descriptions or log contents.
+- The first after a quiet time is sent at once. After that, at most one summary an hour.
+- More than 100 reports in a day sends a warning.
+- The emails hold codes, platforms, versions, counts, and issue titles and links. They never
+  hold addresses, descriptions or logs.
 
 ### Reading a report
 
@@ -247,57 +158,46 @@ python server/deploy/report_get.py --list-recent
 python server/deploy/report_get.py LU-XXXXX-XXXXX
 ```
 
-Over the usual SSH path (vm_ssh.py's). It unpacks the report into
-`scratch/reports/<code>/`, with the same name and size checks as the
-service. Reports are private: never paste their contents into an issue or
-PR. Delete the folder when you're done.
+It works over SSH and unpacks the report into `scratch/reports/<code>/`. Reports are private:
+never paste one into an issue or PR, and delete the folder when you're done.
+
+### Cleaning the stored reports
+
+On the server, this blanks sync keys and save codes in the reports already stored. It prints
+only counts. The service can stay up, and it is safe to run again.
+
+```sh
+sudo -u gdl-report /opt/gdl-online/gdl-report -clean-stored -dry-run   # changes nothing
+sudo -u gdl-report /opt/gdl-online/gdl-report -clean-stored
+```
+
+A report keeps its date, so it is still deleted after 8 days.
 
 ## Tests
 
-- `test_report` (ctest `report_core`): names, redaction (a crash report's
-  version line, addresses and offsets unchanged), what a collection takes
-  and leaves (saves, packs, tokens), log cutting, the description's limit,
-  packing read back by a small inflater, the issue link and its limit, the
-  proof of work, the QR code. `report_bundle_py` reads its bundle with
-  Python.
-- The launcher's screenshots include `report-type`, `report-confirm`,
-  `report-sent` and `report-saved`.
-- `server/report`: every limit, malformed, oversized and zip-bomb input,
-  the alerts' cooldown and the GitHub poller against a fake server, and a
-  fuzz test of the bundle parser (`go test -fuzz FuzzParseBundle`).
+- **`report_core`** (ctest): names, redaction, sizes, the bundle, the link and the QR code.
+  `report_bundle_py` reads the bundle with Python.
+- **`launcher_report_page`** (ctest): the pages, from typing to sending: what is sent, when, and
+  what the player is told when it can't be.
+- **Screenshots** in the launcher: `report-type`, `report-confirm`, `report-sent` and
+  `report-saved`.
+- **`server/report`:** every limit, bad input, the alerts, the cleaning, and fuzz tests of the
+  bundle and the cleaning.
 
 ### The game's own online features in CI
 
-Every game build CI makes for a platform that ships configures with
-`GDL_REQUIRE_HTTP=ON` (`src/update/CMakeLists.txt`): a build with no HTTP
-(no switch-curl, no libcurl headers, a platform with no backend yet) stops
-at its configure, rather than shipping with reports, cross-save codes,
-sync and updates that all quietly fail. The configure prints the backend
-(`gdl: HTTP: winhttp`, `libcurl`, `switch-curl` or `android-java`; a new
-backend sets `GDL_HTTP_BACKEND` there). ci.py passes it for pc64, the Mac
-and the Switch, `linux_sysroot.py` for the Linux release, the public
-tree's Linux build too, and the Android app's `build.gradle` for every
-APK.
+**No build without HTTP.** Every build for players is configured with `GDL_REQUIRE_HTTP=ON`
+(`src/update/CMakeLists.txt`). Without an HTTP library it stops, instead of quietly losing
+reports, sync and updates.
 
-`GDL_NETCHECK=<url>` (`src/game/netcheck.c`, off unless set) makes the game
-build itself, before it needs the disc, send a report, upload saves for a
-one-off code and redeem it, push, pull, pair and forget a sync key, and
-check the release feed at `GDL_UPDATE_URL`, with the same calls as the
-start screen's pages, then exit 0 or 1 with a line each:
+**`GDL_NETCHECK=<url>`** (`src/game/netcheck.c`) makes the game itself send a report, upload
+and download saves, use a sync key, and check for updates. It prints a line for each and exits
+with 0 or 1:
 
 ```
 gdl: netcheck: report: ok (mac 1.0.0, 1 files, 342 bytes: LU-ZPQ6N-4N42G)
 ```
 
-It never sends to the project's service: everything goes to `<url>`, and
-the update check is skipped without `GDL_UPDATE_URL`.
-`tools/scripts/netcheck.py --exe <gdl>` runs it against
-`tools/scripts/mock_report_server.py`, a standard-library stand-in for the
-service that reads its rules (the platform list, the file names, the
-version rule, the limits, the code alphabet) from `server/report`'s Go
-source, so the two can't drift, and checks every request as the service
-does; `--self-test` first checks that it refuses what the service refuses.
-The feed is `tools/update_mock_server.py`'s. ci.py runs it after the pc64
-build (WinHTTP) and the Mac build (libcurl), about 2 s each. On Android
-the same driver runs on the emulator in ci.py's `android` step
-(docs/android.md, "CI").
+`tools/scripts/netcheck.py --exe <gdl>` runs it against `mock_report_server.py`, never the real
+service. The stand-in reads its rules from the real service's Go source, so the two can't
+drift. CI runs it on the PC, the Mac and the Android emulator.

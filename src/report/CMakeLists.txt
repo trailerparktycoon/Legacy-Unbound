@@ -36,6 +36,24 @@ if(NOT NINTENDO_SWITCH)
   set_tests_properties(report_inputs_py PROPERTIES DEPENDS report_core
                        PASS_REGULAR_EXPRESSION "inputs: frames 0-3000, 3021 bytes")
 
+  # Sending a report (report_net.c): where it goes, that "off" sends nothing,
+  # what goes over the wire and the line the player reads for each failure.
+  # Cross-save's requests (sync_net.c): what each answer means to a sync, above
+  # all that only the service's own "no such key" is one. The service is
+  # tests/fake_http.h, in place of update_http.c's calls; no network.
+  foreach(what report_net sync_net)
+    add_executable(test_${what} tests/test_${what}.c)
+    target_link_libraries(test_${what} PRIVATE gdl_report)
+    target_compile_definitions(test_${what} PRIVATE SDL_MAIN_HANDLED)
+    if(MSVC)
+      target_compile_definitions(test_${what} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+      target_compile_options(test_${what} PRIVATE -Wall -Wextra)
+    endif()
+  endforeach()
+  add_test(NAME report_send COMMAND test_report_net)
+  add_test(NAME report_sync_requests COMMAND test_sync_net)
+
   # Cross-save's codes, sync state and decision (gdl_sync.h); no network.
   add_executable(test_sync tests/test_sync.c)
   target_link_libraries(test_sync PRIVATE gdl_report)

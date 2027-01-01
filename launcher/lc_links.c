@@ -44,9 +44,16 @@ static const char *self_path(void)
 {
     static char path[1100];
 #ifdef _WIN32
+    /* Only the file's name from here: a letter the code page lacks is a '?'
+     * in this call's folder, and the links would open nothing. lc_exe_dir
+     * has the folder by its short name then (gdl_own_path.h). */
+    char name[MAX_PATH] = "";
     DWORD n = GetModuleFileNameA(NULL, path, (DWORD)sizeof path);
-    if (n == 0 || n >= sizeof path)
-        path[0] = 0;
+    if (n > 0 && n < sizeof path && strrchr(path, '\\'))
+        snprintf(name, sizeof name, "%s", strrchr(path, '\\'));
+    path[0] = 0;
+    if (name[0] && !strchr(name, '?'))
+        snprintf(path, sizeof path, "%s%s", lc_exe_dir(), name);
 #elif defined(__APPLE__)
     uint32_t n = sizeof path;
     if (_NSGetExecutablePath(path, &n) != 0)
@@ -298,8 +305,10 @@ void lc_links_auto(void)
     const char *v = getenv("GDL_NO_LINKS");
     if (v && *v && strcmp(v, "0") != 0)
         return;
-    /* A release (a version, not 0.0.0) with the game next to it. */
-    if (!strcmp(gdl_version(), "0.0.0") || !lc_game_exe()[0] || strncmp(lc_game_exe(), lc_exe_dir(), strlen(lc_exe_dir())) != 0)
+    /* A release with the game next to it. A dev build would take the links
+     * from the player's installed one. */
+    if (!gdl_version_is_release(gdl_version()) || !lc_game_exe()[0] ||
+        strncmp(lc_game_exe(), lc_exe_dir(), strlen(lc_exe_dir())) != 0)
         return;
     if (lc_links_status(msg, (int)sizeof msg) == 1)
         return;

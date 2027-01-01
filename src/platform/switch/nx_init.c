@@ -9,8 +9,9 @@
  *   so they come from sdmc:/switch/gdl/env.txt (KEY=VALUE lines, # for
  *   comments), then the defaults below fill in what is left.
  * - Files: the player's game files are under sdmc:/switch/gdl/ (an
- *   extracted disc in disc/, or a disc image gdl.iso); saves and the other
- *   Xbox drives go in user/. The NRO's romfs holds port files only, never
+ *   extracted disc in disc/, or a disc image of any name; main.c's
+ *   find_disc) or where they picked them; saves and the other Xbox drives
+ *   go in user/. The NRO's romfs holds port files only, never
  *   game files. Layout: docs/switch.md.
  * - exit-state.txt: removed at start and written as "clean" at a normal
  *   exit, so a hardware run can tell a crash from a quit
@@ -50,18 +51,6 @@ const char *gdl_nx_path(const char *leaf)
 
 static int nxlink_sock = -1;
 static int have_sockets, have_romfs;
-
-static int is_dir(const char *path)
-{
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-}
-
-static int is_file(const char *path)
-{
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
-}
 
 static void open_log(void)
 {
@@ -167,13 +156,10 @@ static void set_defaults(void)
      * from the environment, and this keeps a label swap from ever applying. */
     setenv("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0", 0);
     setenv("GDL_USER_DIR", gdl_nx_path("/user"), 0);
-    if (is_dir(gdl_nx_path("/disc")))
-        setenv("GDL_DISC_DIR", gdl_nx_path("/disc"), 0);
-    else if (is_file(gdl_nx_path("/gdl.iso")))
-        setenv("GDL_DISC_IMAGE", gdl_nx_path("/gdl.iso"), 0);
     /* The game's progress watchdog (src/game/watchdog.c): 20 s without a
-     * new frame stops the run with a report. env.txt can change it; 0 is
-     * off. Only the gdl NRO has the watchdog; others ignore this. */
+     * new frame or a look at the events stops the run with a report. env.txt
+     * can change it; 0 is off. Only the gdl NRO has the watchdog; others
+     * ignore this. */
     setenv("GDL_WATCHDOG", "20", 0);
 }
 

@@ -6,6 +6,7 @@
 #define TEXPACK_BUILD_H
 
 #include <stdint.h>
+#include <stdio.h>
 
 /* The upscaler's models the launcher offers. */
 typedef struct TpModel {
@@ -90,11 +91,16 @@ int tp_count_files(const char *dir);
 uint64_t tp_dir_bytes(const char *dir);
 int tp_dir_delete(const char *dir);
 
+/* Opens a choices file for reading, past the byte order mark some Windows
+ * editors begin a file with. NULL if there is none. */
+FILE *tp_open_choices(const char *path);
+
 /* Moves tmp over path. 0 on success. */
 int tp_replace_file(const char *tmp, const char *path);
 /* Copies a file. 0 on success. */
 int tp_copy_file(const char *from, const char *to);
-/* A removable drive with a switch folder on it ("E:"), or "" (Windows). */
+/* A memory card with a switch folder on it: "E:" on Windows, else where it
+ * is mounted ("/Volumes/CARD", "/run/media/deck/CARD"). "" for none. */
 void tp_find_sd_card(char *out, int n);
 
 /* A pack's header: textures and scale, or -1 if path isn't a pack. */

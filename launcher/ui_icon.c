@@ -8,7 +8,6 @@
 /* stb_image_write's implementation lives here; PNG in memory is only in
  * that part. */
 #define STB_IMAGE_WRITE_IMPLEMENTATION
-#define STBIW_WINDOWS_UTF8
 #include "third_party/stb_image_write.h"
 
 #define TILE_R 13.0f

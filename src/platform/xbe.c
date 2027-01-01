@@ -10,6 +10,10 @@
 
 FILE *gdl_fopen(const char *xbox_path, const char *mode);
 
+/* The most an XBE's file or its image can be: a development console's
+ * memory. The game's are a few megabytes. */
+#define XBE_MAX (128u << 20)
+
 static uint32_t rd32(const uint8_t *p)
 {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
@@ -31,8 +35,8 @@ int gdl_xbe_open(GdlXbe *x, const char *path)
     fseek(f, 0, SEEK_END);
     n = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (n < 0x178 || !(x->file = malloc((size_t)n)) || fread(x->file, 1, (size_t)n, f) != (size_t)n ||
-        memcmp(x->file, "XBEH", 4) != 0) {
+    if (n < 0x178 || n > (long)XBE_MAX || !(x->file = malloc((size_t)n)) ||
+        fread(x->file, 1, (size_t)n, f) != (size_t)n || memcmp(x->file, "XBEH", 4) != 0) {
         fclose(f);
         gdl_xbe_close(x);
         return -2;
@@ -45,8 +49,9 @@ int gdl_xbe_open(GdlXbe *x, const char *path)
     x->time = rd32(x->file + 0x114);
     x->nsec = rd32(x->file + 0x11C);
     sh = rd32(x->file + 0x120) - x->base;
-    if (x->headers > x->size || x->nsec > GDL_XBE_MAX_SECTIONS || sh > x->size ||
-        sh + 56u * x->nsec > x->size) {
+    /* The headers load at the base, so they fit the image too. */
+    if (x->headers > x->size || x->headers > x->image || (uint64_t)x->base + x->image > XBE_MAX ||
+        x->nsec > GDL_XBE_MAX_SECTIONS || sh > x->size || sh + 56u * x->nsec > x->size) {
         gdl_xbe_close(x);
         return -2;
     }
@@ -54,17 +59,18 @@ int gdl_xbe_open(GdlXbe *x, const char *path)
         const uint8_t *s = x->file + sh + 56u * i;
         GdlXbeSection *d = &x->sec[i];
         uint32_t name = rd32(s + 20) - x->base;
+        size_t k;
         d->va = rd32(s + 4);
         d->vsize = rd32(s + 8);
         d->raw = rd32(s + 12);
         d->rsize = rd32(s + 16);
-        if ((uint64_t)d->raw + d->rsize > x->size ||
+        if ((uint64_t)d->raw + d->rsize > x->size || d->va < x->base ||
             (uint64_t)d->va + (d->rsize > d->vsize ? d->rsize : d->vsize) > (uint64_t)x->base + x->image) {
             gdl_xbe_close(x);
             return -2;
         }
-        if (name < x->size)
-            snprintf(d->name, sizeof d->name, "%.*s", (int)(sizeof d->name - 1), (const char *)x->file + name);
+        for (k = 0; name < x->size && k + 1 < sizeof d->name && k < x->size - name && x->file[name + k]; k++)
+            d->name[k] = (char)x->file[name + k];
     }
     return 0;
 }

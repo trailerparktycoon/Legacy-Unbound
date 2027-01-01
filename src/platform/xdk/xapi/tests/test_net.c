@@ -3,6 +3,7 @@
  * old build gets, and every packet within the 1,200-byte cap. */
 #include "../net_chat.h"
 #include "../net_sim.h"
+#include "../net_who.h"
 #include "../net_wire.h"
 
 #include <string.h>
@@ -228,6 +229,7 @@ static void lobby_packets(void)
     CHECK_EQ((int)o.n, NETW_HEADER + NETW_ROSTER_BYTES);
     /* The room's settings after it (net.c, room_put). */
     CHECK_EQ(NETW_REJECT_LOCKED, 7);
+    CHECK_EQ(NETW_REJECT_KEPT, 8);
     CHECK_EQ(NETW_ROOM_BYTES, 10);
     for (int i = 0; i < NETW_ROOM_BYTES + 1; i++)
         netw_p8(&o, 0);
@@ -499,6 +501,45 @@ static void quick_chat(void)
         CHECK(netc_fresh(&seen, 3, k, 3000000 + k));
 }
 
+/* Who a joiner's frame waits for, and how a player who is out went
+ * (net_who.h; tests/net_who.py plays whole sessions). */
+static void who_waits(void)
+{
+    static const struct {
+        int host_ok;
+        unsigned in, late;
+        const char *want;
+    } c[] = {
+        {0, 0x4, 0x4, "the host"},       /* the host isn't heard, whoever else is late */
+        {1, 0x0, 0x0, "the host"},       /* two players: nobody else to wait for */
+        {1, 0x0, 0x4, "the host"},       /* one who is out isn't waited for */
+        {1, 0x4, 0x4, "player 3"},
+        {1, 0xC, 0x8, "player 4"},
+        {1, 0xC, 0xC, "players 3, 4"},
+        {1, 0x5, 0x1, "player 1"},       /* the old host's port, after a takeover */
+        {1, 0xC, 0x0, "another player"}, /* which one can't be told */
+        {1, 0x4, 0x0, "another player"},
+    };
+    char who[32];
+
+    for (size_t i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        netwho_waiting(who, sizeof(who), c[i].host_ok, c[i].in, c[i].late);
+        if (strcmp(who, c[i].want) != 0)
+            fprintf(stderr, "who_waits %u: \"%s\", not \"%s\"\n", (unsigned)i, who, c[i].want);
+        CHECK(strcmp(who, c[i].want) == 0);
+    }
+
+    CHECK(!netwho_lost(40000, UINT64_MAX));             /* the game went on: left */
+    CHECK(netwho_lost(20000000, UINT64_MAX));           /* it stood still for them, no direct path */
+    CHECK(netwho_lost(20000000, 20000000));
+    CHECK(!netwho_lost(20000000, 50000));               /* heard to the end: left after a long wait */
+    CHECK(!netwho_lost(NETWHO_LOST_US - 1, UINT64_MAX));
+    CHECK(strcmp(gdl_net_player_words(GDL_NET_LEFT), "left the game") == 0);
+    CHECK(strcmp(gdl_net_player_words(GDL_NET_LOST), "lost the connection") == 0);
+    CHECK(strcmp(gdl_net_player_words(GDL_NET_JOINED), "joined the game") == 0);
+    CHECK(gdl_net_player_words(0) == NULL);
+}
+
 /* A T_CHAT is this protocol's packet, within the cap. */
 static void chat_packet(void)
 {
@@ -549,6 +590,7 @@ int main(void)
     proto1_answers();
     size_cap();
     quick_chat();
+    who_waits();
     chat_packet();
     copy_packets();
     return check_result("xapi_net");

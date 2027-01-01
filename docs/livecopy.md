@@ -105,6 +105,11 @@ Globals that hold no game state are named in the table but kept out of
 images (canon_syms.py's `NOT_GAME`): the renderer's frame buffers and
 caches, pb_frame's debug block, the sound loader's slots, WriteName's name
 tags and the port's stub log. Pointers to them still resolve by name.
+The other way round, the game's queue of sounds (canon_syms.py's
+`SOUND_QUEUE`) lies in the sound side's data but goes into images: a level
+ends only once it has drained ([rollback.md](rollback.md), "The sound queue").
+Without it, a console copied to while the host still had sounds queued
+could end the level some frames before the others.
 canon.c also leaves out the point lights' w (`pb_global_attribute`'s
 `plights[k].pos[3]`). The game never sets it, so it holds whatever the
 stack did, and only the renderer reads it. And the game's strings the word
@@ -154,12 +159,20 @@ the game and registered where it allocated it (`gdl_host_target_add`,
 - the host blocks snapshots hold (`gdl_netstate_host_block`: a world's
   objects, item info and animations, the models' headers).
 
-On the Mac the targets come from an allocator of their own above 1 TB
-(`gdl_host_calloc`, size classes in slabs at 0x6700'00000000), where
-every other desktop's heap is: the Mac's malloc keeps blocks a few GB up,
-and two small ints side by side (12 and 12 read as 0xC'0000000C) fell
-inside a target in one process and not the next, so a LAN pair's images
-differed. Android's targets carry Scudo's tag on Android 11 and later,
+On the 64-bit desktops (Windows, Linux, the Mac) the targets come from an
+allocator of their own at one fixed place (`gdl_host_calloc`, xdk_mem.c:
+size classes in 8 MB slabs from 0x7A5C'00000000), the same in every
+process, where no word of the game's memory measured lands. A word reads
+the same way in every run, so two consoles' images of the same game
+match. Before, the Mac's malloc kept blocks a few GB up, where two small
+ints side by side (12 and 12 read as 0xC'0000000C) fell inside a target
+in one process and not the next. Windows' heap sits at 0x1xx' to 0x2xx',
+where a level's mesh indices and pairs of 16-bit numbers beside a zero
+land about 40 times each 4 GB; wherever that run's heap happened to be,
+a word or two of them could fall in a target, and the strict check's two
+runs of the level route differed in about 1 run of 20 (2 words on 2 pool
+pages, PR #434's CI). If the place is taken, the C library's heap as
+before. Android's targets carry Scudo's tag on Android 11 and later,
 which no pair of ints does; Android 7 to 10 tag nothing and keep their
 heap below 512 GB, so there such a pair can still read as a target.
 
@@ -207,7 +220,8 @@ A word that reads as an address in the program is taken for a reference
 - a 4-aligned place in a named datum: in the globals anywhere in it, in
   the pool only at its start, or inside a datum the game is known to
   point into (canon.c's `interior_ok`: critter.c's `crit_header[4]`,
-  whose 2nd and 3rd entries the pool points at);
+  whose 2nd and 3rd entries the pool points at, and `BlitInstanceList`, at
+  the start of any blit: a node's first one isn't always the list's);
 - the first byte of a string literal.
 
 Anything else there is data that happens to read as an address and is
@@ -217,7 +231,11 @@ matters on the Switch: the program sits low in a 39-bit space at a new
 place each launch, so pairs of small ints in the pool read as places
 inside its data, differently in each run. `GDL_CANON_INTERIOR=1` logs
 each pool word taken for a place inside a datum; a pc64 run and two Linux
-ASLR runs at the A1 fight list only the two `crit_header` entries.
+ASLR runs at the A1 fight list only the two `crit_header` entries. It also
+logs each such word refused; netchaos.py (docs/netplay.md, "Chaos test")
+counts those over its games, which is how `BlitInstanceList` would show: a
+node's pointer to its second blit went over as data, and the console copied
+to crashed drawing it (`MBDrawBlits`, chaos test seed 2011).
 
 ### Reads past the end of a file
 
@@ -384,7 +402,7 @@ int only ever set to 1: a copy leaves a global of another size as it is.
 | `GDL_CANON_ROUNDTRIP=F` | At gameplay frame F, makes the image, scribbles over everything it covers, puts the image back and checks memory is as it was. |
 | `GDL_CANON_TABLE=<file>` | The symbol table, and no other. By default `gdl.canon` beside the program, else the one inside it ("The table built in"). |
 | `GDL_CANON_PUT=F:<image>` | Tests: at gameplay frame F's end, puts another run's image of that frame (another build's too) in the way a copy does: digest, delta, the image made from it, restored. Logs the sizes a copy would send. |
-| `GDL_CANON_SPOIL=K` | Tests: spoils this run's state at frame K (player 1's armour, gold and health). |
+| `GDL_CANON_SPOIL=K` | Tests: spoils this run's state at frame K (player 1's armour, gold and health). `K:queue` empties its sound queue instead. |
 | `GDL_CANON_DIGEST=F:<file>` | Tests: at gameplay frame F's end, writes the digest a joiner sends (about 140 KB). `tools/scripts/canon_digest_diff.py a b --names gdl.canon.names` lists the globals and pages two builds' digests differ in, so a console's state can be checked without fetching its 30 MB image. |
 | `GDL_CANON_PEEK=F:<keys>` | Tests: at frame F's end, the image's words of the globals whose table keys `<keys>` lists, as text in `<keys>.out` (references by name hash), to diff two builds' globals. |
 | `GDL_CANON_LOCAL=range` | | For one release, a way round a crash in the field (env.txt): a word in a heap's address range is taken for a host pointer, as before 0.9.8, not only one into a host target ("Host pointers"). |
@@ -474,12 +492,65 @@ It sent 60 KB: 2 globals, one pool page and the fixed part. The pc64
 digest was 144 KB, and the copy took 0.5 s. The joiner was back in step
 at 2610 and matched the host to the end (frame 3990).
 
+### What a console refuses
+
+A digest and a delta come from another console, so canon.c takes none of
+their numbers on trust:
+
+- A count must fit in the bytes still to come before anything is allocated
+  or read for it. The image a delta makes is at most 256 MB (a game's is
+  about 30), and a digest lists at most the pages of one that long.
+- An image's parts must come in their order and lie inside it: the names,
+  the globals, the pool's two parts, each host block, the list of
+  references and the bits. The header is checked before the image is made,
+  the rest before it goes in.
+- An image may name at most 20,000 texts, since each is looked for in the
+  whole of the program. A game's names about a thousand things in all. Nor
+  are more copies than that kept of the texts a program lacks, however many
+  images come: a reference to one more keeps this console's own word.
+- The pool's top part (AllocHiMem's) goes where the image's own `MEM_BYTES`
+  has it, since the two pools can be split at different places while a file
+  loads, and must end inside this console's pool.
+- The game's own numbers for its pool (its base, the bytes in use,
+  `MEM_BYTES` and `himem_alloced`) are worked out as the image would leave
+  them. They must describe memory inside this console's pool, which the
+  next snapshot reads by them.
+
+All of this, and every allocation, comes before the first byte of the game
+is written, so a refused image leaves the game as it was. The log says why
+(`gdl: canon: restore: the image is refused (-4): ...`), and the copy fails
+as any other does: the regroup.
+
+A reference is checked as it goes in. One past the end of the pool, of a
+host block or of the Xbox image, or past a function's or a string's first
+byte, keeps this console's own word, as one to a name its build lacks does.
+In a named datum a place past its size is still taken where more of the
+program's data follows, since two builds can record one datum at different
+sizes. canon.c writes no reference past those places itself.
+
+`test_canon` (`src/game/tests/test_canon.c`, run by ctest on the 64-bit
+builds) checks each of these and what a copy puts in, between two made-up
+consoles whose builds differ (`canon_world.h`), with no game files.
+`fuzz_canon.c` changes valid digests, deltas and images of those consoles
+at random under AddressSanitizer and UBSan. A refused image that changed
+the game, or one taken that leaves the pool's numbers wrong, stops it too.
+On Linux or WSL:
+
+```sh
+sh tools/scripts/netfuzz/canonfuzz.sh 600     # seconds
+```
+
+At the end it prints how many inputs reached each stage.
+
 ## Checks
 
 `tools/ci.py` runs these in the pc64 step and in the state step:
 
 - `livecopy_check`: livecopy_check.py (an image put into a spoiled run of
-  the same build), then a LAN pair with the joiner spoiled at 2500. Both
+  the same build), then the same with `--queue` (a copy made while sounds
+  wait to play, into a run whose queue was just emptied: the level must
+  end on the source's frame), then a LAN pair with the joiner spoiled at
+  2500. Both
   consoles' digests at frame 2,400 must be the same, and the host copies
   its game in. The joiner's hashes are the host's from 10 frames after the
   copy point. Then `digest_check`: two runs into A1 at frame 900, one more
@@ -498,6 +569,8 @@ python tools/scripts/livecopy_check.py source --exe <gdl> --disc <disc> --work D
 python tools/scripts/livecopy_check.py target --exe <other gdl> --disc <disc> --work DIR2 --from DIR
 ```
 
+Add `--queue` to both for the waiting sounds.
+
 ## Regrouping
 
 These end the session for everyone and send every console back to the
@@ -512,6 +585,11 @@ host's lobby (NETW_BYE_REGROUP):
 The host goes back to its lobby with the room or port and the places kept,
 as when it ends a game. Each joiner joins it again by itself (`join` with
 the host's address on a LAN, `join-online` with the room's code online).
+Online a joiner leaves the room itself before it goes, and the host sends no
+drops: one that came late used to put out a console already back. A joiner
+that comes back this way (`GDL_NET_BACK=1`) and hears "room is full" asks
+again after 0.5, 1, 2 and 4 s, since the others' old places may not be free
+yet.
 The host presses Start again as usual. Nothing is saved: everyone keeps
 their own last save (the owner's choice, 2026-12-18).
 

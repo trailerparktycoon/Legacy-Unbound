@@ -36,7 +36,8 @@ extern const char *const lc_update_files[];
  * 0, no HTTP), or NULL when it would. */
 const char *lc_update_off(void);
 /* Removes what an update left: the swapped-out files' .old copies (one is
- * the launcher that ran the update) and a broken-off update\ folder. */
+ * the launcher that ran the update) and a broken-off update\ folder. An .old
+ * whose file is missing, from an update cut off in its swap, is put back. */
 void lc_update_cleanup(void);
 /* Fetches the feed: LU_AVAILABLE or LU_NONE, or LU_FAILED with err. */
 int lc_update_check(LcUpdate *u);

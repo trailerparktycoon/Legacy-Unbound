@@ -111,7 +111,10 @@ const (
 	FlagPublic = 1
 	FlagLocked = 2
 	FlagInGame = 4
-	NameLen    = 5 // a room's name: two words' numbers (16 bits each) and a number
+	// The host's game takes newcomers also once it has moved to another host
+	// (after 0.9.8). Set in every SETTINGS of a build that does.
+	FlagTakesNew = 8
+	NameLen      = 5 // a room's name: two words' numbers (16 bits each) and a number
 
 	MinList      = 64
 	RoomEntryLen = CodeLen + 1 + 1 + 1 + 1 + 1 + NameLen // code, players, max, flags, difficulty, multiplayer, name

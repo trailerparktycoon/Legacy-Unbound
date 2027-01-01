@@ -1,9 +1,9 @@
 /* The game builds' start screen (gdl.exe from GDL_GAME_C, and gdl.nro):
  * Play, Host a LAN game or Join a LAN game, then the lobby while the
  * consoles gather (src/platform/xdk/xapi/net.c, docs/netplay.md). Drawn by
- * the launcher's code (launcher/ui_net.c) into a canvas, which goes to the
- * window as a texture through a framebuffer blit, before the game has
- * touched GL.
+ * the launcher's code (launcher/ui_net.c) into a canvas of the window's own
+ * pixels, which goes to the window as a texture through a framebuffer blit,
+ * before the game has touched GL.
  *
  * Shown to a player only: never headless, with GDL_FRAMES (tests and
  * hardware runs) or with GDL_START_SCREEN=0 ([net] start_screen in
@@ -18,7 +18,13 @@
  *
  * The menu's X button (the Switch's Y) is "Report a problem" (docs/report.md,
  * launcher/ui_report.c), and the first start after a crash asks whether to
- * report it. */
+ * report it.
+ *
+ * Controls, the menu's last item, says what each button does in the game
+ * (controls_help.c); a new player also gets it once before the first Play. */
+#include "gdl_buttons.h"
+#include "gdl_controls_help.h"
+#include "gdl_disc_pick.h"
 #include "gdl_gl.h"
 #include "gdl_invite.h"
 #include "gdl_room_keys.h"
@@ -30,6 +36,8 @@
 #include "gdl_run.h"
 #include "gdl_system_back.h"
 #include "gdl_update.h"
+#include "gfx_restart.h"
+#include "ui_disc.h"
 #include "ui_draw.h"
 #include "ui_font.h"
 #include "ui_net.h"
@@ -46,6 +54,9 @@
 extern const char *gdl_nx_self; /* src/platform/sdl/main.c */
 int gdl_nx_sockets(void);       /* src/platform/switch/nx_init.c */
 void gdl_nx_sockets_exit(void);
+#elif defined(__ANDROID__)
+#include <SDL_system.h>
+#include <jni.h>
 #endif
 
 void gdl_start_screen(void);
@@ -53,10 +64,17 @@ void gdl_start_screen(void);
 #define W ((int)UI_NET_W)
 #define H ((int)UI_NET_H)
 
-enum { B_UP = 1, B_DOWN = 2, B_OK = 4, B_BACK = 8, B_START = 16, B_Y = 32, B_LEFT = 64, B_RIGHT = 128, B_X = 256 };
+enum {
+    B_UP = 1, B_DOWN = 2, B_OK = 4, B_BACK = 8, B_START = 16, B_Y = 32, B_LEFT = 64, B_RIGHT = 128, B_X = 256,
+    B_R = 512 /* the right shoulder button */
+};
 
 static struct {
-    uint32_t *px, *rgba;
+    uint32_t *px, *rgba; /* the canvas, and its pixels in GL's byte order */
+    int w, h;            /* the canvas's size in pixels, the texture's too */
+    int plain;           /* tests: one pixel a unit whatever the window */
+    int pictures;        /* since the canvas got its size, and the quickest */
+    double quickest;     /* of them, in ms (canvas_pace) */
     GLuint tex, fbo;
     UiCanvas c;
     UiNet s;
@@ -65,7 +83,68 @@ static struct {
     unsigned held;
     UiReport *report; /* the report's pages show instead of ui_net's */
     UiSaves *saves;   /* so do the saves pages */
+    UiDisc *disc;     /* and the Game files page */
 } g;
+
+/* A canvas of w x h pixels that shows the whole page. -1, and the old one
+ * kept, when there is no memory for it. */
+static int canvas_size(int w, int h)
+{
+    uint32_t *px, *rgba;
+
+    if (g.px && g.w == w && g.h == h)
+        return 0;
+    px = (uint32_t *)malloc((size_t)w * h * 4);
+    rgba = (uint32_t *)malloc((size_t)w * h * 4);
+    if (!px || !rgba) {
+        free(px);
+        free(rgba);
+        return -1;
+    }
+    free(g.px);
+    free(g.rgba);
+    g.px = px;
+    g.rgba = rgba;
+    g.w = w;
+    g.h = h;
+    g.pictures = 0;
+    ui_font_flush();
+    ui_canvas_init(&g.c, px, w, h, SDL_max(w / UI_NET_W, h / UI_NET_H));
+    ui_clear(&g.c, UI_RGB(0, 0, 0));
+    return 0;
+}
+
+/* The page is drawn at the window's own pixels, so it is as sharp as the
+ * screen, up to this many pixels a unit: 4K, or what a slower machine
+ * keeps up with (canvas_pace). Past that, and in a window smaller than the
+ * layout, the blit scales it. */
+static float scale_most = 4.0f;
+
+static void canvas_fit(int w, int h)
+{
+    if (g.plain || w < W)
+        w = W, h = H;
+    else if (w > (int)(W * scale_most))
+        w = (int)(W * scale_most), h = (int)(H * scale_most);
+    if ((w != g.w || h != g.h) && canvas_size(w, h) == 0 && !g.plain)
+        printf("gdl: start screen: drawn at %d x %d\n", w, h);
+}
+
+/* ms: what a picture took. When even the quickest of eight took too long,
+ * the next ones have as many pixels as fit in the time. */
+#define SLOW_MS 50.0 /* 20 pictures a second */
+static void canvas_pace(double ms)
+{
+    if (g.pictures++ == 0 || ms < g.quickest)
+        g.quickest = ms;
+    if (g.pictures < 8)
+        return;
+    g.pictures = 0;
+    if (g.quickest > SLOW_MS && g.c.scale > 1.0f) {
+        scale_most = SDL_max(1.0f, g.c.scale * (float)SDL_sqrt(0.8 * SLOW_MS / g.quickest));
+        printf("gdl: start screen: %.0f ms a picture at %d x %d; fewer pixels from here\n", g.quickest, g.w, g.h);
+    }
+}
 
 static int screen_open(void)
 {
@@ -73,15 +152,9 @@ static int screen_open(void)
     g.win = SDL_GL_GetCurrentWindow();
     if (!g.win || !gdl_gl_ready() || ui_font_init() != 0)
         return -1;
-    g.px = (uint32_t *)malloc((size_t)W * H * 4);
-    g.rgba = (uint32_t *)malloc((size_t)W * H * 4);
-    if (!g.px || !g.rgba) {
-        free(g.px);
-        free(g.rgba);
-        g.px = g.rgba = NULL;
+    g.plain = gdl_config.headless || getenv("GDL_START_SCREEN_SCRIPT");
+    if (canvas_size(W, H) != 0) /* screen_present fits it to the window */
         return -1;
-    }
-    ui_canvas_init(&g.c, g.px, W, H, 1.0f);
     memset(&g.s, 0, sizeof g.s);
     g.s.switch_buttons = gdl_glyphs_switch();
     g.s.address = gdl_setting("GDL_NET_ADDRESS");
@@ -91,12 +164,41 @@ static int screen_open(void)
     GLF(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     GLF(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     GLF(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-    GLF(TexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    GLF(TexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, g.w, g.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     GLF(GenFramebuffers)(1, &g.fbo);
     GLF(BindFramebuffer)(GL_READ_FRAMEBUFFER, g.fbo);
     GLF(FramebufferTexture2D)(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.tex, 0);
     GLF(Disable)(GL_SCISSOR_TEST);
     return 0;
+}
+
+/* n canvas pixels as GL's bytes R, G, B, A. to may be from. */
+static void to_gl(uint32_t *to, const uint32_t *from, int n)
+{
+    for (int i = 0; i < n; i++) {
+        uint32_t v = from[i];
+#if SDL_BYTEORDER == SDL_LIL_ENDIAN
+        to[i] = 0xFF000000u | (v & 0xFF) << 16 | (v & 0xFF00) | (v >> 16 & 0xFF);
+#else
+        to[i] = v << 8 | 0xFF;
+#endif
+    }
+}
+
+/* The page showing now, into a canvas of any size. */
+static void page_draw(UiCanvas *c)
+{
+    if (g.report) {
+        g.report->t = g.s.t;
+        ui_report_draw(c, g.report, UI_NET_W, UI_NET_H);
+    } else if (g.saves) {
+        g.saves->t = g.s.t;
+        ui_saves_draw(c, g.saves, UI_NET_W, UI_NET_H);
+    } else if (g.disc) {
+        ui_disc_draw(c, g.disc, UI_NET_W, UI_NET_H);
+    } else {
+        ui_net_draw(c, &g.s);
+    }
 }
 
 /* GDL_NET_LOBBY_FRAMES=<folder>: each picture of this screen also goes to
@@ -117,10 +219,7 @@ static void frames_save(void)
     if (!big && !(big = (uint32_t *)malloc((size_t)bw * bh * 4)))
         return;
     ui_canvas_init(&c, big, bw, bh, (float)bw / UI_NET_W);
-    if (g.report)
-        ui_report_draw(&c, g.report, UI_NET_W, UI_NET_H);
-    else
-        ui_net_draw(&c, &g.s);
+    page_draw(&c);
     snprintf(path, sizeof path, "%s/lobby-%08llu.ppm", dir, (unsigned long long)(g.last_draw - g.start));
     if (!(f = fopen(path, "wb")))
         return;
@@ -140,40 +239,15 @@ static void frames_save(void)
 /* The canvas to the window, at most 30 times a second. */
 static void screen_present(void)
 {
-    uint64_t now = SDL_GetTicks64();
-    int dw = 0, dh = 0, bw, bh, bx, by, i;
+    uint64_t now = SDL_GetTicks64(), t0;
+    int dw = 0, dh = 0, bw, bh, bx, by;
 
     if (now - g.last_draw < 33)
         return;
     g.last_draw = now;
     g.s.t = 30.0 + (double)(now - g.start) / 1000.0;
-    if (g.report) {
-        g.report->t = g.s.t;
-        ui_report_draw(&g.c, g.report, UI_NET_W, UI_NET_H);
-    } else if (g.saves) {
-        g.saves->t = g.s.t;
-        ui_saves_draw(&g.c, g.saves, UI_NET_W, UI_NET_H);
-    } else {
-        ui_net_draw(&g.c, &g.s);
-    }
-    frames_save();
-    for (i = 0; i < W * H; i++) {
-        uint32_t v = g.px[i];
-        uint8_t *o = (uint8_t *)&g.rgba[i];
-        o[0] = (uint8_t)(v >> 16);
-        o[1] = (uint8_t)(v >> 8);
-        o[2] = (uint8_t)v;
-        o[3] = 255;
-    }
-    GLF(BindTexture)(GL_TEXTURE_2D, g.tex);
-    GLF(TexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, g.rgba);
+    /* 16:9, letterboxed. */
     SDL_GL_GetDrawableSize(g.win, &dw, &dh);
-    GLF(BindFramebuffer)(GL_READ_FRAMEBUFFER, g.fbo);
-    GLF(BindFramebuffer)(GL_DRAW_FRAMEBUFFER, 0);
-    GLF(Viewport)(0, 0, dw, dh);
-    GLF(ClearColor)(0, 0, 0, 1);
-    GLF(Clear)(GL_COLOR_BUFFER_BIT);
-    /* 16:9, letterboxed; the canvas's first row is the top. */
     bw = dw;
     bh = dw * H / W;
     if (bh > dh) {
@@ -182,7 +256,22 @@ static void screen_present(void)
     }
     bx = (dw - bw) / 2;
     by = (dh - bh) / 2;
-    GLF(BlitFramebuffer)(0, 0, W, H, bx, by + bh, bx + bw, by, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    canvas_fit(bw, bh);
+    t0 = SDL_GetPerformanceCounter();
+    page_draw(&g.c);
+    to_gl(g.rgba, g.px, g.w * g.h);
+    GLF(BindTexture)(GL_TEXTURE_2D, g.tex);
+    GLF(TexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, g.w, g.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, g.rgba);
+    canvas_pace((double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency());
+    frames_save();
+    GLF(BindFramebuffer)(GL_READ_FRAMEBUFFER, g.fbo);
+    GLF(BindFramebuffer)(GL_DRAW_FRAMEBUFFER, 0);
+    GLF(Viewport)(0, 0, dw, dh);
+    GLF(ClearColor)(0, 0, 0, 1);
+    GLF(Clear)(GL_COLOR_BUFFER_BIT);
+    /* The canvas's first row is the top. */
+    GLF(BlitFramebuffer)(0, 0, g.w, g.h, bx, by + bh, bx + bw, by, GL_COLOR_BUFFER_BIT,
+                         g.w == bw && g.h == bh ? GL_NEAREST : GL_LINEAR);
     SDL_GL_SwapWindow(g.win);
 }
 
@@ -207,7 +296,7 @@ static void save_canvas(const char *path);
  * headless and with GDL_FRAMES too, on any platform. Lines, by the time
  * since the screen opened (it runs before the game's frame clock):
  *
- *   <ms> UP|DOWN|LEFT|RIGHT|OK|BACK|START|X|Y   that button pressed
+ *   <ms> UP|DOWN|LEFT|RIGHT|OK|BACK|START|X|Y|R   that button pressed
  *   <ms> page <name>   a page mark in GDL_UI_TEXTLOG (ui_text_log_page)
  *   <ms> shot <file>   the screen's picture (save_canvas; in GDL_SHOT_DIR)
  *   <ms> end           the run stops here (exit 0)
@@ -236,7 +325,7 @@ static int script_open(void)
 /* The script's buttons due by now; its marks and shots done on the way. */
 static unsigned script_pressed(void)
 {
-    static const char *names[] = {"UP", "DOWN", "OK", "BACK", "START", "Y", "LEFT", "RIGHT", "X"};
+    static const char *names[] = {"UP", "DOWN", "OK", "BACK", "START", "Y", "LEFT", "RIGHT", "X", "R"};
     unsigned b = 0;
     char line[256], arg[200];
     unsigned long long ms;
@@ -267,7 +356,7 @@ static unsigned script_pressed(void)
             fflush(stdout);
             exit(0);
         } else {
-            for (i = 0; i < 9; i++)
+            for (i = 0; i < (int)(sizeof names / sizeof names[0]); i++)
                 if (!strcmp(scr.what, names[i])) {
                     /* One button a call: two presses due in one slow frame
                      * (a console's first frames) would merge into one, and
@@ -307,6 +396,8 @@ static unsigned pressed(void)
         now |= B_X;
     if (p.analog[3] > 128)
         now |= B_Y;
+    if (p.analog[4] > 128)
+        now |= B_R;
     if ((p.buttons & 0x0004) || p.lx < -16000)
         now |= B_LEFT;
     if ((p.buttons & 0x0008) || p.lx > 16000)
@@ -350,6 +441,145 @@ static int invite_server(void)
 {
     const char *s = gdl_net_server();
     return s && (!SDL_strcasecmp(s, GDL_DEFAULT_SERVER) || !SDL_strcasecmp(s, GDL_DEFAULT_SERVERS));
+}
+
+/* A short note over the lobby, for two seconds. */
+static uint64_t toast_until;
+static void toast(const char *text)
+{
+    g.s.toast = text;
+    toast_until = SDL_GetTicks64() + 2000;
+}
+
+/* The room on the clipboard: its invite link, which a friend opens straight
+ * into this room (include/gdl_invite.h), or on another server its code. */
+static void invite_copy(const GdlNetLobby *l)
+{
+    int own = invite_server();
+    char link[96];
+
+    gdl_invite_link(l->code, link, sizeof link);
+    if (SDL_SetClipboardText(own ? link : l->code) != 0) {
+        printf("gdl: net: the clipboard didn't take the room: %s\n", SDL_GetError());
+        toast(own ? "The link couldn't be copied" : "The code couldn't be copied");
+    } else {
+        printf("gdl: net: the room %s is on the clipboard\n", own ? "invite link" : "code");
+        toast(own ? "Invite link copied" : "Room code copied");
+    }
+    fflush(stdout);
+}
+
+#ifdef __ANDROID__
+/* A GameActivity method on the running activity, for the two below. */
+static jobject activity_method(JNIEnv **env, const char *name, const char *sig, jmethodID *m)
+{
+    jobject act;
+    jclass cls;
+
+    *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    act = *env ? (jobject)SDL_AndroidGetActivity() : NULL;
+    if (!act)
+        return NULL;
+    cls = (**env)->GetObjectClass(*env, act);
+    *m = (**env)->GetMethodID(*env, cls, name, sig);
+    (**env)->DeleteLocalRef(*env, cls);
+    if (*m)
+        return act;
+    (**env)->ExceptionClear(*env);
+    (**env)->DeleteLocalRef(*env, act);
+    return NULL;
+}
+
+/* GameActivity.shareInvite: Android's share menu with the room's invite
+ * link in it (its code on another server). */
+static void invite_share(const GdlNetLobby *l)
+{
+    JNIEnv *env;
+    jmethodID m;
+    jobject act = activity_method(&env, "shareInvite", "(Ljava/lang/String;)V", &m);
+    char link[96];
+    jstring text;
+
+    if (!act)
+        return;
+    gdl_invite_link(l->code, link, sizeof link);
+    text = (*env)->NewStringUTF(env, invite_server() ? link : l->code);
+    if (text)
+        (*env)->CallVoidMethod(env, act, m, text);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        fprintf(stderr, "gdl: net: no share menu\n");
+    }
+    if (text)
+        (*env)->DeleteLocalRef(env, text);
+    (*env)->DeleteLocalRef(env, act);
+}
+
+/* GameActivity.takeInvite: the room of an invite link opened while this
+ * screen shows. Asking also tells the app that the game can take one now.
+ * 1 with the code in code[7]. */
+static int invite_opened(char *code)
+{
+    JNIEnv *env;
+    jmethodID m;
+    jobject act = activity_method(&env, "takeInvite", "()Ljava/lang/String;", &m);
+    jstring got;
+    int ok = 0;
+
+    if (!act)
+        return 0;
+    got = (jstring)(*env)->CallObjectMethod(env, act, m);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        got = NULL;
+    }
+    if (got) {
+        const char *t = (*env)->GetStringUTFChars(env, got, NULL);
+        ok = t && strlen(t) == 6 && gdl_invite_code6(t, code);
+        if (t)
+            (*env)->ReleaseStringUTFChars(env, got, t);
+        (*env)->DeleteLocalRef(env, got);
+    }
+    (*env)->DeleteLocalRef(env, act);
+    return ok;
+}
+#endif
+
+/* An invite link that the system hands to the app itself, which can't start
+ * the game straight into the room as the PC's launcher does: Android's
+ * (InviteActivity.java). The link that started the game leaves its room in
+ * GDL_NET_INVITE; one opened while this screen shows comes from
+ * invite_opened. Only a code comes in, checked here again, and all it does
+ * is fill in Join online. */
+static int invite_env(char *code)
+{
+    const char *e = getenv("GDL_NET_INVITE");
+    return e && strlen(e) == 6 && gdl_invite_code6(e, code);
+}
+
+static const char invite_note[] = "This is the room from your invite. Choose Join to go in.";
+
+/* An invite's room into code[7], once each; 0 when there is none. */
+static int invite_take(char *code)
+{
+    static int env_done;
+    char got[7];
+    int ok = !env_done && invite_env(got);
+
+    env_done = 1;
+#ifdef __ANDROID__
+    static uint64_t next;
+    if (!ok && SDL_GetTicks64() >= next) {
+        next = SDL_GetTicks64() + 250;
+        ok = invite_opened(got);
+    }
+#endif
+    if (!ok)
+        return 0;
+    memcpy(code, got, 7);
+    printf("gdl: start screen: an invite to an online room\n");
+    fflush(stdout);
+    return 1;
 }
 
 /* The host's picked card: the next joiner in, from `from` in direction d. */
@@ -437,12 +667,60 @@ static void settings_input(const GdlNetLobby *l, unsigned b)
     gdl_net_lobby_set(&r);
 }
 
+/* The online host's ways to invite (ui_net.h): the clipboard, Android's
+ * share menu, or on the Switch, which has neither, the QR code alone (so
+ * nothing at all there on a server without an invite page). */
+static void invite_show(const GdlNetLobby *l)
+{
+    int waiting = l->mode == 1 && l->online && l->stage == GDL_NET_WAITING && l->code[0];
+    char link[96] = "";
+
+    if (waiting && invite_server())
+        gdl_invite_link(l->code, link, sizeof link);
+#ifdef __SWITCH__
+    g.s.invite_how = UI_NET_INVITE_SHOW;
+    g.s.invite_hint = waiting && link[0];
+#elif defined(__ANDROID__)
+    g.s.invite_how = UI_NET_INVITE_SHARE;
+    g.s.invite_hint = waiting;
+#else
+    g.s.invite_how = UI_NET_INVITE_COPY;
+    g.s.invite_hint = waiting;
+    g.s.copy_hint = 1;
+    g.s.copy_link = invite_server();
+#endif
+    if (!g.s.invite_hint)
+        g.s.invite_open = 0;
+    if (g.s.invite_open)
+        ui_net_invite(&g.s, link);
+}
+
+/* The invite panel's buttons: A copies, or shares on Android, where Y
+ * copies; B or the shoulder button closes it. */
+static void invite_input(const GdlNetLobby *l, unsigned b)
+{
+    if (b & (B_BACK | B_R))
+        g.s.invite_open = 0;
+    else if (g.s.invite_how == UI_NET_INVITE_COPY && (b & B_OK))
+        invite_copy(l);
+#ifdef __ANDROID__
+    else if (b & B_OK)
+        invite_share(l);
+    else if (b & B_Y)
+        invite_copy(l);
+#endif
+}
+
 static int lobby_hook(const GdlNetLobby *l)
 {
-    static uint64_t toast_until;
     unsigned b = pressed();
-    uint64_t now = SDL_GetTicks64();
+    int copy = copy_pressed();
 
+    /* The C of Ctrl+C is also the pad's X by default, which opens or closes
+     * the room settings: a copy is only a copy. The F of the Mac's Cmd+Ctrl+F
+     * (fullscreen) is its Left, which changes the setting picked. */
+    if (copy || ctrl_held())
+        b = 0;
     g.s.page = UI_NET_LOBBY;
     g.s.mode = l->mode;
     g.s.stage = l->stage;
@@ -462,38 +740,22 @@ static int lobby_hook(const GdlNetLobby *l)
     memcpy(g.s.loss, l->loss, sizeof g.s.loss);
     memcpy(g.s.mesh_ping, l->mesh_ping, sizeof g.s.mesh_ping);
     g.s.mesh = 1;
+    g.s.again = l->again;
     for (int i = 0; i < 4; i++)
         g.s.bars[i] = gdl_net_bars(l->ping[i], l->loss[i]);
     room_show(l);
     if (l->mode != 1 || l->stage != GDL_NET_WAITING)
         g.s.settings_open = 0;
-#ifndef __SWITCH__
-    g.s.copy_hint = 1;
-    g.s.copy_link = invite_server();
-#endif
+    invite_show(l);
     /* The host's picked joiner stays on one that is in. */
     if (l->mode == 1 && (g.s.sel_player < 1 || !((l->in_mask >> g.s.sel_player) & 1)))
         g.s.sel_player = next_joiner(l->in_mask, g.s.sel_player < 1 ? 1 : g.s.sel_player, 1);
     if (g.s.kick_confirm && !((l->in_mask >> (g.s.kick_confirm - 1)) & 1))
         g.s.kick_confirm = 0; /* it left meanwhile */
-    if (now >= toast_until)
+    if (SDL_GetTicks64() >= toast_until)
         g.s.toast = NULL;
-    if (copy_pressed() && l->mode == 1 && l->online && l->code[0]) {
-        char link[96];
-        if (invite_server()) {
-            /* A friend clicks it: their launcher opens the game straight
-             * into this room (include/gdl_invite.h). */
-            gdl_invite_link(l->code, link, sizeof link);
-            SDL_SetClipboardText(link);
-            g.s.toast = "Invite link copied";
-        } else {
-            SDL_SetClipboardText(l->code);
-            g.s.toast = "Room code copied";
-        }
-        toast_until = now + 2000;
-        printf("gdl: net: the room %s is on the clipboard\n", invite_server() ? "invite link" : "code");
-        fflush(stdout);
-    }
+    if (copy && l->mode == 1 && l->online && l->code[0])
+        invite_copy(l);
     if (g.s.kick_confirm) {
         /* Remove player N? A removes, B keeps them. */
         int port = g.s.kick_confirm - 1;
@@ -512,6 +774,17 @@ static int lobby_hook(const GdlNetLobby *l)
         screen_present();
         /* START still begins the game from here. */
         return (b & B_START) ? GDL_NET_BEGIN : GDL_NET_KEEP;
+    }
+    if (g.s.invite_open) {
+        invite_input(l, b);
+        screen_present();
+        return (b & B_START) ? GDL_NET_BEGIN : GDL_NET_KEEP; /* as above */
+    }
+    if ((b & B_R) && g.s.invite_hint) {
+        g.s.invite_open = 1;
+        invite_show(l);
+        screen_present();
+        return GDL_NET_KEEP;
     }
     if ((b & B_X) && l->mode == 1 && l->stage == GDL_NET_WAITING) {
         int rows[UI_NET_ROWS];
@@ -568,35 +841,43 @@ int gdl_d3d_show_notice(int width, int height, const uint32_t *rgba, int bw, int
  * saves the first one shown (headless runs draw to a hidden window). */
 static void notice_hook(const char *text, const char *line)
 {
-    enum { NW = (int)UI_NET_NOTICE_W, NH = (int)UI_NET_NOTICE_H };
-    static uint32_t px[NW * NH], rgba[NW * NH];
-    static int fonts = -1, shot;
-    static UiCanvas c;
+    static uint32_t *px;
+    static int fonts = -1, shot, room;
+    UiCanvas c;
     SDL_Window *win;
-    int dw = 0, dh = 0, i;
+    int dw = 0, dh = 0, w, h;
 
     gdl_rt_release(); /* it swaps itself */
     win = SDL_GL_GetCurrentWindow();
 
     if (!win || !gdl_gl_ready())
         return;
-    if (fonts < 0) {
+    if (fonts < 0)
         fonts = ui_font_init() == 0;
-        ui_canvas_init(&c, px, NW, NH, 1.0f);
-    }
     if (!fonts)
         return;
-    ui_net_notice(&c, text, line, (double)SDL_GetTicks64() / 1000.0);
-    for (i = 0; i < NW * NH; i++) {
-        uint32_t v = px[i];
-        uint8_t *o = (uint8_t *)&rgba[i];
-        o[0] = (uint8_t)(v >> 16);
-        o[1] = (uint8_t)(v >> 8);
-        o[2] = (uint8_t)v;
-        o[3] = 255;
-    }
+    /* At the size gl_d3d.c shows it: an eighth of the window's height, and
+     * no wider than the window. */
     SDL_GL_GetDrawableSize(win, &dw, &dh);
-    if (!gdl_d3d_show_notice(dw, dh, rgba, NW, NH))
+    h = dh / 8;
+    w = (int)(h * UI_NET_NOTICE_W / UI_NET_NOTICE_H);
+    if (w > dw) {
+        w = dw;
+        h = (int)(w * UI_NET_NOTICE_H / UI_NET_NOTICE_W);
+    }
+    if (w <= 0 || h <= 0)
+        return;
+    if (w * h > room) {
+        free(px);
+        px = (uint32_t *)malloc((size_t)w * h * 4);
+        room = px ? w * h : 0;
+    }
+    if (!px)
+        return;
+    ui_canvas_init(&c, px, w, h, w / UI_NET_NOTICE_W);
+    ui_net_notice(&c, text, line, (double)SDL_GetTicks64() / 1000.0);
+    to_gl(px, px, w * h);
+    if (!gdl_d3d_show_notice(dw, dh, px, w, h))
         return;
     if (!shot) {
         const char *path = getenv("GDL_NET_SHOT");
@@ -613,6 +894,13 @@ static void notice_hook(const char *text, const char *line)
 
 static void save_canvas(const char *path);
 void gdl_title_restart(int code, const char *next); /* net_title.c */
+int gdl_game_restart_can(void);
+void gdl_game_restart(void);
+void gdl_title_disc_lost(void);
+void gdl_title_fatal(int code);
+int gdl_title_was_lost(void);
+extern void (*gdl_disc_failed_hook)(void);          /* fakelib_files.c */
+extern void (*gdl_fatal_hook)(int code);            /* fatal_log.c */
 
 /* Hardware tests: GDL_NET_PAGE_SECS=<n> lets a page that waits for a
  * button (a session's end, a refusal) go on by itself after n seconds, as
@@ -673,22 +961,22 @@ static void save_canvas(const char *path)
     if (!f)
         return;
     if (cells && *cells && *cells != '0') { /* the screen tour's cells, as the window's (gl.c) */
-        unsigned char *rgb = (unsigned char *)malloc((size_t)W * H * 3);
+        unsigned char *rgb = (unsigned char *)malloc((size_t)g.w * g.h * 3);
         if (rgb) {
-            for (int i = 0; i < W * H; i++) {
+            for (int i = 0; i < g.w * g.h; i++) {
                 rgb[i * 3] = (unsigned char)(g.px[i] >> 16);
                 rgb[i * 3 + 1] = (unsigned char)(g.px[i] >> 8);
                 rgb[i * 3 + 2] = (unsigned char)g.px[i];
             }
-            gdl_shot_cells(f, rgb, W, H, 0);
+            gdl_shot_cells(f, rgb, g.w, g.h, 0);
             free(rgb);
             fclose(f);
             printf("gdl: net: the page's cells saved to %s\n", path);
             return;
         }
     }
-    fprintf(f, "P6 %d %d 255\n", W, H);
-    for (int i = 0; i < W * H; i++) {
+    fprintf(f, "P6 %d %d 255\n", g.w, g.h);
+    for (int i = 0; i < g.w * g.h; i++) {
         unsigned char b[3] = {(unsigned char)(g.px[i] >> 16), (unsigned char)(g.px[i] >> 8), (unsigned char)g.px[i]};
         fwrite(b, 1, 3, f);
     }
@@ -696,14 +984,20 @@ static void save_canvas(const char *path)
     printf("gdl: net: the page saved to %s\n", path);
 }
 
-/* The host couldn't let this console in (another build, or no room): say
- * why until a button is pressed. back: the press goes back to the start
- * screen, else the game closes after it. Headless, with GDL_NET_SHOT the
- * page is saved and there is no wait. 1 if there was something to say. */
-static int refused_page(int back)
+/* The host or the online server couldn't let this console in (another
+ * build, no room, no answer): say why until a button is pressed. back: the
+ * press goes back to the start screen, else the game closes after it.
+ * failed: why it came to nothing where nobody refused it (no network at
+ * all), or NULL. Headless, with GDL_NET_SHOT the page is saved and there is
+ * no wait. 1 if there was something to say. */
+static int refused_page(int back, const char *failed)
 {
     const char *line = NULL, *title = gdl_net_refused(&line), *shot = getenv("GDL_NET_SHOT");
 
+    if (!title && failed && *failed) {
+        title = "The game couldn't start";
+        line = failed;
+    }
     if (!title)
         return 0;
     printf("gdl: net: shown: %s\n", title);
@@ -748,26 +1042,43 @@ static int typed_keys(int any)
     int got = 0;
 
     for (int sc = 0; sc < SDL_NUM_SCANCODES; sc++) {
-        int c = 0;
+        SDL_Keysym key = {0};
+        int c;
         if (!k[sc] || was[sc]) {
             was[sc] = k[sc];
             continue;
         }
         was[sc] = 1;
-        if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z)
-            c = 'A' + (sc - SDL_SCANCODE_A);
-        else if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_9)
-            c = '1' + (sc - SDL_SCANCODE_1);
-        else if (sc >= SDL_SCANCODE_KP_1 && sc <= SDL_SCANCODE_KP_9)
-            c = '1' + (sc - SDL_SCANCODE_KP_1);
-        else if (any && (sc == SDL_SCANCODE_0 || sc == SDL_SCANCODE_KP_0))
-            c = '0';
-        else if (sc == SDL_SCANCODE_BACKSPACE)
-            c = '\b';
+        /* The layout's letter, as in a room code: by place, a French
+         * keyboard's A typed a Q. */
+        key.scancode = (SDL_Scancode)sc;
+        key.sym = SDL_GetKeyFromScancode((SDL_Scancode)sc);
+        c = gdl_room_key(&key);
         if (c && (c == '\b' || any || strchr(room_letters, c)))
             got = c;
     }
     return got;
+}
+
+/* A whole code into Join online's boxes. */
+static void code_set(const char *code, const char *note)
+{
+    memcpy(g.s.code, code, 6);
+    g.s.code[6] = 0;
+    g.s.code_pos = 5;
+    g.s.note = note;
+}
+
+/* The clipboard's room code or invite link into the boxes. */
+static void code_paste(const char *done)
+{
+    char *t = SDL_GetClipboardText(), pasted[7];
+
+    if (gdl_invite_from_text(t, pasted))
+        code_set(pasted, done);
+    else
+        g.s.note = "The clipboard holds no room code or invite link.";
+    SDL_free(t);
 }
 
 /* Room-code text must not also operate a game binding. With the default
@@ -776,6 +1087,9 @@ static int typed_keys(int any)
  * held keys, which also misses a press released before the next poll. */
 static int code_keyboard;
 static unsigned code_action;
+/* The last room's code is in the boxes as it was filled in, the cursor at its
+ * end: a letter typed now begins another room's code. */
+static int code_offered;
 static int code_event(const void *e)
 {
     const SDL_Event *ev = (const SDL_Event *)e;
@@ -805,18 +1119,17 @@ static int code_event(const void *e)
         return 1;
     code_keyboard = 1;
     if (ev->key.keysym.mod & (KMOD_CTRL | KMOD_GUI)) {
-        char pasted[7];
-        char *t = SDL_GetClipboardText();
-        if (gdl_invite_from_text(t, pasted)) {
-            memcpy(g.s.code, pasted, 7);
-            g.s.code_pos = 5;
-            g.s.note = "Pasted. Press Enter to join.";
-        } else {
-            g.s.note = "The clipboard holds no room code or invite link.";
-        }
-        SDL_free(t);
+        code_paste("Pasted. Press Enter to join.");
         return 1;
     }
+    if (code_offered && strchr(room_letters, c)) {
+        memset(g.s.code, 0, sizeof g.s.code);
+        g.s.code_pos = 0;
+        g.s.note = NULL;
+        code_offered = 0;
+    }
+    if (c == '\b')
+        code_offered = 0; /* its last letter is put right */
     gdl_room_type(g.s.code, &g.s.code_pos, c, room_letters);
     return 1;
 }
@@ -829,16 +1142,20 @@ static int code_entry(char *code)
     const char *last = getenv("GDL_NET_LAST_ROOM");
 
     g.s.page = UI_NET_CODE;
+#ifndef __SWITCH__
+    g.s.paste_hint = 1; /* the Switch has no clipboard */
+#endif
     memset(g.s.code, 0, sizeof g.s.code);
     g.s.code_pos = 0;
     if (!code[0])
-        g.s.note = NULL; /* else the last try's note: why it failed */
+        g.s.note = NULL; /* else the last try's: no room had that code */
     /* The code tried last, or the last room's (a session ended and the game
      * started again, net_title.c), filled in: rejoining is one press. */
     if (!code[0] && last && strlen(last) == 6 && strspn(last, room_letters) == 6) {
         memcpy(code, last, 7);
         g.s.note = "The last room's code is filled in.";
     }
+    code_offered = code[0] && last && strcmp(code, last) == 0;
     if (strlen(code) == 6 && strspn(code, room_letters) == 6) {
         memcpy(g.s.code, code, 6);
         g.s.code_pos = 5;
@@ -848,7 +1165,7 @@ static int code_entry(char *code)
     for (;;) {
         unsigned b;
         int pos;
-        char *ch;
+        char *ch, invited[7];
 
         code_keyboard = 0;
         code_action = 0;
@@ -861,8 +1178,14 @@ static int code_entry(char *code)
         if (code_keyboard)
             b = 0;
         b |= code_action;
+        if (invite_take(invited))
+            code_set(invited, invite_note);
+        else if ((b & B_Y) && g.s.paste_hint)
+            code_paste("Pasted. Choose Join to go in.");
         pos = g.s.code_pos;
         ch = &g.s.code[pos];
+        if (b & (B_UP | B_DOWN | B_LEFT | B_RIGHT))
+            code_offered = 0;
         gdl_room_pick(g.s.code, &g.s.code_pos, b & B_UP, b & B_DOWN, b & B_LEFT, b & B_RIGHT, room_letters);
         if (b & B_BACK) {
             gdl_event_hook = old_hook;
@@ -985,7 +1308,11 @@ static int find_page(char *code)
     }
 }
 
-/* A session: 0 once it started, else back to the menu. */
+/* What the code page says when the server has no such room. */
+#define NO_ROOM_NOTE "No room has that code. Check it with the host."
+
+/* A session: 0 once it started, 1 when the player left the lobby, -1 when it
+ * failed: gdl_net_refused says why, or else the lobby's last note. */
 static int run_lobby(void)
 {
     int r;
@@ -998,8 +1325,10 @@ static int run_lobby(void)
         gdl_net_desync_hook = desync_hook;
         gdl_net_end_hook = end_hook;
         gdl_net_title_hook = gdl_title_restart;
+    } else {
+        g.s.note = gdl_net_note(); /* also when no lobby showed: no network at all */
     }
-    return r == 0 && gdl_net_active() ? 0 : -1;
+    return r ? 1 : gdl_net_active() ? 0 : -1;
 }
 
 /* ---- updates (the Switch, and the Linux folder build; docs/updater.md) ---- */
@@ -1118,7 +1447,7 @@ static int SDLCALL upd_download_thread(void *u)
     (void)u;
 #ifdef UPD_LINUX
     /* The tarball checked, unpacked and swapped in, all or nothing; the
-     * disc, gdl.iso, saves and settings are never touched. */
+     * disc, disc image, saves and settings are never touched. */
     upd.state = gdl_update_linux_apply(&upd.rel, upd.path, gdl_update_token(user_dir()), upd_progress, NULL, NULL, 0,
                                        upd.err, (int)sizeof upd.err) == 0
                     ? UPD_READY
@@ -1134,11 +1463,14 @@ static int SDLCALL upd_download_thread(void *u)
     return 0;
 }
 
-/* Looks for a newer release on a thread while the menu shows: release
- * builds on the Switch only ([update] check = 0 turns it off), and only
+/* Looks for a newer release on a thread while the menu shows, or before it
+ * the Game files page (disc_page), once a run: release builds on the Switch
+ * and in the Linux folder only ([update] check = 0 turns it off), and only
  * when this NRO's own path on the SD card is known. */
 static void upd_begin(void)
 {
+    if (upd.thread)
+        return;
 #ifdef __SWITCH__
     const char *on = gdl_setting("GDL_UPDATE_CHECK");
     const char *self = gdl_nx_self;
@@ -1263,9 +1595,13 @@ static void upd_finish(void)
 #endif
 }
 
-/* The update page: ask, download, then restart or say why not. */
-static void upd_page(void)
+/* The update page: ask, download, then restart or say why not. unasked: it
+ * came up by itself (disc_page), so a press in its first moments was meant
+ * for the page before and isn't an answer. */
+static void upd_page(int unasked)
 {
+    uint64_t from = SDL_GetTicks64() + (unasked ? 700 : 0);
+
     g.s.page = UI_NET_UPDATE;
     g.s.update_step = UI_NET_UPD_ASK;
     g.s.update_note = NULL;
@@ -1290,6 +1626,8 @@ static void upd_page(void)
             exit(0);
         }
         b = pressed();
+        if (SDL_GetTicks64() < from)
+            b = 0;
         if (g.s.update_step == UI_NET_UPD_ASK) {
             if (b & B_BACK)
                 break;
@@ -1431,6 +1769,20 @@ static int report_event(const void *e)
     return 0;
 }
 
+/* A key of a real keyboard, held while Android's own is up. Its Enter puts
+ * that away, and as the pad's START it went on to the next page as well.
+ * Android's Back is the page's own (report_system_back). */
+static int real_key_down(void)
+{
+    int n = 0;
+    const Uint8 *k = SDL_GetKeyboardState(&n);
+
+    for (int i = 0; i < n; i++)
+        if (k[i] && i != SDL_SCANCODE_AC_BACK)
+            return 1;
+    return 0;
+}
+
 static unsigned report_buttons(unsigned b)
 {
     unsigned r = 0;
@@ -1566,7 +1918,7 @@ static void report_page(int from_crash)
         b = pressed();
         /* The keyboard's letters are also the pad's buttons: only the
          * box's own keys count here. */
-        if (s->step == UI_REP_TYPE && s->keyboard)
+        if (s->step == UI_REP_TYPE && (s->keyboard || (s->screen_kb && SDL_IsTextInputActive() && real_key_down())))
             b = 0;
         tap = s->step == UI_REP_TYPE && report_tap;
 #ifdef __SWITCH__
@@ -1679,6 +2031,9 @@ static void boot_begin(void)
 
     if (!saves_sync_key()[0] || !gdl_http_available())
         return;
+#ifdef __SWITCH__
+    gdl_nx_sockets(); /* on the main thread, as upd_begin, which may not have: [update] check = 0 */
+#endif
     if (!registered) {
         atexit(sync_at_exit);
         registered = 1;
@@ -1732,6 +2087,9 @@ static void saves_page(SavesSync *ask)
     /* ui_report.h's buttons are ui_saves.h's (report_buttons). */
     SDL_COMPILE_TIME_ASSERT(saves_buttons, UI_SAVES_B_OK == UI_REP_B_OK && UI_SAVES_B_X == UI_REP_B_X &&
                                                UI_SAVES_B_RIGHT == UI_REP_B_RIGHT);
+#ifdef __SWITCH__
+    gdl_nx_sockets(); /* on the main thread, as upd_begin, which may not have: [update] check = 0 */
+#endif
     s.switch_buttons = g.s.switch_buttons;
     s.launcher = 0;
 #ifdef __ANDROID__
@@ -1774,6 +2132,220 @@ static void saves_page(SavesSync *ask)
     g.held = ~0u;
 }
 
+/* ---- the game files (include/gdl_disc_pick.h) ---- */
+
+const char *gdl_game_disc_base(void);         /* src/platform/sdl/main.c */
+void gdl_game_disc_use(const char *path);
+const char *gdl_game_disc_env(void);
+int gdl_game_data_ok(void);                   /* datafill.c */
+
+/* The game files in use, or "". */
+static const char *disc_now(void)
+{
+    const char *dir = getenv("GDL_DISC_DIR"), *img = getenv("GDL_DISC_IMAGE");
+
+    return img && *img ? img : dir && *dir ? dir : "";
+}
+
+#ifndef __ANDROID__
+/* The Game files page until the player picks files the game takes (1) or
+ * backs out (0). first: there are none yet. */
+static int disc_page(int first, const char *note)
+{
+    static UiDisc s;
+    static char was[1024];
+    unsigned held = 0;
+    uint64_t again = 0, last;
+    int r = UI_DISC_KEEP, offered = 0, k;
+
+    snprintf(was, sizeof was, "%s", first ? "" : disc_now());
+    s.switch_buttons = g.s.switch_buttons;
+    s.quits = first;
+    s.set_by = gdl_game_disc_env();
+    ui_disc_open(&s, gdl_game_disc_base(), was, note);
+    /* The menu, where updates are offered, comes only after this page: a
+     * release that can't take the player's files would keep them from the
+     * one that can. After the search for disc images, not beside it. */
+    if (first)
+        upd_begin();
+    g.disc = &s;
+    g.held = ~0u;
+    last = SDL_GetTicks64();
+    while (r != UI_DISC_CLOSE) {
+        unsigned b;
+
+        if (!gdl_platform_poll()) {
+            ui_disc_close(&s);
+            screen_close();
+            exit(0);
+        }
+        b = pressed();
+        /* Up and down held: the list goes on. */
+        k = scr.on ? 0 : g.held & (B_UP | B_DOWN);
+        if ((unsigned)k != held) {
+            held = (unsigned)k;
+            again = SDL_GetTicks64() + 400;
+        } else if (k && SDL_GetTicks64() >= again) {
+            b |= (unsigned)k;
+            again = SDL_GetTicks64() + 70;
+        }
+        if (b)
+            last = SDL_GetTicks64();
+        /* The newer release's page: on Y, as on the menu, and once by
+         * itself, a second after the last press. */
+        s.update = first && upd.state == UPD_AVAILABLE ? upd.rel.version : NULL;
+        if (s.update && ((b & B_Y) || (!offered && SDL_GetTicks64() - last >= 1000))) {
+            offered = 1;
+            g.disc = NULL;
+            g.s.update_version = s.update;
+            upd_page(!(b & B_Y));
+            g.disc = &s;
+            s.leaving = 0;
+            continue;
+        }
+        r = ui_disc_input(&s, report_buttons(b));
+        if (r == UI_DISC_PICKED) {
+            gdl_game_disc_use(s.picked);
+            if (gdl_game_data_ok())
+                break;
+            /* The game, but a changed copy: its own check says no. */
+            ui_disc_refuse(&s, "Its default.xbe isn't the US Xbox release's, or it was changed.");
+            gdl_game_disc_use(was);
+        }
+        screen_present();
+        SDL_Delay(5);
+    }
+    if (r == UI_DISC_PICKED) {
+        printf("gdl: game files: %s\n", s.picked);
+        if (gdl_setting_save("GDL_DISC_PATH", s.picked) != 0)
+            printf("gdl: game files: the choice wasn't saved (no gdl.ini); it is asked for again next time\n");
+        fflush(stdout);
+    }
+    ui_disc_close(&s);
+    g.disc = NULL;
+    g.held = ~0u;
+    return r == UI_DISC_PICKED;
+}
+#endif
+
+/* No game files, or not the game's: the player picks them before anything
+ * else. Backing out closes the game. */
+static void disc_first(void)
+{
+#ifdef __ANDROID__
+    /* DiscActivity.java asks before the game starts: it asks again, and
+     * says so when there were files and they were refused ("bad"). "none":
+     * the image picked before is gone, or its card is out. */
+    int any = *disc_now() != 0;
+
+    if (any && gdl_game_data_ok())
+        return;
+    printf(any ? "gdl: the game files aren't the US Xbox release's: asking for others\n"
+               : "gdl: no game files: asking for them\n");
+    setenv("GDL_PICK_DISC", any ? "bad" : "none", 1);
+    screen_close();
+    gdl_title_restart(0, NULL);
+#else
+    static char note[1400];
+    const char *vo = getenv("GDL_DISC_VIDEO_ONLY"), *picked = gdl_setting("GDL_DISC_PATH"), *bad = disc_now();
+    char shown[80];
+    int why, lost = gdl_title_was_lost();
+
+    note[0] = 0;
+    if (*bad && gdl_game_data_ok()) {
+        if (lost) {
+            printf("gdl: game files: the last run couldn't read one of them; saying so\n");
+            disc_page(0, GDL_DISC_LOST_TEXT);
+        }
+        return;
+    }
+    /* The player's own pick is the one to name when it fails, also when a
+     * wrong copy next to the game was found in its place. */
+    if (!gdl_game_disc_env() && picked && *picked && gdl_disc_check(picked) != GDL_DISC_OK)
+        bad = picked;
+    if (*bad) {
+        why = gdl_disc_check(bad);
+        gdl_disc_name(bad, shown, sizeof shown);
+        if (why != GDL_DISC_OK)
+            snprintf(note, sizeof note, "%s: %s", shown, gdl_disc_check_text(why));
+        else
+            snprintf(note, sizeof note, "%s can't be used: it isn't the US Xbox release, or it was changed.", shown);
+    } else if (vo && *vo == '1') {
+        snprintf(note, sizeof note, "The disc folder holds only VIDEO_TS, the disc's small video part: a PC's DVD drive "
+                                    "can't read the game. It needs a full image, made on an Xbox or a drive made for "
+                                    "dumping Xbox discs.");
+    }
+    printf("gdl: no game files: asking for them\n");
+    fflush(stdout);
+    if (disc_page(1, note))
+        return;
+    printf("gdl: no game files chosen; the game closes\n");
+    fflush(stdout);
+    screen_close();
+    exit(0);
+#endif
+}
+
+/* The menu's Game files. */
+static void disc_change(void)
+{
+#ifdef __ANDROID__
+    /* Android's own picker, which belongs to the app's first screen: the
+     * app starts again there and asks (DiscActivity.java). */
+    setenv("GDL_PICK_DISC", "1", 1);
+    screen_close();
+    gdl_title_restart(0, NULL);
+#else
+    disc_page(0, NULL);
+    g.s.page = UI_NET_MENU;
+#endif
+}
+
+/* ---- the controls (include/gdl_controls_help.h) ---- */
+
+/* What each control does, by the buttons of the controller in hand, or by
+ * the keyboard's keys when there is none. play: it came up by itself before
+ * the first Play, and OK goes on into the game (1) while Back returns to
+ * the menu (0). Opened from the menu, either button goes back. */
+static int controls_page(int play)
+{
+    static GdlControlsHelp lines[GDL_CONTROLS_HELP_ROWS];
+    static char ok[GDL_CONTROLS_HELP_NAME_MAX], back[GDL_CONTROLS_HELP_NAME_MAX];
+    unsigned b = 0;
+
+    printf("gdl: start screen: the Controls page%s\n", play ? ", before the first Play" : "");
+    fflush(stdout);
+    gdl_controls_help_shown();
+    g.s.controls = lines;
+    g.s.controls_play = play;
+    g.held = ~0u;
+    while (!(b & (B_OK | B_START | B_BACK))) {
+        int keys;
+
+        if (!gdl_platform_poll()) {
+            screen_close();
+            exit(0);
+        }
+        b = pressed();
+#ifdef __ANDROID__
+        keys = 0; /* its keyboard is rare: a controller's buttons, connected or not */
+#else
+        keys = gdl_buttons_has_keys(0) && !gdl_pad_has_controller(0);
+#endif
+        g.s.controls_n = gdl_controls_help(keys, lines, GDL_CONTROLS_HELP_ROWS);
+        gdl_controls_help_key(GDL_CONTROLS_HELP_START, ok, sizeof ok);
+        gdl_controls_help_key(GDL_CONTROLS_HELP_BACK, back, sizeof back);
+        g.s.key_ok = keys ? ok : NULL;
+        g.s.key_back = keys ? back : NULL;
+        g.s.page = UI_NET_CONTROLS;
+        screen_present();
+        SDL_Delay(5);
+    }
+    g.s.page = UI_NET_MENU;
+    g.held = ~0u;
+    return (b & (B_OK | B_START)) != 0;
+}
+
 /* The first start after a crash: offered once per crash report. */
 static void report_crash_prompt(void)
 {
@@ -1790,19 +2362,54 @@ static void report_crash_prompt(void)
     report_page(1);
 }
 
+/* A file on the disc can't be read in the game, or it stopped with an
+ * error: only its own thread may close the window and start again. */
+static SDL_threadID game_thread;
+
+static void disc_lost(void)
+{
+    if (SDL_ThreadID() == game_thread)
+        gdl_title_disc_lost();
+}
+
+static void game_fatal(int code)
+{
+    if (SDL_ThreadID() == game_thread)
+        gdl_title_fatal(code);
+}
+
 void gdl_start_screen(void)
 {
     const char *frames = getenv("GDL_FRAMES"), *on = gdl_setting("GDL_START_SCREEN");
+    static char code[7 + 160]; /* Join online's: the one tried last */
     uint64_t quit_at;
-    int quit_secs;
+    int quit_secs, again = 0;
+    char invited[7]; /* an invite link is answered on this screen, asked for or not */
 
+    /* The Graphics page's Restart now, with or without this screen. */
+    if (gdl_game_restart_can())
+        gdl_gfx_restart_hook = gdl_game_restart;
+    game_thread = SDL_ThreadID();
+    gdl_disc_failed_hook = disc_lost;
+    gdl_fatal_hook = game_fatal;
     if ((!getenv("GDL_START_SCREEN_SCRIPT") &&
-         (gdl_config.headless || (frames && *frames && strcmp(frames, "0") != 0) || (on && strcmp(on, "0") == 0))) ||
+         (gdl_config.headless || (frames && *frames && strcmp(frames, "0") != 0) ||
+          (on && strcmp(on, "0") == 0 && !invite_env(invited)))) ||
         screen_open() != 0) {
         /* Headless too: the notice draws to the hidden window; the end
          * page is logged, and the run starts again only with GDL_NET_THEN
          * (net_title.c). */
-        const char *rec = getenv("GDL_NET_LOBBY_FRAMES");
+        const char *rec = getenv("GDL_NET_LOBBY_FRAMES"), *check = getenv("GDL_NETCHECK");
+
+        /* [net] start_screen = 0: still a player, who needs game files, the
+         * right ones: the game closes on wrong ones, on the Switch without
+         * a word. Not GDL_NETCHECK's run (netcheck.c), which needs none. */
+        if (!gdl_config.headless && !(check && *check) &&
+            !(frames && *frames && strcmp(frames, "0") != 0) && !(*disc_now() && gdl_game_data_ok()) &&
+            screen_open() == 0) {
+            disc_first();
+            screen_close();
+        }
 
         gdl_net_notice_hook = notice_hook;
         gdl_net_end_hook = end_hook;
@@ -1820,7 +2427,7 @@ void gdl_start_screen(void)
         if (gdl_net_refused(NULL) && screen_open() == 0) {
             const char *m = gdl_setting("GDL_NET");
             g.s.online = m && strstr(m, "online") != NULL;
-            refused_page(0);
+            refused_page(0, NULL);
             screen_close();
             printf("gdl: net: the host didn't let this console in; the game closes\n");
             fflush(stdout);
@@ -1836,15 +2443,28 @@ void gdl_start_screen(void)
     printf("gdl: start screen\n");
     fflush(stdout);
     script_open();
+    disc_first();
     if (gdl_config.net) {
-        if (run_lobby() == 0) {
+        const char *mode = gdl_setting("GDL_NET"), *room = gdl_setting("GDL_NET_ROOM");
+        int join = mode && !SDL_strcasecmp(mode, "join-online"), r = run_lobby();
+
+        if (r == 0) {
             screen_close();
             return;
         }
         /* Started straight into a lobby ([net] mode, GDL_NET) and not let
          * in (removed, mid-game, full, another build or settings): say why,
-         * as a join from the menu does, then the menu. */
-        refused_page(1);
+         * as a join from the menu does, then the menu. An invite link's
+         * room that is gone: the code page, which says so. */
+        again = r < 0 && join && room && strlen(room) == 6;
+        if (again && gdl_net_no_room())
+            g.s.note = NO_ROOM_NOTE;
+        else if (refused_page(1, NULL))
+            again = 0;
+        if (again) {
+            memcpy(code, room, 7);
+            g.s.sel = UI_NET_JOIN_ONLINE;
+        }
         g.held = ~0u;
     }
     gdl_config.net = 0;
@@ -1862,6 +2482,7 @@ void gdl_start_screen(void)
     quit_secs = getenv("GDL_START_SCREEN_SECS") ? atoi(getenv("GDL_START_SCREEN_SECS")) : 0;
     quit_at = SDL_GetTicks64() + (uint64_t)quit_secs * 1000u;
     for (;;) {
+        static uint64_t back_armed;
         unsigned b;
 
         if (!gdl_platform_poll() ||
@@ -1873,11 +2494,24 @@ void gdl_start_screen(void)
             exit(0);
         }
         boot_poll(0);
-        b = pressed();
+        b = again ? B_OK : pressed(); /* again: the code page, after a join that failed */
+        again = 0;
         g.s.page = UI_NET_MENU;
         g.s.update_version = upd.state == UPD_AVAILABLE ? upd.rel.version : NULL;
+#ifdef __ANDROID__
+        g.s.no_pad = !scr.on && !gdl_pad_has_controller(0);
+#endif
+        /* Android's Back leaves the app as its Home does, the menu still
+         * there on return; a pad's B does nothing here. */
+        if (b & ~(unsigned)B_BACK)
+            back_armed = 0;
+        if (gdl_pad_system_back_leave(&back_armed, (b & B_BACK) != 0)) {
+            printf("gdl: start screen: Back leaves the app\n");
+            fflush(stdout);
+            SDL_MinimizeWindow(g.win);
+        }
         if ((b & B_Y) && g.s.update_version) {
-            upd_page();
+            upd_page(0);
             continue;
         }
         if (b & B_X) {
@@ -1888,18 +2522,37 @@ void gdl_start_screen(void)
             g.s.sel = (g.s.sel + UI_NET_ITEMS - 1) % UI_NET_ITEMS;
         if (b & B_DOWN)
             g.s.sel = (g.s.sel + 1) % UI_NET_ITEMS;
+        if (g.s.server && *g.s.server && invite_take(code)) {
+            /* As Join online chosen, with the invite's room filled in: the
+             * player goes in, or not, with one press. */
+            g.s.sel = UI_NET_JOIN_ONLINE;
+            g.s.note = invite_note;
+            b = B_OK;
+        }
         if (b & (B_OK | B_START)) {
             /* The pull finishes before a game starts: it may replace saves. */
             boot_poll(1);
-            if (g.s.sel == UI_NET_PLAY)
+            if (g.s.sel == UI_NET_PLAY) {
+                /* A script presses its way into the game: no page it
+                 * doesn't know of (GDL_CONTROLS_SEEN=0 shows it anyway). */
+                if (gdl_controls_help_due() && (!scr.on || getenv("GDL_CONTROLS_SEEN")) && !controls_page(1))
+                    continue;
                 break;
+            }
+            if (g.s.sel == UI_NET_SHOW_CONTROLS) {
+                controls_page(0);
+                continue;
+            }
             if (g.s.sel == UI_NET_SAVES) {
                 boot_poll(1);
                 saves_page(NULL);
                 continue;
             }
+            if (g.s.sel == UI_NET_DISC) {
+                disc_change();
+                continue;
+            }
             if (g.s.sel >= UI_NET_HOST_ONLINE) {
-                static char code[7 + 160];
                 if (!g.s.server || !*g.s.server) {
                     screen_present();
                     SDL_Delay(5);
@@ -1920,9 +2573,23 @@ void gdl_start_screen(void)
                 gdl_net_set_online(NULL);
                 gdl_net_configure(g.s.sel == UI_NET_HOST ? 1 : 2);
             }
-            if (run_lobby() == 0)
-                break;
-            refused_page(1); /* the host had another build, or was full */
+            {
+                int r = run_lobby();
+                if (r == 0)
+                    break;
+                /* Joining by a code that no room has, or with no network at
+                 * all: the code page again, which says so (docs/online.md).
+                 * The host had another build, or was full, or the server
+                 * didn't answer; or hosting, or a game found, that fails: a
+                 * page of its own says why. */
+                again = r < 0 && g.s.sel == UI_NET_JOIN_ONLINE;
+                if (again && gdl_net_no_room())
+                    g.s.note = NO_ROOM_NOTE;
+                else if (refused_page(1, r < 0 && !again ? g.s.note : NULL))
+                    again = 0;
+                if (!again)
+                    g.s.note = NULL; /* the lobby's */
+            }
             g.held = ~0u;
         }
         screen_present();

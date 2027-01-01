@@ -6,7 +6,8 @@
  * ever, without spinning in a stub, so nothing said why. With
  * GDL_WATCHDOG=<seconds> (the Switch default is 20, nx_init.c), a thread
  * watches the platform's frame counter (gdl_clock_frame, which the game's
- * D3D Swap advances). When it hasn't moved for that long, the thread
+ * D3D Swap advances) and, on the Switch, whose players have it on, the
+ * event polls between frames. When nothing has moved for that long, it
  * writes fatal.txt and the log with the frame count, the last stub calls
  * (stub_log.c) and the end of gdl.log when the log goes to a file, marks
  * exit-state.txt "watchdog", then ends the process with svcBreak, as a
@@ -175,26 +176,25 @@ static void fire(uint64_t frame, double idle)
     svcBreak(BreakReason_Panic, 0, 0);
 }
 
+/* Alive: a frame, or a pass of the event poll without one (a netplay wait, a
+ * page that waits for a button; the game's own loop polls only at a frame's
+ * end). The time still is counted in checks, not by the clock: HOME and sleep
+ * freeze this thread with the game's while the system's tick runs on. */
 static void wd_run(void *arg)
 {
-    uint64_t last = gdl_clock_frame();
-    u64 since = armGetSystemTick();
+    uint64_t last = gdl_clock_frame() + gdl_platform_polls;
+    int still = 0;
 
     (void)arg;
     while (!wd_stop) {
-        uint64_t frame;
-        double idle;
+        uint64_t at;
 
         svcSleepThread(250000000ull); /* 0.25 s */
-        frame = gdl_clock_frame();
-        if (frame != last) {
-            last = frame;
-            since = armGetSystemTick();
-            continue;
-        }
-        idle = armTicksToNs(armGetSystemTick() - since) / 1e9;
-        if (idle >= wd_secs)
-            fire(frame, idle);
+        at = gdl_clock_frame() + gdl_platform_polls;
+        still = at != last || gdl_platform_away ? 0 : still + 1;
+        last = at;
+        if (still >= wd_secs * 4)
+            fire(gdl_clock_frame(), still / 4.0);
     }
 }
 

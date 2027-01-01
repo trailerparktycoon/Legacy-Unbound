@@ -27,7 +27,8 @@ extern char **environ;
 #endif
 
 /* The files in tools/release.py's Windows zip (LC_WIN_ASSET): the only ones
- * an update unpacks and installs. gdl.canon is built into gdl.exe
+ * an update unpacks and installs. The launcher and the game come first: no
+ * release goes in without them. gdl.canon is built into gdl.exe
  * (tools/scripts/canon_embed.py), not a file of its own. */
 const char *const lc_update_files[] = {"gdl-launcher.exe", "gdl.exe", "SDL2.dll", "avformat-61.dll", "avcodec-61.dll",
                                        "avutil-59.dll", "swresample-5.dll", "LICENSE.txt", "NOTICE.md", "Lato-OFL.txt",
@@ -91,6 +92,15 @@ static int move(const char *from, const char *to)
 #else
     return rename(from, to);
 #endif
+}
+
+/* An .old file, read-only or not. */
+static int remove_old(const char *p)
+{
+#ifdef _WIN32
+    SetFileAttributesA(p, FILE_ATTRIBUTE_NORMAL);
+#endif
+    return remove(p);
 }
 
 /* update\ and everything an update puts there. */
@@ -158,7 +168,7 @@ static int run_wait(const char *exe, char *const argv[])
 
 void lc_update_cleanup(void)
 {
-    char p[1200];
+    char p[1300], dst[1200];
     int i, tries;
 
 #ifdef __APPLE__
@@ -178,10 +188,17 @@ void lc_update_cleanup(void)
     return;
 #endif
     for (i = 0; lc_update_files[i]; i++) {
-        path_in(p, sizeof p, lc_exe_dir(), lc_update_files[i]);
-        snprintf(p + strlen(p), sizeof p - strlen(p), ".old");
+        path_in(dst, sizeof dst, lc_exe_dir(), lc_update_files[i]);
+        snprintf(p, sizeof p, "%s.old", dst);
+        /* An update cut off between this file's two moves: the old one
+         * back, at a later start if another program has it open now. On
+         * Windows rename never replaces a file that is there. */
+        if (!exists(dst)) {
+            rename(p, dst);
+            continue;
+        }
         /* The launcher that ran the update may take a moment to exit. */
-        for (tries = 0; exists(p) && remove(p) != 0 && tries < 30; tries++)
+        for (tries = 0; exists(p) && remove_old(p) != 0 && tries < 30; tries++)
 #ifdef _WIN32
             Sleep(100);
 #else
@@ -364,11 +381,17 @@ int lc_update_apply(LcUpdate *u)
         return fail(u, NULL);
     }
     remove(zip);
-    for (i = 0; lc_update_files[i] && n < 16; i++)
+    for (i = 0; i < 2; i++) /* the launcher and the game */
+        if (!present[i]) {
+            snprintf(u->err, sizeof u->err, LC_WIN_ASSET " has no %s; nothing was changed", lc_update_files[i]);
+            return fail(u, NULL);
+        }
+    /* The launcher last: an update cut off before that leaves the old one,
+     * which offers the release again. */
+    for (i = 1; lc_update_files[i] && n < 15; i++)
         if (present[i])
             names[n++] = lc_update_files[i];
-    if (!present[0]) /* lc_update_files[0] */
-        return fail(u, LC_WIN_ASSET " has no gdl-launcher.exe; nothing was changed");
+    names[n++] = lc_update_files[0];
 
     /* 2. The old files aside (a running program's file can be renamed,
      *    not removed), then the new ones in; any failure puts it all back. */
@@ -376,7 +399,8 @@ int lc_update_apply(LcUpdate *u)
         path_in(src, sizeof src, update_dir(), names[moved]);
         path_in(dst, sizeof dst, lc_exe_dir(), names[moved]);
         snprintf(old, sizeof old, "%s.old", dst);
-        remove(old);
+        if (exists(dst)) /* else the .old is the only copy, to put back if this fails */
+            remove_old(old);
         if ((exists(dst) && move(dst, old) != 0) || move(src, dst) != 0) {
             snprintf(why, sizeof why, "couldn't replace %s; the old files were put back", dst);
             if (!exists(dst))
@@ -400,7 +424,7 @@ int lc_update_apply(LcUpdate *u)
     for (i = 0; i < n; i++) {
         path_in(dst, sizeof dst, lc_exe_dir(), names[i]);
         snprintf(old, sizeof old, "%s.old", dst);
-        remove(old); /* not the running launcher's: lc_update_cleanup on its next start */
+        remove_old(old); /* not the running launcher's: lc_update_cleanup on its next start */
         snprintf(u->applied + strlen(u->applied), sizeof u->applied - strlen(u->applied), "%s%s", i ? " " : "",
                  names[i]);
     }

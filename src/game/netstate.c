@@ -229,6 +229,13 @@ static size_t audio_queue_state(void *buf, size_t cap, int restore)
     return need;
 }
 
+/* The option menus' two pages that are the port's (gfx_menu.c,
+ * buttons_menu.c). They hold pointers into the game's memory, so they are
+ * good in this process alone: a live copy has no platform part, and
+ * gdl_netstate_load leaves them out. */
+size_t gdl_gfx_menu_sim_state(void *buf, size_t cap, int restore);
+size_t gdl_btn_menu_sim_state(void *buf, size_t cap, int restore);
+
 /* The platform part: copied out into p (PORT_BYTES at most) or back. */
 static size_t port_save(void *p)
 {
@@ -237,16 +244,22 @@ static size_t port_save(void *p)
     a += gdl_pad_sim_state(q + a, PORT_BYTES - a, 0);
     a += gdl_fd_sim_state(q + a, PORT_BYTES - a, 0);
     a += audio_queue_state(q + a, PORT_BYTES - a, 0);
+    a += gdl_gfx_menu_sim_state(q + a, PORT_BYTES - a, 0);
+    a += gdl_btn_menu_sim_state(q + a, PORT_BYTES - a, 0);
     return a;
 }
 
-static void port_restore(const void *p, size_t len)
+static void port_restore(const void *p, size_t len, int same_process)
 {
     char *q = (char *)p;
     size_t a = gdl_timer_sim_state(q, len, 1);
     a += gdl_pad_sim_state(q + a, len - a, 1);
     a += gdl_fd_sim_state(q + a, len - a, 1);
-    audio_queue_state(q + a, len - a, 1);
+    a += audio_queue_state(q + a, len - a, 1);
+    if (same_process) {
+        a += gdl_gfx_menu_sim_state(q + a, len - a, 1);
+        gdl_btn_menu_sim_state(q + a, len - a, 1);
+    }
 }
 
 size_t gdl_netstate_save(void *buf, size_t cap)
@@ -574,6 +587,12 @@ void gdl_netstate_keep(int put)
         keep_take();
 }
 
+/* Whose the draws are, for the 60 fps pictures (draw_owner.c): not part of
+ * the state, but it goes back with it. */
+void gdl_owner_keep(int slot);
+void gdl_owner_back(int slot);
+void gdl_owner_forget(void);
+
 int gdl_netstate_restore(const void *buf, size_t len)
 {
     const Header *h = (const Header *)buf;
@@ -592,8 +611,9 @@ int gdl_netstate_restore(const void *buf, size_t len)
         p += h->r[i].len;
     }
     keep_put();
-    port_restore(p, h->port_len);
+    port_restore(p, h->port_len, 1);
     gdl_clock_set_frame(h->frame);
+    gdl_owner_forget();
     return 0;
 }
 
@@ -696,15 +716,17 @@ static size_t snap_diff(const unsigned char *x, const unsigned char *y, char *wh
         total++;
         if (len < (int)whylen) {
             /* Which part: the timers come first, then the pads, then the
-             * files, then the sound queue. */
+             * files, then the sound queue, then the port's menu pages. */
             static unsigned char tmp[PORT_BYTES];
             size_t k = 0, nt = gdl_timer_sim_state(tmp, sizeof tmp, 0);
             size_t np = gdl_pad_sim_state(tmp, sizeof tmp, 0);
             size_t nf = gdl_fd_sim_state(tmp, sizeof tmp, 0);
+            size_t nq = audio_queue_state(tmp, sizeof tmp, 0);
             while (k < hx->port_len && k < hy->port_len && px[k] == py[k])
                 k++;
             if (k >= nt + np + nf && k < hx->port_len && k < hy->port_len) {
-                snprintf(why + len, whylen - len, " platform state differs at +%zu (the sound queue);", k);
+                snprintf(why + len, whylen - len, " platform state differs at +%zu (%s);", k,
+                         k < nt + np + nf + nq ? "the sound queue" : "the port's menu pages");
             } else if (k >= nt + np && k < hx->port_len && k < hy->port_len) {
                 size_t slot = (k - nt - np) / sizeof(long);
                 long a = 0, b = 0;
@@ -2040,7 +2062,7 @@ static int undo_restore(int slot, int flags)
     }
     keep_put();
     if (!(flags & GDL_NET_MEMORY_ONLY)) {
-        port_restore(s->port, s->port_len);
+        port_restore(s->port, s->port_len, 1);
         gdl_clock_set_frame(s->frame);
     }
     ud.restores++;
@@ -2069,6 +2091,7 @@ int gdl_netstate_dsave(int slot, int flags)
 
     if (slot < 0 || slot >= GDL_NET_RING)
         return -1;
+    gdl_owner_keep(slot);
     if (undo_mode())
         return undo_save(slot, flags);
     cz_pause();
@@ -2163,8 +2186,12 @@ int gdl_netstate_drestore(int slot, int flags)
 
     if (slot < 0 || slot >= GDL_NET_RING)
         return -1;
-    if (undo_mode())
-        return undo_restore(slot, flags);
+    if (undo_mode()) {
+        int why = undo_restore(slot, flags);
+        if (!why)
+            gdl_owner_back(slot);
+        return why;
+    }
     s = &ring[slot];
     if (!s->valid || s->gen != dz.gen || !layout_fits()) {
         dz.why = !s->valid ? "slot dropped" : s->gen != dz.gen ? "a new base since" : dz.loads != gdl_model_setups ? "a model set up since" : "the pool outgrew its room";
@@ -2189,9 +2216,10 @@ int gdl_netstate_drestore(int slot, int flags)
     }
     keep_put();
     if (!(flags & GDL_NET_MEMORY_ONLY)) {
-        port_restore(s->port, s->port_len);
+        port_restore(s->port, s->port_len, 1);
         gdl_clock_set_frame(s->frame);
     }
+    gdl_owner_back(slot);
     cz_protect();
     return 0;
 }
@@ -2288,9 +2316,10 @@ int gdl_netstate_load(const void *buf, size_t len)
         p += rl;
     }
     keep_put();
-    port_restore(p, h->port_len);
+    port_restore(p, h->port_len, 0);
     gdl_clock_set_frame(h->frame);
     dz.ok = 0; /* the dirty-page slots start again */
+    gdl_owner_forget();
     return 0;
 }
 

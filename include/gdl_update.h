@@ -162,16 +162,18 @@ int gdl_update_self_download(const GdlRelease *r, const char *name, const char *
 int gdl_update_replace(const char *target, const char *newfile, char *err, int errsz);
 
 /* The Linux folder build (src/update/update_linux.c; Linux only): the
- * release's tarball downloaded into install_dir/update/, checked against
- * SHA256SUMS, unpacked with the system's tar and its entries checked; then
- * gdl, gdl-launcher, lib/ and the licence texts it has are swapped in,
- * everything put back if one fails. Nothing else in install_dir (the
- * disc, gdl.iso, saves, settings) is touched. applied lists the names
- * installed. 0 on success. */
+ * release's tarball downloaded into install_dir/.legacy-unbound-update/,
+ * checked against SHA256SUMS, unpacked with the system's tar and its
+ * entries checked; then gdl, gdl-launcher, lib/ and the licence texts it
+ * has are swapped in, everything put back if one fails. Nothing else in
+ * install_dir (the disc, gdl.iso, saves, settings) is touched. applied
+ * lists the names installed. 0 on success. */
 #define GDL_UPDATE_LINUX_ASSET "legacy-unbound-linux-x86_64.tar.gz"
 int gdl_update_linux_apply(const GdlRelease *r, const char *install_dir, const char *token,
                            GdlHttpProgress progress, void *user, char *applied, int appliedsz, char *err, int errsz);
-/* What an earlier update left: install_dir/update/ and the .old names. */
+/* What an earlier update left: its folder, with a swap that was cut off put
+ * back, and what 0.9.8 and older left in install_dir/update/ (only the
+ * names they made). Does nothing while another process is updating. */
 void gdl_update_linux_cleanup(const char *install_dir);
 
 #ifdef __cplusplus

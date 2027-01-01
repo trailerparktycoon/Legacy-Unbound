@@ -31,7 +31,13 @@
  *   GDL_SCREENLOG_EXIT=<frame>     in a level, player 1 onto its exit
  *   GDL_SCREENLOG_EXP=<frame>:<n>  player 1 gains n experience, through the
  *                                  game's AddExp (as a weapon's kill), so
- *                                  the levels it makes are gained in play */
+ *                                  the levels it makes are gained in play
+ *   GDL_SCREENLOG_WARP=<frame>:<x>,<y>,<z>
+ *                                  the players in the game to x,y,z (each
+ *                                  next one 1.5 further along x), the
+ *                                  camera after them: for a check at a spot
+ *                                  far into a level (uninit_check.py's
+ *                                  locked doors in G1) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +54,8 @@ extern int save_message_count;
 extern int NumBlitInsts;
 extern struct blitinst BlitInstanceList[0x180];
 int AddExp(int player, int xp, int close); /* player_exp_whole.c */
+void UpdatePlayerWorldMat(struct player *pp, int offsets); /* recorder.c's recipe */
+void init_game_cam(int skip_initview);
 
 #define MAXS 0x200
 #define LINE 0x8000
@@ -91,8 +99,9 @@ static int join(const char **s, int n, char *buf, size_t size)
 }
 
 /* The test hooks' frames, from GDL_SCREENLOG_EXIT and GDL_SCREENLOG_EXP. */
-static unsigned long long exit_at, exp_at;
+static unsigned long long exit_at, exp_at, warp_at;
 static int exp_add;
+static float warp_to[3];
 
 /* Player 1 onto the level's first exit (an item of type 9 that isn't the
  * hidden one, player_collis_exit's test), into each copy of the position
@@ -131,6 +140,22 @@ static void hooks(unsigned long long frame)
         int up = AddExp(0, exp_add, 0);
         printf("gdl: screenlog: frame %llu: player 1 gains %d experience (%d, level %d%s)\n", frame, exp_add,
                players[0].exp, players[0].lv, up > 0 ? ", up" : "");
+    }
+    if (warp_at && frame == warp_at) {
+        /* LoadAllRecords' way of moving the players (recorder.c). */
+        int k;
+        for (k = 0; k < 4; k++) {
+            struct player *pp = &players[k];
+            if (pp->state != 1)
+                continue;
+            pp->objgrp.worldmat[3][0] = warp_to[0] + 1.5f * k;
+            pp->objgrp.worldmat[3][1] = warp_to[1];
+            pp->objgrp.worldmat[3][2] = warp_to[2];
+            UpdatePlayerWorldMat(pp, 1);
+        }
+        init_game_cam(1);
+        printf("gdl: screenlog: frame %llu: the players to %.1f,%.1f,%.1f\n", frame, warp_to[0], warp_to[1],
+               warp_to[2]);
     }
 }
 
@@ -171,11 +196,13 @@ void gdl_screenlog_frame(unsigned long long frame)
     int i, n, k;
 
     if (!started) {
-        const char *path = getenv("GDL_SCREENLOG");
+        const char *path = getenv("GDL_SCREENLOG"), *again = getenv("GDL_RESTARTED");
         started = 1;
         if (!path || !*path)
             return;
-        out = fopen(path, "wb"); /* \n on Windows too: the same bytes everywhere */
+        /* \n on Windows too: the same bytes everywhere. A game that
+         * started again goes on in the same file, as its GDL_LOG does. */
+        out = fopen(path, again && *again && strcmp(again, "0") != 0 ? "ab" : "wb");
         if (!out) {
             printf("gdl: GDL_SCREENLOG: can't write %s\n", path);
             return;
@@ -185,6 +212,9 @@ void gdl_screenlog_frame(unsigned long long frame)
             exit_at = strtoull(path, 0, 0);
         if ((path = getenv("GDL_SCREENLOG_EXP")) != 0 && sscanf(path, "%llu:%d", &exp_at, &exp_add) != 2)
             exp_at = 0;
+        if ((path = getenv("GDL_SCREENLOG_WARP")) != 0 &&
+            sscanf(path, "%llu:%f,%f,%f", &warp_at, &warp_to[0], &warp_to[1], &warp_to[2]) != 4)
+            warp_at = 0;
     }
     if (!out)
         return;

@@ -14,8 +14,9 @@ firewall, turns on unattended upgrades and starts the placeholder UDP echo
 (udp_echo.py, gdl-online-echo.service).
 
 Before creating anything it checks the account's other instances and
-volumes and stops if the VM would go past the Always Free allowance (4 A1
-OCPUs and 24 GB in all, 2 E2.1.Micro, 200 GB of volumes). It never prints
+volumes and stops if the VM would go past the Always Free allowance (2 A1
+OCPUs and 12 GB in all, 2 E2.1.Micro, 200 GB of volumes). A Pay As You Go
+account has the same allowance and pays for anything past it. It never prints
 OCIDs or the address: the address and the instance go to a local env file
 (default ~/.oci/gdl-online.env), which echo_test.py reads.
 
@@ -42,7 +43,9 @@ import vmenv  # noqa: E402
 
 PORT = 47475
 A1, MICRO = "VM.Standard.A1.Flex", "VM.Standard.E2.1.Micro"
-FREE_A1_OCPUS, FREE_A1_GB, FREE_MICRO, FREE_VOLUME_GB = 4, 24, 2, 200
+# docs.oracle.com, "Always Free Resources" (read 2026-12-23): 1,500 OCPU hours
+# and 9,000 GB hours of A1 a month, "equivalent to 2 OCPUs and 12 GB of memory".
+FREE_A1_OCPUS, FREE_A1_GB, FREE_MICRO, FREE_VOLUME_GB = 2, 12, 2, 200
 BOOT_GB = 50
 # The VCN's own private range (10.47/16, written out so the repo's address
 # check sees no address) and its one public subnet.
@@ -137,6 +140,8 @@ def network(vn, comp, name):
             ingress_security_rules=ingress, egress_security_rules=egress)).data
         sl = oci.wait_until(vn, vn.get_security_list(sl.id), "lifecycle_state", "AVAILABLE").data
         say("made the security list (TCP 22 and UDP %d in, all out)" % PORT)
+        say("TCP 22 is open to the internet (keys only) so the first login works; close it with bastion.py "
+            "--setup, then --close-ssh")
     else:
         # Kept as it is: bastion.py --close-ssh may have taken TCP 22 from
         # the internet off it.

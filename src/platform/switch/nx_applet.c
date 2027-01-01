@@ -12,6 +12,8 @@
  * gdl_platform_poll. */
 #include "nx_platform.h"
 
+#include "gdl_rt.h"
+
 #include <switch.h>
 
 #include <stdio.h>
@@ -39,6 +41,11 @@ static void on_applet(AppletHookType hook, void *param)
     case AppletHookType_OnOperationMode:
         docked = appletGetOperationMode() == AppletOperationMode_Console;
         pending |= GDL_NX_MODE;
+        /* SDL's pump remakes the window's EGL surface right after this
+         * hook, on this thread: the render thread lets go of the context
+         * first, as on Android (platform.c). The next frame end hands it
+         * back, on the new surface. */
+        gdl_rt_release();
         break;
     default:
         break;

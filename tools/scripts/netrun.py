@@ -37,6 +37,20 @@ sys.path.insert(0, SCR)
 import netports  # noqa: E402
 
 
+def wait_in(log, proc, secs=10):
+    """Joiner 1 is player 2, joiner 2 player 3: the next one starts once this
+    one has its place, or has ended, or on a busy machine they swap."""
+    end = time.time() + secs
+    while time.time() < end and proc.poll() is None:
+        try:
+            with open(log, encoding="utf-8", errors="replace") as f:
+                if "in: this console is player" in f.read():
+                    return
+        except OSError:
+            pass
+        time.sleep(0.05)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("name")
@@ -164,7 +178,9 @@ def main():
             time.sleep(max(0.0, a.late - (time.time() - t0)))
             print("netrun: join%d joins the game under way (%.0f s in)" % (j + 1, time.time() - t0), flush=True)
         procs.append(("join%d" % (j + 1), subprocess.Popen([a.join_exe or a.exe], cwd=jd, env=je)))
-        time.sleep(0.3)  # in order: joiner 1 is player 2
+        time.sleep(0.3)
+        if j + 1 < a.joiners:
+            wait_in(os.path.join(jd, "gdl.log"), procs[-1][1])
     codes = {}
     for name, p in procs:
         try:

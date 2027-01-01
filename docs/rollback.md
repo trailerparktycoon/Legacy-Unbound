@@ -90,6 +90,10 @@ The snapshots are docs/netstate.md's dirty-page slots.
   there goes back as from a nested loop's frame (to a slot, the main loop's
   frames again, the loop's top), never across a load, whose own barrier put
   every pad before it right.
+  The wait drops a player gone quiet at the session's timeout, as a
+  frame's wait does, and never gives up before it: a load must not run on
+  predicted pads (chaos test seed 2021: a player that crashed just before
+  one froze the others for 45 s with a 6 s timeout).
 - **Input delay.** With rollback the delay is a trade: each frame of it is
   34 ms between a press and its move, and each frame of the round trip it
   leaves to rollback is a frame a remote press can come late and be
@@ -127,6 +131,13 @@ The snapshots are docs/netstate.md's dirty-page slots.
   a go-back every other frame for 3,000 frames into A1) replays started 321
   sounds anew where every replayed start used to start again (about 3,000);
   a run without rollback starts 846.
+- **The port's menu pages.** Graphics and Buttons (`gfx_menu.c`,
+  `buttons_menu.c`) are menus of the port's own, outside the game's memory,
+  but their scroll is in it. What changes while a page is up goes in each
+  slot's platform part (`gdl_gfx_menu_sim_state`, `gdl_btn_menu_sim_state`).
+  Before that, a rollback over the frame a page closed in left its scroll
+  on screen until the next level, and one over a cursor press moved the
+  cursor twice.
 - **The sound queue.** The game's own queue of sounds to play one after
   another (`audioQue`, `audQuePos`, `audQueEndtime`, decomp's
   code/game/audio.c) sits in the sound side's sections, but it is the
@@ -184,6 +195,16 @@ The snapshots are docs/netstate.md's dirty-page slots.
   before, it returned at once outside gameplay. No CI run reaches it: the
   secret levels S1-S9, A1, the Cemetery and a remote player's pause menu
   never put a barrier in that frame.
+- **Barriers in a replay.** A load, a read or a save that only the real
+  pads lead to is first come to while the frames since are run again, and
+  the later ones of those can still have predicted pads. A barrier there
+  waits for the pads of every frame up to the one after the replay, and
+  goes back again if one was wrong; such a replay isn't run again for a
+  page first written in it, since no go-back needs its slots. Before, a
+  barrier returned at once in a replay: the load ran, and a pad found
+  wrong a frame or two later had only slots from before it ("can't go back
+  before frame N: a model set up since"), so that console's game came
+  apart. `src/game/tests/test_rollback.c` (case_in_replay) runs it.
 
 ## Resyncing
 
@@ -232,7 +253,7 @@ all three MATCH.
 | --- | --- |
 | `GDL_ROLLBACK=0` | Tests only: lockstep, on every console of the session (one that differs is refused). |
 | `GDL_ROLLBACK_WINDOW=N` | Frames to run past the last final frame (4); a session runs every console's smallest. |
-| `GDL_ROLLBACK_SIM=L[:J]` | Without a network: ports 1-3 are remote, their pads and presence (a pad script's `UNPLUG`) L frames late, up to J frames of seeded jitter. |
+| `GDL_ROLLBACK_SIM=L[:J]` | Without a network: ports 1-3 are remote, their pads and presence (a pad script's `UNPLUG`) L frames late, up to J frames of seeded jitter. As in a session, the first gameplay frame after a menu, a dialog or a load has its real pads. |
 | `GDL_ROLLBACK_SIM_LOCAL=N` | The simulator's local port (0); the other three are remote, so 1-3 makes port 0 remote (a run where port 0 leaves). |
 | `GDL_ROLLBACK_CK=0` | Keep no resync checkpoints (a desync then ends the session). |
 | `GDL_ROLLBACK_CHECK=N` | The slots' cold-page check (1: every save, exact). |
@@ -287,7 +308,9 @@ all three MATCH.
   without rollback, and a two-console LAN
   session at 100 ms round trip through badnet.py (netrun.py): no desync,
   and the same final hashes; and a joiner with `GDL_ROLLBACK=0`: refused by
-  name.
+  name. If the delay was raised mid-run, the session runs once more and must
+  pass; the step's line says so, and the first run's logs stay in
+  `scratch/runs/ci-rollback-try1/`.
 - On the test Switch (2026-11-28, render thread and interpolation on, the simulator
   and `GDL_WT_VERIFY`): A1's state hashes match the PC's under rollback (key
   pickups included); the boss and the Tower: every undo restore matches a

@@ -1,10 +1,27 @@
 # Caddy in front of the report service (gdl-report on 127.0.0.1:8475).
 # Installed as /etc/caddy/Caddyfile by deploy_report.py. Caddy gets and
 # renews the Let's Encrypt certificate for the name by itself (TCP 80 and
-# 443 open to the VM). No access log: Caddy writes none unless a "log"
-# directive asks, so addresses are never written to disk.
+# 443 open to the VM).
 {
+	# No admin API (localhost:2019): nothing on the VM can change the proxy
+	# but this file and a restart, "systemctl restart caddy". A restart
+	# waits 3 seconds at most for requests under way.
+	admin off
+	grace_period 3s
+	# What Caddy may log: its own start and stop, what kept it from
+	# starting, and getting and renewing the certificate, failures
+	# included. The parts that handle connections and requests (http, and
+	# tls outside those three) log nothing, so no address, URI, code, key
+	# or header is written. Don't add a "log" to the site below.
+	log {
+		exclude http tls pki events
+	}
+	log certificates {
+		include tls.obtain tls.renew tls.cache
+	}
 	servers {
+		# No HTTP/3: it needs UDP 443, which the VM doesn't let in.
+		protocols h1 h2
 		timeouts {
 			read_header 5s
 			read_body 20s

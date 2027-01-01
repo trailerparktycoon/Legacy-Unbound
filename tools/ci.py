@@ -2,6 +2,7 @@
 """Local CI gate for the port. Run before every push; it must print PASS.
 
     python3 tools/ci.py [--full] [--all-hosts] [--skip-build] [--arch Win32|x64] [--no-switch] [--no-pc64]
+                        [--allow-missing]
 
 Only the steps the branch's changes need run: ci.py diffs the branch, with
 any uncommitted and untracked files, against its merge base with
@@ -25,11 +26,13 @@ docs/data-at-runtime.md), on a Mac the arm64 game build, its ctest, a
 headless run of it with the disc, its app and the updater on it
 (docs/macos.md), on a Mac the Android APK on a headless emulator (its
 online features, Home and the screen off and back; docs/android.md), the
-state checks on a game build (rollback's snapshots,
-waits on the sound side, rollback itself), the 60 fps pictures on that
+state checks on a game build, the online play checks on one
+(rollback's snapshots, waits on the sound side, rollback itself), the 60 fps pictures on that
 build (each in-between picture against the game's frames either side; on
 a Mac the emulator's against the Mac's too, in the android step), decomp
 untouched.
+A tool this machine lacks fails the run ("tools"), rather than leaving
+checks out quietly; --allow-missing goes on without it but records no pass.
 One line per step, with its time; the full log goes to build/ci.log (grep
 it rather than reading it whole). It holds the machine's heavy-job lock
 (tools/heavy_lock.py) for its whole run, waiting its turn behind any other
@@ -211,6 +214,48 @@ def step_guard():
     return None if p.returncode == 0 else "tools/hooks/test_guards.py failed"
 
 
+# --allow-missing: go on without a tool this machine lacks. MISSED says
+# what the run left out, and such a run is never recorded as a pass.
+ALLOW_MISSING = False
+MISSED = []
+
+
+def lacking(what):
+    """A check this machine can't do for want of a tool: why the step fails,
+    or None with --allow-missing (kept in MISSED)."""
+    if not ALLOW_MISSING:
+        return what + " (--allow-missing goes on without it, and records no pass)"
+    MISSED.append(what)
+    log("missing: " + what)
+    return None
+
+
+def find_android_sdk():
+    """The Android SDK with the emulator, or None."""
+    return next((d for d in (os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"),
+                             os.path.expanduser("~/Library/Android/sdk"), "/opt/homebrew/share/android-commandlinetools")
+                 if d and os.path.isfile(os.path.join(d, "emulator", "emulator"))), None)
+
+
+def needs():
+    """(steps, whether this machine has it, what is missing) for what a step
+    would otherwise leave out quietly: the run would still say PASS."""
+    game = {"pc64", "state", "online", "interp_pictures", "uninit", "android"}
+    out = [(game, find_disc, "the extracted disc in assets/disc (docs/build.md): no game check runs"),
+           ({"test", "pc64", "server", "state", "online"}, find_go,
+            "Go (https://go.dev/dl): the server's tests, the launcher's sync test, the relay and seat checks")]
+    if HOST == "mac":
+        out.append(({"android"}, find_android_sdk, "the Android SDK with the emulator (docs/android.md)"))
+    return out
+
+
+def tool_check(steps):
+    """The "tools" step's work for the steps about to run."""
+    gone = [what for users, have, what in needs() if users & set(steps) and not have()]
+    fails = [why for why in map(lacking, gone) if why]
+    return "missing " + "; ".join(fails) if fails else None
+
+
 def step_lint():
     for d in ("tools",):
         for dirpath, _, names in os.walk(os.path.join(ROOT, d)):
@@ -221,6 +266,12 @@ def step_lint():
                     except py_compile.PyCompileError as e:
                         log(str(e))
                         return "syntax error in " + n
+    # A 64-bit test in the game's C that MSVC can't see (issue #14's
+    # search: pc64's CopyCam took the 32-bit side).
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "ptr_gate_check.py"), "--root", ROOT])
+    if p.returncode:
+        fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
+        return "raw __SIZEOF_POINTER__ test: " + ("; ".join(fails[:3]) if fails else "see ci.log")
     return None
 
 
@@ -233,15 +284,20 @@ if not os.path.isdir(GH_SCRIPTS):
 
 
 def step_unit():
-    """Unit tests: the issue labeller, the contribution check, the release-candidate gate's pure parts
-    (rc_check.py --self-test), the release replies' drafts (release_issues.py --self-test), the menu
+    """Unit tests: the paced session's retry (retry_raised_test), the issue labeller, the contribution check, the release-candidate gate's pure parts
+    (rc_check.py --self-test), the release replies' drafts (release_issues.py --self-test), every
+    release's saves on file (old_saves.py --self-test), the menu
     list generator (gen_menu_list.py --self-test), the screen tour's checks (screentour.py
     --self-test), the device runners and the contact sheet (devices.py, contact_sheet.py
     --self-test), the worktree cleanup (worktree_clean.py
-    --self-test), and android.py's Gradle command (test_android_gradle.py) (stdlib; they never connect)."""
+    --self-test), android.py's Gradle command (test_android_gradle.py), the steps' split
+    between the machines (split_self_test), the check for a build without FFmpeg (movies_self_test), the choice of the 64-bit build's own tests (only_in_self_test), the reader of ctest's lists (ctest_list.py --self-test), the environment FFmpeg is built in (build_ffmpeg.py --self-test) (stdlib; they never connect)."""
     p = run([sys.executable, os.path.join(GH_SCRIPTS, "issue_labels.py"), "--self-test"])
     if p.returncode or "issue_labels: PASS" not in p.stdout:
         return "the issue labeller's self-test failed"
+    why = retry_raised_test()
+    if why:
+        return "the paced session's retry (retry_raised): " + why
     p = run([sys.executable, os.path.join(GH_SCRIPTS, "contrib_check.py"), "--self-test"])
     if p.returncode or "contrib_check: PASS" not in p.stdout:
         return "the contribution check's self-test failed"
@@ -251,6 +307,9 @@ def step_unit():
     p = run([sys.executable, os.path.join(ROOT, "tools", "release_issues.py"), "--self-test"])
     if p.returncode or "release_issues self-test: PASS" not in p.stdout:
         return "the release replies' self-test failed"
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "old_saves.py"), "--self-test"])
+    if p.returncode or "old_saves self-test: PASS" not in p.stdout:
+        return "a release's saves are missing or were edited (old_saves.py --self-test, docs/old-saves.md)"
     p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "gen_menu_list.py"), "--self-test"])
     if p.returncode or "gen_menu_list self-test: PASS" not in p.stdout:
         return "the menu list generator's self-test failed"
@@ -266,6 +325,9 @@ def step_unit():
     p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "screentour.py"), "--self-test"])
     if p.returncode or "screentour self-test: PASS" not in p.stdout:
         return "the screen tour's self-test failed"
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "feature_check.py"), "--self-test"])
+    if p.returncode or "feature_check self-test: PASS" not in p.stdout:
+        return "the player improvements' check's self-test failed"
     p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "llvmpipe.py"), "--self-test"])
     if p.returncode or "llvmpipe self-test: PASS" not in p.stdout:
         return "the second renderer's picture check's self-test failed"
@@ -284,6 +346,15 @@ def step_unit():
     p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "held_timing.py"), "--self-test"])
     if p.returncode or "held_timing self-test: PASS" not in p.stdout:
         return "the held frame timing check's self-test failed"
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "build_ffmpeg.py"), "--self-test"])
+    if p.returncode or "build_ffmpeg self-test: PASS" not in p.stdout:
+        return "build_ffmpeg.py's self-test failed"
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "ctest_list.py"), "--self-test"])
+    if p.returncode or "ctest_list self-test: PASS" not in p.stdout:
+        return "the reader of ctest's lists failed its self-test (ctest_list.py --self-test)"
+    why = split_self_test() or movies_self_test() or only_in_self_test()
+    if why:
+        return why
     return None
 
 
@@ -365,6 +436,8 @@ def step_datarun():
 class Build:
     """Configure, build, test and check one configuration."""
 
+    configured = False  # the reference build, by this run
+
     def __init__(self, arch, options=()):
         self.arch = arch
         self.options = list(options)
@@ -388,9 +461,14 @@ class Build:
         if not self.cmake:
             return "no usable cmake (set CMAKE)"
         log("cmake: " + self.cmake)
-        if run([self.cmake, "-S", ROOT, "-B", BUILD] + self.configure_args() + self.options
-               + DECOMP_ARGS).returncode:
+        p = run([self.cmake, "-S", ROOT, "-B", BUILD] + self.configure_args() + self.options + DECOMP_ARGS)
+        if p.returncode:
             return "configure failed"
+        Build.configured = True
+        if WINDOWS and self.arch == "Win32" and "gdl: boot target skipped" in p.stdout:
+            why = lacking("default.xbe or capstone (docs/build.md): the boot path isn't built or tested")
+            if why:
+                return why
         # Quiet, and at most four jobs: the PC is shared.
         tool = ["--", "/v:minimal", "/nologo"] if WINDOWS else []
         p = run([self.cmake, "--build", BUILD, "--config", CONFIG, "--parallel", "4"] + tool)
@@ -610,11 +688,92 @@ def net_check(exe, what):
     return None
 
 
+def movies_skipped(text):
+    """Whether a configure's output has src/platform/movie/CMakeLists.txt's
+    warning that the build has no FFmpeg. CMake breaks a warning's lines
+    between any two words, so the spaces are joined first."""
+    return "movies are skipped in this build" in " ".join(text.split())
+
+
+def movies_self_test():
+    """movies_skipped on the warnings as CMake printed them, and on a
+    configure with FFmpeg. None, or what is wrong."""
+    warned = (
+        "  gdl: no FFmpeg (build_ffmpeg: needs devkitPro's MSYS shell, or GDL_MSYS_BIN\n"
+        "  (C:\\devkitPro\\msys2\\usr\\bin\\bash.exe) for make); movies are skipped in this\n"
+        "  build\n",
+        "  gdl: avformat not in\r\n"
+        "  C:/repos/gdl-port-wt/ci-host-ci-runner/build/ffmpeg/pc64; movies are\r\n"
+        "  skipped in this build\r\n",
+        "  C:\\repos\\gdl-port-wt\\ci-host-ci-runner\\build\\ffmpeg\\src-pc64/ffbuild/config.log));\n"
+        "  movies are skipped in this build\n")
+    for text in warned:
+        if not movies_skipped("CMake Warning at src/platform/movie/CMakeLists.txt:44 (message):\n" + text + "\n\n"):
+            return "a build without FFmpeg isn't noticed when CMake wraps its warning: " + " ".join(text.split())
+    if movies_skipped("-- gdl: FFmpeg for the movies (build/ffmpeg/pc64; minutes the first time)\n-- Generating done\n"):
+        return "movies_skipped: a build with FFmpeg is taken for one without"
+    return None
+
+
+def only_in(tests, others):
+    """The tests of one build that another build doesn't have, and the
+    programs they need: (names, build targets), both sorted."""
+    names = sorted(n for n in tests if n not in others)
+    return names, sorted({os.path.splitext(os.path.basename(p))[0] for n in names for p in tests[n]})
+
+
+def only_in_self_test():
+    """None, or what is wrong with only_in."""
+    names, targets = only_in({"both": ["x/both.exe"], "new": ["y/test_new.exe"], "script": []},
+                             {"both": ["z/both.exe"], "gone": ["z/gone.exe"]})
+    if names != ["new", "script"] or targets != ["test_new"]:
+        return "only_in: %s, %s" % (names, targets)
+    return None
+
+
+def pc64_tests(b, out):
+    """(names, targets, None) of the unit tests only the 64-bit build has,
+    those of the decomp's C as a game, or (None, None, why). They come from
+    the two builds' own ctest lists, so a new test is in without being named
+    here. The rest are the "test" step's, in the reference build."""
+    sys.path.insert(0, os.path.join(ROOT, "tools", "scripts"))
+    from ctest_list import ctest_programs
+    if not Build.configured:                    # a change that needs no reference build
+        r = Build("Win32")
+        if run([b.cmake, "-S", ROOT, "-B", BUILD] + r.configure_args() + DECOMP_ARGS).returncode:
+            return None, None, "configure failed (the reference build, for its list of tests)"
+    here, there = ctest_programs(out, CONFIG), ctest_programs(BUILD, CONFIG)
+    if not here or not there:
+        return None, None, "no ctest list in %s" % os.path.relpath(BUILD if here else out, ROOT)
+    names, targets = only_in(here, there)
+    log("pc64: %d unit tests only here: %s" % (len(names), " ".join(names)))
+    return names, targets, None
+
+
+def pc64_ctest(b, out, names):
+    """The tests in names pass, every one of them. None, or why not."""
+    ctest = os.path.join(os.path.dirname(b.cmake), "ctest")
+    if not os.path.exists(ctest) and not os.path.exists(ctest + ".exe"):
+        ctest = shutil.which("ctest") or ctest
+    t = time.time()
+    p = run([ctest, "--test-dir", out, "-C", CONFIG, "--output-on-failure", "--timeout", "300", "-R",
+             "^(%s)$" % "|".join(re.escape(n) for n in names)])
+    m = re.search(r"(\d+) tests? failed out of (\d+)", p.stdout)
+    if p.returncode or not m:
+        bad = re.findall(r"^\s*\d+ - (\S+) \(", p.stdout, re.M)
+        return "64-bit unit tests failed: " + (", ".join(bad) or "see ci.log")
+    if int(m.group(2)) != len(names):
+        return "64-bit unit tests: %s ran of %d" % (m.group(2), len(names))
+    NOTES.append("%d unit tests only in this build, %.0f s" % (len(names), time.time() - t))
+    return None
+
+
 def step_pc64():
     """The Switch's game build for 64-bit Windows (GDL_GAME_C, docs/pc64.md):
     the decomp's C, stubs and src/game over the PC platform layer, in
     build/ci-pc64, which must have HTTP (REQUIRE_HTTP) and reach the mock
-    report service and feed (net_check). With the disc, a headless fixed-clock run of up to
+    report service and feed (net_check). The unit tests only this build has
+    pass (pc64_tests). With the disc, a headless fixed-clock run of up to
     PC64_FRAMES frames that must end the way gdl.nro would, not in a crash,
     a hang or the watchdog, with every data string as the Xbox's and the
     stats screen's labels in place (data_strings_check)."""
@@ -625,13 +784,22 @@ def step_pc64():
     if not b.cmake:
         return "no usable cmake (set CMAKE)"
     out = os.path.join(ROOT, "build", "ci-pc64")
-    if run([b.cmake, "-S", ROOT, "-B", out] + b.configure_args() + ["-DGDL_GAME_C=ON"] + REQUIRE_HTTP
-           + DECOMP_ARGS).returncode:
+    p = run([b.cmake, "-S", ROOT, "-B", out] + b.configure_args() + ["-DGDL_GAME_C=ON"] + REQUIRE_HTTP
+            + DECOMP_ARGS)
+    if p.returncode:
         return "configure failed"
+    if movies_skipped(p.stdout):
+        why = lacking("FFmpeg for the movies: it needs devkitPro's MSYS shell in C:\\devkitPro "
+                      "or GDL_MSYS_BIN (docs/movies.md), or its build failed (see ci.log)")
+        if why:
+            return why
+    names, targets, why = pc64_tests(b, out)
+    if why:
+        return why
     if run([b.cmake, "--build", out, "--config", CONFIG, "--parallel", "4", "--target", "gdl",
-            "gdl_game_link", "gdl_launcher", "--", "/v:minimal", "/nologo"]).returncode:
+            "gdl_game_link", "gdl_launcher"] + targets + ["--", "/v:minimal", "/nologo"]).returncode:
         return "build failed"
-    why = net_check(os.path.join(out, CONFIG, "gdl.exe"), "pc64")  # WinHTTP
+    why = pc64_ctest(b, out, names) or net_check(os.path.join(out, CONFIG, "gdl.exe"), "pc64")  # WinHTTP
     if why:
         return why
     disc = find_disc()
@@ -646,6 +814,7 @@ def step_pc64():
            hd_check(os.path.join(out, CONFIG, "gdl.exe"), os.path.join(out, "gdl-launcher.exe"), disc,
                     os.path.join(out, "hdpack")) or
            dropin_check(os.path.join(out, CONFIG, "gdl.exe"), disc, os.path.join(out, "dropin")) or
+           feature_check(os.path.join(out, CONFIG, "gdl.exe"), disc, os.path.join(out, "feature-check")) or
            desync_check(os.path.join(out, CONFIG, "gdl.exe"), disc, os.path.join(out, "desync")) or
            livecopy_check(os.path.join(out, CONFIG, "gdl.exe"), disc, os.path.join(out, "livecopy")) or
            regroup_check(os.path.join(out, CONFIG, "gdl.exe"), out, dict(os.environ, GDL_DISC_DIR=disc)))
@@ -763,7 +932,8 @@ def step_mac():
     """The game build for arm64 macOS (GDL_GAME_C, docs/macos.md) in
     build/ci-mac: build (the generated sources first, then nothing left
     stale after it), with HTTP (REQUIRE_HTTP), ctest, no new call with no
-    prototype in the game's C (decl_check.py), the net check
+    prototype in the game's C (decl_check.py) or with another than the
+    function's own (proto_check.py), the net check
     (net_check), with the disc a headless run of up to
     PC64_FRAMES frames that must end as pc64's does (offscreen video: no
     window) with its data strings checked (data_strings_check), every menu line inside the scroll (menu_fit_check), then package_macos.py's app, signed ad hoc and verified. The
@@ -807,8 +977,16 @@ def step_mac():
         if p.returncode:
             fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
             return "undeclared calls: " + ("; ".join(fails) if fails else "decl_check.py failed: see ci.log")
+        # Calls whose prototype isn't the function's own: a result nobody
+        # returned, an argument nobody passed (GetPlayerAvgPos, the Forest
+        # boss's camera).
+        p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "proto_check.py"), "--self-test",
+                 "--build", out])
+        if p.returncode:
+            fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
+            return "calls that disagree: " + ("; ".join(fails) if fails else "proto_check.py failed: see ci.log")
     else:
-        log("mac: no Ninja; the undeclared-call check needs its compile database, skipped")
+        log("mac: no Ninja; the call checks need its compile database, skipped")
     why = net_check(os.path.join(out, "gdl"), "mac")  # libcurl
     if why:
         return why
@@ -884,44 +1062,68 @@ STATE_EXE = {"pc": os.path.join(ROOT, "build", "ci-pc64", CONFIG, "gdl.exe"),
              "mac": os.path.join(ROOT, "build", "ci-mac", "gdl")}
 
 
-def step_state():
-    """Rollback's snapshots, waits on the sound side and rollback itself
-    (netstate_sync, waits_free_check, rollback_checks, rollback_load_check,
-    mesh_check, chat_check, rollback_jitter_check, migration_check, relay_rate_check,
-    rollback_leave_check, best_host_check, rollback_queue_check, livecopy_check,
-    regroup_check), and first
-    the game's real rules with damage on (gamecheck_check), the same
-    fight as the other platforms' (fight_check), the same game at 4:3 and
-    21:9 drawn (draw_check) and the screen tour
-    (screen_check), an HD texture pack built and loaded (hd_check) and a
-    player joining a game under way (dropin_check), on this machine's game
-    build, with the disc. None of them is about the platform,
-    so they run where STEP_HOSTS puts them."""
+def state_run(name):
+    """(exe, disc, work folder, environment, None) for a step on this
+    machine's game build, or five with why it can't run last."""
     exe = STATE_EXE.get(HOST)
     if not exe or not os.path.isfile(exe):
-        return "no game build for the state checks (%s)" % (exe and os.path.relpath(exe, ROOT))
+        return None, None, None, None, "no game build for the %s checks (%s)" % (
+            name, exe and os.path.relpath(exe, ROOT))
     disc = find_disc()
     if not disc:
-        return "skipped (no extracted disc)"
-    work = os.path.join(ROOT, "build", "ci-state")
+        return None, None, None, None, "skipped (no extracted disc)"
+    work = os.path.join(ROOT, "build", "ci-" + name)
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
     env = dict(os.environ, GDL_DISC_DIR=disc, GDL_FIXED_CLOCK="1", GDL_WATCHDOG="30")
     if HOST == "mac":
         env["SDL_VIDEODRIVER"] = "offscreen"  # no window, as the mac step's runs
-    return (gamecheck_check(exe, work, env) or fight_check(exe, disc, os.path.join(work, "fighthash"))
-            or draw_check(exe, disc, os.path.join(work, "drawcheck"))
-            or screen_check(exe, disc, os.path.join(work, "screentour"))
-            or hd_check(exe, os.path.join(os.path.dirname(exe), "gdl-launcher"), disc, os.path.join(work, "hdpack"))
-            or dropin_check(exe, disc, os.path.join(work, "dropin"))
-            or desync_check(exe, disc, os.path.join(work, "desync"))
+    return exe, disc, work, env, None
+
+
+def step_online():
+    """Online play beyond what each platform's own step checks: each
+    player's own options in a LAN game (personal_prefs_check), rollback's
+    snapshots, waits on the sound side and rollback itself (netstate_sync,
+    waits_free_check, rollback_checks, rollback_load_check, mesh_check,
+    chat_check, rollback_jitter_check, migration_check, relay_rate_check,
+    rollback_leave_check, rollback_drop_check, best_host_check,
+    rollback_queue_check). Some are paced as a real session, so they need a
+    machine that isn't busy. None is about the platform: they run once, on
+    ONLINE_HOST's game build, with the disc."""
+    exe, disc, work, env, why = state_run("online")
+    if why:
+        return why
+    return (personal_prefs_check(exe, disc, os.path.join(work, "personal-prefs"))
             or netstate_sync(exe, work, env) or waits_free_check(exe, work, env)
             or rollback_checks(exe, work, env)
             or rollback_load_check(exe, work, env) or mesh_check(exe, work, env) or chat_check(exe, work, env)
             or rollback_jitter_check(exe, work, env) or migration_check(exe, work, env)
             or relay_rate_check(exe, work, env) or rollback_leave_check(exe, work, env)
             or rollback_drop_check(exe, work, env)
-            or best_host_check(exe, work, env) or rollback_queue_check(exe, work, env)
+            or best_host_check(exe, work, env) or rollback_queue_check(exe, work, env))
+
+
+def step_state():
+    """The game on this machine's build: the live copy (livecopy_check) and
+    regrouping (regroup_check), and first
+    the game's real rules with damage on (gamecheck_check), the same
+    fight as the other platforms' (fight_check), the same game at 4:3 and
+    21:9 drawn (draw_check) and the screen tour
+    (screen_check), an HD texture pack built and loaded (hd_check) and a
+    player joining a game under way (dropin_check), on this machine's game
+    build, with the disc. pc64 runs the same on Windows. None of them is about the platform,
+    so they run where STEP_HOSTS puts them."""
+    exe, disc, work, env, why = state_run("state")
+    if why:
+        return why
+    return (gamecheck_check(exe, work, env) or fight_check(exe, disc, os.path.join(work, "fighthash"))
+            or draw_check(exe, disc, os.path.join(work, "drawcheck"))
+            or screen_check(exe, disc, os.path.join(work, "screentour"))
+            or hd_check(exe, launcher_of(exe), disc, os.path.join(work, "hdpack"))
+            or dropin_check(exe, disc, os.path.join(work, "dropin"))
+            or feature_check(exe, disc, os.path.join(work, "feature-check"))
+            or desync_check(exe, disc, os.path.join(work, "desync"))
             or livecopy_check(exe, disc, os.path.join(work, "livecopy")) or regroup_check(exe, work, env))
 
 
@@ -934,7 +1136,10 @@ def step_interp_pictures():
     picture must show only what the game's frames either side of it show,
     and next to nothing where they are the same. On the Mac its pictures stay in build/interp-pictures for
     the android step, which runs the same frames on the emulator and
-    compares them with these (android_ci.py). About 4 s. Then the two
+    compares them with these (android_ci.py). About 4 s. Then five
+    glitches a player saw (glitch_pictures.py: the portal's swirl, light
+    and ring, a shot's trail over the pause menu, the shop's gold; and the
+    portal again on the way back from a level), about 30 s. Then the two
     pictures a frame evenly spaced on the live clock with vsync off
     (held_timing.py: the held frame half way between the frame ends', not
     5 ms before the next as on a 120 Hz phone), about 40 s."""
@@ -949,6 +1154,11 @@ def step_interp_pictures():
     if p.returncode:
         fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
         return "60 fps pictures: " + ("; ".join(fails) if fails else "interp_pictures.py failed: see ci.log")
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "glitch_pictures.py"), "--exe", exe, "--disc", disc,
+             "--work", os.path.join(ROOT, "build", "glitch-pictures")])
+    if p.returncode:
+        fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
+        return "glitch pictures: " + ("; ".join(fails) if fails else "glitch_pictures.py failed: see ci.log")
     p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "held_timing.py"), "--exe", exe, "--disc", disc,
              "--work", os.path.join(ROOT, "build", "held-timing")])
     if p.returncode:
@@ -980,6 +1190,144 @@ def fight_check(exe, disc, work):
     return None
 
 
+def draw_check(exe, disc, work):
+    """The game never depends on the picture (tools/scripts/drawcheck.py,
+    #14): the fighting route into A1 and D1, drawn offscreen at 4:3 and at
+    21:9 with interpolation and MSAA 4x, must give the same state hashes
+    and the same node alpha (what the game reads of the draw) every frame.
+    About 15 s on the PC, 50 s under WSL."""
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "drawcheck.py"), "--exe", exe, "--disc", disc,
+             "--work", work])
+    if p.returncode:
+        fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
+        return "drawn picture: " + ("; ".join(fails) if fails else "drawcheck.py failed: see ci.log")
+    return None
+
+
+def launcher_of(exe):
+    """The launcher built with exe: beside it, or on Windows (--all-hosts)
+    in the build folder over the configuration's."""
+    if os.name == "nt":
+        return os.path.join(os.path.dirname(os.path.dirname(exe)), "gdl-launcher.exe")
+    return os.path.join(os.path.dirname(exe), "gdl-launcher")
+
+
+def hd_check(exe, launcher, disc, work):
+    """HD texture packs (tools/scripts/hdpack_check.py, docs/screen-tour.md
+    "HD packs"): eight of A1's textures made into a Classic and a Detailed
+    pack with this build's launcher (the upscaler fetched once into
+    upscaler_check.py's cache), a copy of the Detailed one with its style
+    cleared reading as Classic, as packs made before styles do; the game
+    with each draws all eight from it, the same words as with none, and
+    A1 behind the pause menu changed. About 10 s on the Mac. With a cache
+    already there, the packs are built from a copy of it with a release
+    model deleted, which the build must fetch back (from a local zip)."""
+    sys.path.insert(0, os.path.join(ROOT, "tools", "scripts"))
+    import upscaler_check
+    if not os.path.isfile(launcher):
+        return "HD packs: no launcher at %s" % launcher
+    upscaler, env = upscaler_check.default_dir(), None
+    cache = upscaler
+    if os.path.isdir(os.path.join(cache, "models")) and not upscaler_check.missing_models(cache):
+        # The pack build with a release model gone from its upscaler folder
+        # (a cleanup took two from the PC's once): the launcher fetches the
+        # release zip again and goes on. A copy of the cache, the model
+        # deleted, and a zip made from the cache in the release's layout
+        # (GDL_UPSCALER_ZIP, file://), so no network is needed.
+        upscaler = work + "-upscaler"  # hdpack_check empties work
+        shutil.rmtree(upscaler, ignore_errors=True)
+        shutil.copytree(cache, upscaler)
+        gone = "realesrgan-x4plus"
+        for e in (".param", ".bin"):
+            os.remove(os.path.join(upscaler, "models", gone + e))
+        fixture = work + "-upscaler.zip"
+        import zipfile
+        carried = ("ultrasharp-4x", "pbrify-span-4x")
+        with zipfile.ZipFile(fixture, "w", zipfile.ZIP_STORED) as z:
+            for base, _, files in os.walk(cache):
+                for n in files:
+                    rel = os.path.relpath(os.path.join(base, n), cache).replace(os.sep, "/")
+                    if rel.endswith((".zip", ".log")) or rel.startswith(tuple("models/" + c for c in carried)):
+                        continue
+                    z.write(os.path.join(base, n), rel)
+        env = dict(os.environ, GDL_UPSCALER_ZIP="file:///" + os.path.abspath(fixture).replace(os.sep, "/").lstrip("/"))
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "hdpack_check.py"), "--exe", exe, "--launcher",
+             launcher, "--disc", disc, "--upscaler", upscaler, "--work", work], env=env)
+    if p.returncode:
+        fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
+        return "HD packs: " + ("; ".join(fails) if fails else "hdpack_check.py failed: see ci.log")
+    if upscaler != cache:
+        if upscaler_check.missing_models(upscaler):
+            return "HD packs: the launcher didn't fetch %s back into the upscaler folder" % gone
+        log("HD packs: %s deleted from a copy of the upscaler, fetched back by the build" % gone)
+    return None
+
+
+def dropin_check(exe, disc, work):
+    """Online drop-in (tools/scripts/dropin_check.py, docs/screen-tour.md
+    "Drop-in"): a third console joining a LAN game 30 s in, as player 3,
+    catching up and playing on with the same state hashes and the host's
+    screens; then a dropped player taking its seat back online
+    (net_reclaim.py) through a gdl-relay built here from server/ with Go,
+    skipped where there's no Go. About 90 s."""
+    os.makedirs(work, exist_ok=True)
+    cmd = [sys.executable, os.path.join(ROOT, "tools", "scripts", "dropin_check.py"), "--exe", exe, "--disc", disc]
+    go = find_go()
+    if go:
+        relay = os.path.join(work, "gdl-relay" + (".exe" if WINDOWS else ""))
+        if run([go, "build", "-o", relay, "."], cwd=os.path.join(ROOT, "server")).returncode:
+            return "drop-in: go build of the relay failed"
+        cmd += ["--relay", relay]
+    else:
+        log("drop-in: no Go toolchain, the seat reclaim skipped")
+    p = run(cmd)
+    if p.returncode:
+        fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
+        return "drop-in: " + ("; ".join(fails) if fails else "dropin_check.py failed: see ci.log")
+    return None
+
+
+def feature_check(exe, disc, work):
+    """0.9.9's player improvements in the real game (tools/scripts/feature_check.py,
+    docs/screen-tour.md "The new-player and settings checks"): the Controls page before the
+    first Play, Restart now after a changed Frame Rate, stats bought in the
+    shop kept when a new class is chosen, and who an online game waits for
+    and who left. About 60 s."""
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "feature_check.py"), "--exe", exe, "--disc", disc,
+             "--work", work])
+    if p.returncode:
+        fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
+        return "player improvements: " + ("; ".join(fails) if fails else "feature_check.py failed: see ci.log")
+    return None
+
+
+def personal_prefs_check(exe, disc, work):
+    """A LAN game's options pages (tools/scripts/personal_prefs_check.py):
+    what one player changes on the Audio and Graphics pages is saved on
+    that player's console only, and the consoles stay in step."""
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "personal_prefs_check.py"), "--exe", exe,
+             "--disc", disc, "--work", work])
+    if p.returncode:
+        return "personal_prefs_check.py failed: %s" % "; ".join(
+            l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL "))
+    return None
+
+
+def desync_check(exe, disc, work):
+    """A forced desync and its report (tools/scripts/desync_check.py,
+    docs/netplay.md "A desync report"): a LAN pair, the joiner spoiled at
+    frame 2,500 with resyncs off; both consoles' dumps carry the session's
+    inputs, the host's log played again gives its state hashes to the
+    split, and a report with the host's dump passes the mock service.
+    About 60 s."""
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "desync_check.py"), "--exe", exe, "--disc", disc,
+             "--work", work])
+    if p.returncode or "PASS" not in (p.stdout or ""):
+        fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
+        return "desync: " + ("; ".join(fails) if fails else "desync_check.py failed: see ci.log")
+    return None
+
+
 def gamecheck_check(exe, work, env):
     """The game's real rules with damage on (tools/scripts/gamecheck.py,
     docs/statehash.md, "Real rules"): every other state check sets
@@ -987,7 +1335,7 @@ def gamecheck_check(exe, work, env):
     (enemies attack, hit and hurt player 1, who dies and is put back in
     play), one fighting (the player's blows land, enemies hit back), one
     walking to a gem (the pickups count and the crystals go up), whose
-    save, and one in v0.9.5's format, the game reads back after a
+    save, and every released version's, the game reads back after a
     relaunch. Then the check's own check: with GDL_NO_DAMAGE=1, idle and
     fight must fail on player 1's damage. About 6 s on the Mac."""
     script = os.path.join(ROOT, "tools", "scripts", "gamecheck.py")
@@ -1086,9 +1434,7 @@ def step_android():
     without the Android SDK's emulator."""
     if not MAC:
         return "skipped (macOS only)"
-    sdk = next((d for d in (os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"),
-                            os.path.expanduser("~/Library/Android/sdk"), "/opt/homebrew/share/android-commandlinetools")
-                if d and os.path.isfile(os.path.join(d, "emulator", "emulator"))), None)
+    sdk = find_android_sdk()
     if not sdk:
         return "skipped (no Android SDK with the emulator; docs/android.md)"
     scripts = os.path.join(ROOT, "tools", "scripts")
@@ -1281,6 +1627,11 @@ def livecopy_check(exe, disc, work):
              "--work", work])
     if p.returncode or "PASS" not in (p.stdout or ""):
         return "livecopy: an image put into another run didn't play on as the source (see ci.log)"
+    # A copy made while sounds wait to play, which a level's end waits for.
+    p = run([sys.executable, os.path.join(scripts, "livecopy_check.py"), "--queue", "--exe", exe, "--disc", disc,
+             "--work", work + "-queue"])
+    if p.returncode or "PASS" not in (p.stdout or ""):
+        return "livecopy: a copy made while sounds waited to play didn't play on as the source (see ci.log)"
     # Both consoles' digests at frame 2,400, before the spoil: two
     # processes, each with its own heap and ASLR, must make the same image
     # (the host-pointer audit, docs/livecopy.md "Host pointers").
@@ -1310,6 +1661,9 @@ def livecopy_check(exe, disc, work):
         return "livecopy: after the copy the joiner's state differs from the host's (frame %s)" % (
             bad[0] if bad else "none compared")
     log("livecopy: copied at frame %s, then %d state hashes the host's" % (m.group(1), len(after)))
+    why = copy_all_check(exe, disc)
+    if why:
+        return why
     names = os.path.join(os.path.dirname(os.path.abspath(exe)), "gdl.canon.names")
     if not all(os.path.isfile(d) for d in dig.values()):
         return "livecopy: the LAN pair wrote no digests at frame 2,400 (%s)" % lan
@@ -1319,6 +1673,30 @@ def livecopy_check(exe, disc, work):
         return ("livecopy: the host's and the joiner's digests differ at frame 2,400: a host pointer no target "
                 "covers, or a word that differs between processes (canon_digest_diff in ci.log)")
     return digest_check(exe, disc, os.path.join(work, "digests")) or tail_check(exe, disc, os.path.join(work, "tails"))
+
+
+def copy_all_check(exe, disc):
+    """The host's own game spoiled with two joiners: both differ from it,
+    and the host adds the second to a copy it has already named to both.
+    Both must get it (the second once never heard it was a target, and the
+    game stood still for 60 s, then regrouped)."""
+    spoil = "GDL_ROLLBACK_CK=0,GDL_CANON_SPOIL=1500"
+    run([sys.executable, os.path.join(ROOT, "tools", "scripts", "netrun.py"), "ci-copy-all", "--frames", "2000",
+         "--joiners", "2", "--no-ref", "--exe", exe, "--disc", disc, "--timeout", "200", "--host-extra", spoil,
+         "--join-extra", "GDL_ROLLBACK_CK=0", "--join2-extra", "GDL_ROLLBACK_CK=0"])
+    logs = {}
+    for who in ("host", "join1", "join2"):
+        try:
+            with open(os.path.join(ROOT, "scratch", "runs", "ci-copy-all", who, "gdl.log"), encoding="utf-8",
+                      errors="replace") as f:
+                logs[who] = f.read()
+        except OSError:
+            return "livecopy: the three-console session left no %s log" % who
+    if "the copy is done" not in logs["host"] or not all(
+            "the host's game is in" in logs[w] for w in ("join1", "join2")):
+        return "livecopy: a spoiled host's game didn't reach both joiners (scratch/runs/ci-copy-all)"
+    log("livecopy: a spoiled host's game copied to both joiners")
+    return None
 
 
 def tail_check(exe, disc, work):
@@ -1425,11 +1803,12 @@ def regroup_check(exe, work, env):
     the host's lobby, each restarts, the joiner joins again and both play a
     second game of 600 frames; nobody's save is written."""
     net = os.path.join(ROOT, "tools", "scripts", "netrun.py")
+    runs = os.path.join(ROOT, "scratch", "runs", "ci-regroup")
+    shutil.rmtree(runs, ignore_errors=True)  # a save from an earlier run would be taken for this one's
     run([sys.executable, net, "ci-regroup", "--frames", "3000", "--no-ref", "--exe", exe,
          "--disc", env["GDL_DISC_DIR"], "--timeout", "300",
          "--host-extra", "GDL_NET_THEN=-;GDL_NET_PLAYERS=2;GDL_FRAMES=600",
          "--join-extra", "GDL_NET_SPOIL=2500,GDL_ROLLBACK_CK=0,GDL_NET_COPY_FAIL=1,GDL_NET_THEN=-;GDL_FRAMES=600"])
-    runs = os.path.join(ROOT, "scratch", "runs", "ci-regroup")
     logs = {}
     # The restarted consoles are new processes netrun doesn't wait for:
     # wait for both second games' end.
@@ -1506,7 +1885,17 @@ def chat_check(exe, work, env):
          "--pad", os.path.join(scripts, "net_join_pad.txt")])
     runs = os.path.join(ROOT, "scratch", "runs", "ci-chat")
     check = os.path.join(ROOT, "tools", "scripts", "rollback_check.py")
-    want = ("player 1: Good game", "player 2: Need food!", "player 3: Wait for me")
+    # The joiners start together: on a busy machine the second may be player 2.
+    seats = {}
+    for who in ("join1", "join2"):
+        try:
+            with open(os.path.join(runs, who, "gdl.log"), encoding="utf-8", errors="replace") as f:
+                m = re.search(r"in: this console is player (\d)", f.read())
+        except OSError:
+            m = None
+        seats[who] = m.group(1) if m else "?"
+    want = ("player 1: Good game", "player %s: Need food!" % seats["join1"],
+            "player %s: Wait for me" % seats["join2"])
     for who in ("host", "join1", "join2"):
         try:
             with open(os.path.join(runs, who, "gdl.log"), encoding="utf-8", errors="replace") as f:
@@ -1529,6 +1918,82 @@ def chat_check(exe, work, env):
 
 ROLLBACK_RTT = 100   # ms, the proxy's round trip in the paced session
 
+# What a step wants on its line even when it passes (run_ci prints and
+# clears it).
+NOTES = []
+
+
+def retry_raised(session, runs):
+    """Run rollback_checks' paced two-console session, and once more if its
+    delay was raised mid-run: None, or why it failed. session() gives None
+    for a pass, "raised", or a failure's text.
+
+    A raise means the two consoles waited on each other too long, from a
+    stall on this machine or from a bug, and one run can't tell which. The
+    second run must pass every check at the same limits, and two raises
+    fail. Any other failure (a desync, the consoles' hashes apart) fails at
+    once. A retry is never silent: the step's line says so, and the first
+    run's folder is kept as <runs>-try1 to look into."""
+    why = session()
+    if why != "raised":
+        return why
+    kept = runs + "-try1"
+    shutil.rmtree(kept, ignore_errors=True)
+    shutil.copytree(runs, kept)
+    load = "load average %.1f" % os.getloadavg()[0] if hasattr(os, "getloadavg") else "load average unknown"
+    where = "first run in %s" % "/".join(kept.replace(os.sep, "/").split("/")[-3:])
+    note = "delay raised, ran twice (%s; %s)" % (load, where)
+    log("rollback: the two-console session: " + note)
+    why = session()
+    if why == "raised":
+        return ("rollback: the two-console session raised its delay past rollback's (host), twice (%s; %s)"
+                % (load, where))
+    if why:
+        return "%s (a second run, after the first's delay was raised; %s)" % (why, where)
+    NOTES.append(note)
+    return None
+
+
+def retry_raised_test():
+    """retry_raised on made-up sessions: what failed, or None."""
+    apart = "rollback: the two-console session came apart (host)"
+    # (each run's result, the failure wanted, the runs wanted, noted)
+    cases = (([None], None, 1, False), (["raised", None], None, 2, True), (["raised", "raised"], "twice", 2, False),
+             ([apart], apart, 1, False), (["raised", apart], apart, 2, False))
+    saved = NOTES[:]
+    try:
+        for results, want, runs_wanted, noted in cases:
+            with tempfile.TemporaryDirectory() as tmp:
+                runs, ran = os.path.join(tmp, "ci-rollback"), []
+                # An earlier retry's folder must not pass for this one's.
+                os.makedirs(os.path.join(runs + "-try1", "host"))
+                with open(os.path.join(runs + "-try1", "host", "gdl.log"), "w", encoding="utf-8") as f:
+                    f.write("old")
+
+                def session():
+                    ran.append(1)
+                    os.makedirs(os.path.join(runs, "host"), exist_ok=True)
+                    with open(os.path.join(runs, "host", "gdl.log"), "w", encoding="utf-8") as f:
+                        f.write("run %d" % len(ran))
+                    return results[len(ran) - 1]
+                del NOTES[:]
+                got = retry_raised(session, runs)
+                if (got is None) != (want is None) or (want and want not in got):
+                    return "%s gave %r" % (results, got)
+                if len(ran) != runs_wanted or bool(NOTES) != noted:
+                    return "%s: %d runs, notes %s" % (results, len(ran), NOTES)
+                if noted and not ("delay raised, ran twice" in NOTES[0] and "load average" in NOTES[0]):
+                    return "the note reads %r" % NOTES[0]
+                logs = []
+                for d in (runs + "-try1", runs):
+                    with open(os.path.join(d, "host", "gdl.log"), encoding="utf-8") as f:
+                        logs.append(f.read())
+                if logs != (["run 1", "run 2"] if runs_wanted == 2 else ["old", "run 1"]):
+                    return "%s: the logs kept are %s" % (results, logs)
+    finally:
+        NOTES[:] = saved
+    return None
+
 
 def rollback_checks(exe, work, env):
     """Rollback (src/game/rollback.c, docs/rollback.md), always on in a
@@ -1539,7 +2004,7 @@ def rollback_checks(exe, work, env):
        remote players moving, the particle systems hashed too;
     2. two processes in a LAN session at 100 ms round trip (netrun.py,
        badnet.py), paced, into A1: rollback in the session, frames rolled
-       back, the delay never raised, no desync, the host's and the
+       back, the delay never raised (retry_raised), no desync, the host's and the
        joiner's final hashes the same, and both the one-console
        reference's;
     3. a joiner with the test setting GDL_ROLLBACK=0: refused by name, no
@@ -1617,7 +2082,7 @@ def rollback_checks(exe, work, env):
         # sim settings and free waits (netrun.py): the session's game, frame
         # for frame. netrun.py makes it at the delay the session started
         # with, so a session whose delay was raised mid-run (a loaded
-        # machine) can't match it: that run goes to the retry below instead
+        # machine) can't match it: that run goes to retry_raised instead
         # of failing here. Every other run must match it exactly.
         if not raised:
             for pair in ("host vs ref", "join1 vs ref"):
@@ -1644,26 +2109,9 @@ def rollback_checks(exe, work, env):
                     ROLLBACK_RTT, who, t.group(1) if t else "?")
         return "raised" if raised else None
 
-    # The delay check is the one that needs the machine to keep pace: a
-    # session whose own pings measure far more than the proxy's 100 ms ran
-    # on a starved machine (other builds), so its delay says nothing about
-    # rollback. Such a run is run again once; a correct one never is.
-    for attempt in (1, 2):
-        why = session()
-        if why is None:
-            break
-        if why != "raised":
-            return why
-        with open(os.path.join(runs, "host", "gdl.log"), encoding="utf-8", errors="replace") as f:
-            m = re.search(r"slowest round trip, player \d+'s, (\d+) ms", f.read())
-        rtt = int(m.group(1)) if m else 0
-        if rtt <= 2 * ROLLBACK_RTT:
-            return "rollback: the two-console session raised its delay past rollback's (host)"
-        log("rollback: the session measured %d ms at %d ms (a loaded machine); %s" % (
-            rtt, ROLLBACK_RTT, "running it again" if attempt == 1 else "giving up"))
-    else:
-        return ("rollback: the machine was too loaded for the paced session (its pings measured %d ms "
-                "at %d ms, twice)" % (rtt, ROLLBACK_RTT))
+    why = retry_raised(session, runs)
+    if why:
+        return why
     # 3. A joiner without rollback (GDL_ROLLBACK=0, a test setting): refused
     # by name; a session never falls back to lockstep. No reference: no
     # game starts, so there is no session to compare one with.
@@ -1791,6 +2239,8 @@ def rollback_drop_check(exe, work, env):
         return "rollback drop: the host didn't play on after dropping the joiner"
     if "stop: frame limit" not in text:
         return "rollback drop: the host stopped before its frame limit"
+    if "gdl: net: shown: player 2 lost the connection" not in text:
+        return "rollback drop: the host's screen never said player 2 lost the connection"
     return None
 
 
@@ -2132,6 +2582,47 @@ def step_server():
     return None
 
 
+def step_uninit():
+    """Uninitialised locals that reach the game (issue #14's search,
+    tools/scripts/uninit_check.py): the game built twice with
+    -ftrivial-auto-var-init, =zero and =pattern (build/ci-uninit-zero and
+    -pattern), plays the fight, four players in A1, the level route and
+    two players by each of G1's locked doors; any difference in the state
+    hash or the whole-state digest is a local read before it was set,
+    which MSVC, gcc and clang each leave differently (Windows against
+    Linux, Mac or Switch). gcc 12+ or clang 16+, so the Mac and Linux; the
+    PC's MSVC has no such switch."""
+    if WINDOWS:
+        return "skipped (gcc or clang only)"
+    disc = find_disc()
+    if not disc:
+        return "skipped (no extracted disc)"
+    cmake = find_cmake([])
+    if not cmake:
+        return "no usable cmake (set CMAKE)"
+    gen = ["-G", "Ninja"] if shutil.which("ninja") else []
+    exes = {}
+    for kind in ("zero", "pattern"):
+        out = os.path.join(ROOT, "build", "ci-uninit-" + kind)
+        if run([cmake, "-S", ROOT, "-B", out] + gen + ["-DCMAKE_BUILD_TYPE=" + CONFIG, "-DGDL_GAME_C=ON",
+                "-DGDL_DATA_AT_RUNTIME=ON", "-DGDL_FETCH_SDL2=ON", "-DGDL_FFMPEG=OFF",
+                "-DCMAKE_C_FLAGS=-ftrivial-auto-var-init=" + kind,
+                "-DCMAKE_CXX_FLAGS=-ftrivial-auto-var-init=" + kind,
+                "-DPython3_EXECUTABLE=" + sys.executable] + DECOMP_ARGS).returncode:
+            return "configure failed (%s)" % kind
+        if run([cmake, "--build", out, "--target", "gdl_gen"]).returncode or \
+                run([cmake, "--build", out, "--parallel", "--target", "gdl"]).returncode:
+            return "build failed (%s)" % kind
+        exes[kind] = os.path.join(out, "gdl")
+    p = run([sys.executable, os.path.join(ROOT, "tools", "scripts", "uninit_check.py"), "--zero", exes["zero"],
+             "--pattern", exes["pattern"], "--disc", disc, "--work", os.path.join(ROOT, "build", "ci-uninit")])
+    if p.returncode:
+        fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
+        return "uninit: " + ("; ".join(fails[:3]) if fails else "uninit_check.py failed: see ci.log")
+    shutil.rmtree(os.path.join(ROOT, "build", "ci-uninit"), ignore_errors=True)
+    return None
+
+
 def step_decomp_clean():
     p = run([GIT, "-C", DECOMP, "status", "--porcelain"], env=git_env())
     return "the decomp has changes: " + p.stdout.strip() if p.stdout.strip() else None
@@ -2146,11 +2637,11 @@ def step_decomp_clean():
 # so a new folder is safe until someone adds a rule for it. ALWAYS steps run
 # on every change. --full ignores the map. When in doubt, use ALL.
 STEPS = ("guard", "lint", "unit", "gen", "datarun", "server", "build", "test", "bits",
-         "switch", "pc64", "mac", "state", "interp_pictures", "android", "decomp")
+         "switch", "pc64", "mac", "state", "online", "uninit", "interp_pictures", "android", "decomp")
 ALL = frozenset(STEPS)
 ALWAYS = frozenset({"guard", "lint", "unit", "decomp"})
 PC = frozenset({"build", "test", "bits"})        # the Win32 reference build and its ctest
-GAME = frozenset({"switch", "pc64", "mac", "state", "interp_pictures", "android", "gen", "datarun"})   # the decomp's C as a game
+GAME = frozenset({"switch", "pc64", "mac", "state", "online", "uninit", "interp_pictures", "android", "gen", "datarun"})   # the decomp's C as a game
 
 # Which machine runs a step; a step not listed runs on both. Each machine
 # posts its own status, and merging needs both (tools/ci_contexts.txt), so
@@ -2160,10 +2651,18 @@ GAME = frozenset({"switch", "pc64", "mac", "state", "interp_pictures", "android"
 # --all-hosts either machine runs every step it can (the PC its Switch
 # build and Go tests), whatever this says. "state" runs on the Mac's game
 # build, which the "mac" step makes first.
+# "online" is the part of the Mac's work that can move to a PC: set
+# ONLINE_HOST to "pc" and it runs on pc64's build there. It is in the code,
+# not a setting on a machine, so both machines read the same split from
+# the commit they test and no commit can miss the step. The PC then needs
+# Go and nothing else heavy running (docs/build.md, "Two Windows PCs").
+ONLINE_HOST = "mac"
 STEP_HOSTS = {
     "build": "pc", "test": "pc", "bits": "pc",   # the Win32 reference build
     "pc64": "pc",                                # the Switch's C for 64-bit Windows
     "state": "mac",                              # on build/ci-mac/gdl
+    "online": ONLINE_HOST,                       # on STATE_EXE's build there
+    "uninit": "mac",                             # clang's -ftrivial-auto-var-init
     "switch": "mac",                             # devkitPro's Docker image (colima)
     "server": "mac",                             # Homebrew's Go
     "gen": "mac", "datarun": "mac",
@@ -2174,6 +2673,21 @@ STEP_HOSTS = {
 
 def on_this_host(step):
     return HOST is None or STEP_HOSTS.get(step, HOST) == HOST
+
+
+def split_self_test():
+    """Every step belongs to a machine that can run it, wherever "online"
+    is, and a change that needs "online" also builds the game it runs on.
+    None, or what is wrong."""
+    if set(STEP_HOSTS) - set(STEPS) or set(STEP_HOSTS.values()) - {"pc", "mac"}:
+        return "STEP_HOSTS names an unknown step or machine"
+    for path, wants in [("(any)", ALL)] + PATH_STEPS:
+        if "online" in wants and not {"pc64", "mac"} <= wants:
+            return "PATH_STEPS: %s needs online but not both game builds" % path
+    order = [STEPS.index(s) for s in ("pc64", "mac", "state", "online", "android")]
+    return None if order == sorted(order) else "STEPS: a step runs before the build it needs"
+
+
 PATH_STEPS = [
     # The gate itself, and everything the builds or ctest read.
     ("tools/ci.py", ALL),
@@ -2202,8 +2716,16 @@ PATH_STEPS = [
     ("src/game/win_crash.c", frozenset({"pc64"})),
     ("src/game/mac_crash.c", frozenset({"mac"})),
     ("src/game/android_crash.c", frozenset({"android"})),
+    # Released versions' saves and their check (docs/old-saves.md): ctest only.
+    ("src/platform/tests/old_saves/*", PC | {"mac"}),
     # The Android app's own Java, manifest and Gradle files.
     ("android/*", frozenset({"android"})),
+    # The game layer's unit tests that need none of the decomp's C, and the
+    # files they compile: the Win32 reference build has them too.
+    ("src/game/tests/*", GAME | PC),
+    *[("src/game/%s.c" % f, GAME | PC) for f in (
+        "buttons_menu", "gfx_menu", "menu_fit", "net_screen", "net_title", "netstate", "netstate_track",
+        "quick_chat", "rollback", "rollback_smooth", "run_dir")],
     ("src/game/*", GAME),
     # Everything else (CMake, include/, src/platform, launcher/, which the
     # game's start screen also builds, src/update, the decomp
@@ -2289,6 +2811,8 @@ def main():
                     help="skip the Android APK and its emulator checks")
     ap.add_argument("--all-hosts", action="store_true",
                     help="also run the steps STEP_HOSTS gives the other machine, where this one can")
+    ap.add_argument("--allow-missing", action="store_true",
+                    help="go on without Go, FFmpeg, the disc and the like (never recorded as a pass)")
     ap.add_argument("--full", action="store_true",
                     help="run every step, not only those the changed paths need (PATH_STEPS)")
     args = ap.parse_args()
@@ -2298,7 +2822,8 @@ def main():
 
 
 def run_ci(args):
-    global BUILD
+    global BUILD, ALLOW_MISSING
+    ALLOW_MISSING = args.allow_missing
     if WINDOWS:
         BUILD = os.path.join(ROOT, "build", "ci-" + args.arch)
     if args.functional_c:
@@ -2323,6 +2848,9 @@ def run_ci(args):
             steps.append(("mac", step_mac))
         if not (args.no_pc64 if WINDOWS else args.no_mac) and not args.functional_c:
             steps.append(("state", step_state))
+            steps.append(("online", step_online))
+            if not WINDOWS:
+                steps.append(("uninit", step_uninit))
             steps.append(("interp_pictures", step_interp_pictures))
         if MAC and not args.no_android and not args.functional_c:
             steps.append(("android", step_android))
@@ -2339,6 +2867,11 @@ def run_ci(args):
     log("select: %s; running %s" % (why, " ".join(n for n, _ in steps if n in want)))
     ok = built = True
     t0 = time.time()
+    # A third machine (HOST None) runs what it can, as before.
+    why = tool_check([n for n, _ in steps if n in want]) if HOST else None
+    if why:
+        print("tools   FAIL: " + why, flush=True)
+        ok = False
     for name, fn in steps:
         if name not in want:
             print("%-7s skipped (not affected)" % name)
@@ -2347,12 +2880,14 @@ def run_ci(args):
             print("%-7s skipped" % name)
             continue
         t = time.time()
+        del NOTES[:]
         err = fn()
         took = "%5.0fs" % (time.time() - t)
         if err and err.startswith("skipped"):
             print("%-7s %s %s" % (name, took, err), flush=True)
             continue
-        print("%-7s %s %s" % (name, took, "ok" if err is None else "FAIL: " + err), flush=True)
+        print("%-7s %s %s" % (name, took, ("ok" if err is None else "FAIL: " + err)
+                               + "".join(" [%s]" % n for n in NOTES)), flush=True)
         ok = ok and err is None
         if name == "build":
             built = err is None
@@ -2361,7 +2896,9 @@ def run_ci(args):
           else "FAIL (see build/ci.log; %s)" % total)
     # Only the reference configuration counts as a pass for merging: every
     # step its changes need (PATH_STEPS), or every step with --full.
-    if ok and not args.skip_build and not args.functional_c and args.arch in ("Win32", "host"):
+    if ok and MISSED:
+        print("not recorded as a pass: this run went without " + "; ".join(MISSED))
+    elif ok and not args.skip_build and not args.functional_c and args.arch in ("Win32", "host"):
         print(ci_status.finish(ROOT, start))
     sys.exit(0 if ok else 1)
 

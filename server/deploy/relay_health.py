@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""The relay's health check, on the VM, once a minute (gdl-relay-health.timer).
+"""The relay's health check, on the VM, once a minute (gdl-relay-health.timer),
+in two steps the unit runs one after the other:
 
-Asks the relay on this machine for its counts (gdl-relay -status
-127.0.0.1:47475). After 3 checks in a row without an answer it restarts
-gdl-relay and writes the time to /var/lib/gdl-relay-health/restarts.log.
-Then it posts relay_up (1 or 0), rooms and players to Oracle Monitoring
+--check, as root, with the system's Python and nothing outside its standard
+library: asks the relay on this machine for its counts (gdl-relay -status
+127.0.0.1:47475) and leaves them in /var/lib/gdl-relay-health/counts.json.
+After 3 checks in a row without an answer it restarts gdl-relay and writes
+the time to restarts.log there.
+
+--post, as a user of its own that can change nothing on the VM, with the oci
+package: posts relay_up (1 or 0), rooms and players to Oracle Monitoring
 (namespace gdl_relay), signed as the instance (an instance principal: the
 dynamic group and policy setup_alerts.py makes), so the alarm there can
 mail when the relay is down or the VM stops posting. Posting failing never
@@ -22,6 +27,7 @@ RELAY = "/opt/gdl-online/gdl-relay"
 STATE = "/var/lib/gdl-relay-health"
 FAILS = os.path.join(STATE, "fails")
 RESTARTS = os.path.join(STATE, "restarts.log")
+COUNTS = os.path.join(STATE, "counts.json")
 RESTART_AFTER = 3
 NAMESPACE = "gdl_relay"
 
@@ -79,7 +85,7 @@ def post(up, rooms, players):
         raise RuntimeError("%d metrics refused" % r.data.failed_metrics_count)
 
 
-def main():
+def check_step():
     os.makedirs(STATE, exist_ok=True)
     up, rooms, players = check()
     fails = 0 if up else read_fails() + 1
@@ -92,11 +98,27 @@ def main():
     elif not up:
         print("gdl-relay-health: no answer (%d in a row)" % fails, flush=True)
     write_fails(fails)
-    if "--no-post" not in sys.argv:
-        try:
-            post(up, rooms, players)
-        except Exception as e:  # noqa: BLE001 - the check goes on without Monitoring
-            print("gdl-relay-health: posting to Monitoring: %s" % str(e).splitlines()[0][:200], flush=True)
+    with open(COUNTS + ".tmp", "w") as f:
+        json.dump({"up": up, "rooms": rooms, "players": players}, f)
+    os.chmod(COUNTS + ".tmp", 0o644)    # --post reads it as another user
+    os.replace(COUNTS + ".tmp", COUNTS)
+
+
+def post_step():
+    try:
+        with open(COUNTS) as f:
+            c = json.load(f)
+        post(bool(c["up"]), int(c["rooms"]), int(c["players"]))
+    except Exception as e:  # noqa: BLE001 - the check goes on without Monitoring
+        print("gdl-relay-health: posting to Monitoring: %s" % ((str(e).splitlines() or [""])[0] or
+                                                               type(e).__name__)[:200], flush=True)
+
+
+def main():
+    args = sys.argv[1:]
+    if args not in (["--check"], ["--post"]):
+        sys.exit("relay_health: --check or --post")
+    (check_step if args == ["--check"] else post_step)()
     return 0
 
 

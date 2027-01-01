@@ -20,6 +20,7 @@ static const D3DVIEWPORT8 *cur_vp(void);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
@@ -107,6 +108,7 @@ static struct {
         GLsync fence[4];
         int quarter;
     } ring[2];
+    GLsync gpu_frame; /* gdl_glb_gpu_frame's: the last frame's GPU work */
 } B;
 
 int gdl_glb_program_count;
@@ -432,11 +434,48 @@ static void destroy_prog(void *p, void *user)
 
 static void overlay_free(void);
 
+/* A frame end while frames keep coming late (platform.c), on the render
+ * thread: waits until the GPU is done with the frame before, and marks this
+ * one. One frame of it at most is ever outstanding. */
+void gdl_glb_gpu_frame(void)
+{
+    if (!B.ready)
+        return;
+    if (B.gpu_frame) {
+        GLF(ClientWaitSync)(B.gpu_frame, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+        GLF(DeleteSync)(B.gpu_frame);
+    }
+    B.gpu_frame = GLF(FenceSync)(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+}
+
+/* Whether the GPU is done with the frame gdl_glb_gpu_frame marked, waiting
+ * until then or for us microseconds. Asked over and over: nouveau's wait
+ * goes on past its timeout until the GPU is done. */
+int gdl_glb_gpu_done(uint64_t us)
+{
+    uint64_t t0 = gdl_clock_us();
+
+    if (!B.ready || !B.gpu_frame)
+        return 0;
+    for (;;) {
+        GLenum r = GLF(ClientWaitSync)(B.gpu_frame, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+        if (r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED)
+            return 1;
+        if (r != GL_TIMEOUT_EXPIRED || gdl_clock_us() - t0 >= us)
+            return 0;
+        gdl_sleep_us(200);
+    }
+}
+
 static void glb_device_shutdown_body(void)
 {
     if (!B.ready)
         return;
     gdl_glb_flush();
+    if (B.gpu_frame) {
+        GLF(ClientWaitSync)(B.gpu_frame, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+        GLF(DeleteSync)(B.gpu_frame);
+    }
     overlay_free();
     gdl_prog_cache_clear(&B.cache, destroy_prog, NULL);
     GLF(DeleteBuffers)(1, &B.vbo);
@@ -727,7 +766,7 @@ static int d3d_show_notice_body(int width, int height, const uint32_t *rgba, int
     GLF(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     GLF(TexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, bw, bh, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     /* That moved the active unit's binding behind the cache's back. */
-    if (B.gc.unit >= 0 && B.gc.unit < GDL_MAX_STAGES)
+    if (B.gc.unit >= 0 && B.gc.unit < GDL_MAX_STAGES + GDL_TEX0_SLOTS - 1)
         B.gc.tex[B.gc.unit] = (GLuint)-1;
     GLF(BindFramebuffer)(GL_READ_FRAMEBUFFER, fbo);
     GLF(FramebufferTexture2D)(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
@@ -786,6 +825,9 @@ static void frame_gap(void)
     }
 }
 
+/* gdl_vsync_single, for the frame being presented. */
+int gdl_glb_single;
+
 static int present_body(int width, int height)
 {
     int dh, s;
@@ -798,8 +840,9 @@ static int present_body(int width, int height)
         frame_gap();
     if (gdl_interp_on()) {
         /* A frame held at the last frame end and never shown means the
-         * game didn't wait for this one (a load): no frame in between. */
-        int ok = !B.held;
+         * game didn't wait for this one (a load): no frame in between. Nor
+         * in a level that can't keep up with two (timer.c). */
+        int ok = !B.held && !gdl_glb_single;
         B.held = 0;
         if (gdl_interp_frame_end(ok, cur_vp())) {
             int w = B.vw * B.scale, h = B.h * B.scale;
@@ -1107,10 +1150,25 @@ static uint64_t tex_uploads, tex_upload_pixels;
 const char *gdl_nx_path(const char *leaf);
 #endif
 
+/* Android's HdPack.java puts a pack in place as the game runs; elsewhere
+ * the packs are the ones the game starts with. */
+#ifdef __ANDROID__
+#define HD_IMPORTS 1
+#else
+#define HD_IMPORTS 0
+#endif
+
+/* Which file a pack is (all 0: there was none). */
+typedef struct HdFile {
+    uint64_t ino, size, mtime;
+} HdFile;
+
 static struct {
     int tried, off;
     GdlTexPack *pack;
+    HdFile file; /* what was there when the game looked (HD_IMPORTS) */
     int bc7; /* 1 the GPU takes BC7, -1 it doesn't, 0 not tried yet */
+    GLint max_size; /* the GPU's widest texture, 0 unknown */
     unsigned char *buf;
     size_t cap;
     uint32_t *rgba;
@@ -1177,6 +1235,12 @@ static struct {
     uint32_t next;        /* the main thread's next upload number */
 } PFQ;
 
+/* Whether the GPU takes a texture of e's size. */
+static int hd_fits(const GdlTexPackEntry *e)
+{
+    return HD.max_size <= 0 || (e->width <= HD.max_size && e->height <= HD.max_size);
+}
+
 static int hd_pack_read(const GdlTexPackEntry *e, void *buf)
 {
     int r;
@@ -1188,6 +1252,15 @@ static int hd_pack_read(const GdlTexPackEntry *e, void *buf)
     return r;
 }
 
+static int file_there(const char *path)
+{
+    FILE *f = path && *path ? fopen(path, "rb") : NULL;
+
+    if (f)
+        fclose(f);
+    return f != NULL;
+}
+
 static int hd_try(const char *path)
 {
     if (!path || !*path)
@@ -1196,6 +1269,14 @@ static int hd_try(const char *path)
     if (HD.pack) {
         const GdlTexPackHeader *h = gdl_texpack_header(HD.pack);
         printf("gdl: hd textures: %s (%u textures, %ux)\n", path, (unsigned)h->count, (unsigned)h->scale);
+        if (gdl_texpack_left_out(HD.pack))
+            printf("gdl: hd textures: %u more in it are damaged and left out: build or copy the pack again\n",
+                   (unsigned)gdl_texpack_left_out(HD.pack));
+        GLF(GetIntegerv)(GL_MAX_TEXTURE_SIZE, &HD.max_size);
+    } else if (file_there(path)) {
+        printf("gdl: hd textures: %s can't be used: it's cut short, damaged or not a texture pack of this "
+               "version. Build or copy it again\n",
+               path);
     }
     return HD.pack != NULL;
 }
@@ -1230,8 +1311,28 @@ static int hd_adb_pack(char *path, size_t size)
 }
 #endif
 
+/* The pack file where the game looks by itself, now. */
+static void hd_file_now(HdFile *f)
+{
+    char path[1024];
+    struct stat st;
+    int there = hd_user_pack(path, sizeof path) && stat(path, &st) == 0;
+
+#ifdef __ANDROID__
+    there = there || (hd_adb_pack(path, sizeof path) && stat(path, &st) == 0);
+#endif
+    memset(f, 0, sizeof *f);
+    if (there) {
+        f->ino = (uint64_t)st.st_ino;
+        f->size = (uint64_t)st.st_size;
+        f->mtime = (uint64_t)st.st_mtime;
+    }
+}
+
 static void hd_open(void)
 {
+    if (HD_IMPORTS)
+        hd_file_now(&HD.file);
     hd_open_body();
     if (HD.pack)
         SDL_AtomicSet(&PFQ.pack, 1);
@@ -1257,8 +1358,8 @@ static void hd_open_body(void)
     if (HD.off)
         return;
     if (v && *v && SDL_strcasecmp(v, "auto") != 0) {
-        if (!hd_try(v))
-            printf("gdl: hd textures: %s is not a texture pack\n", v);
+        if (!hd_try(v) && !file_there(v))
+            printf("gdl: hd textures: there is no %s\n", v);
         return;
     }
     {
@@ -1275,39 +1376,44 @@ static void hd_open_body(void)
 #endif
 }
 
-static int file_there(const char *path)
+/* Whether path is a pack, and a whole one: its header and length only. */
+static int pack_there(const char *path)
 {
-    FILE *f = path && *path ? fopen(path, "rb") : NULL;
+    GdlTexPackHeader h;
+    uint64_t bytes;
 
-    if (f)
-        fclose(f);
-    return f != NULL;
+    return path && *path && gdl_texpack_info(path, &h, &bytes) == 0;
 }
 
 /* Options > Graphics > HD Textures: 1 if there is a pack to turn on or
  * off. The open one; else, where the game hasn't looked (hd_textures =
- * off, or no texture yet), a file where it would. */
+ * off, or no texture yet), a file where it would. 2: a pack put there
+ * since the game looked, for the first time or in place of the open one,
+ * which the next start reads. */
 static int hd_pack_there(void)
 {
     const char *v = gdl_setting("GDL_HD_TEXTURES");
+    int named = v && *v && SDL_strcasecmp(v, "auto") != 0 && SDL_strcasecmp(v, "off") != 0;
     char path[1024];
 
+    if (HD_IMPORTS && HD.tried && !named) {
+        HdFile now;
+        hd_file_now(&now);
+        if (now.size && memcmp(&now, &HD.file, sizeof now) != 0)
+            return 2;
+    }
     if (HD.pack)
         return 1;
-#ifndef __ANDROID__
-    if (HD.tried && !HD.off)
+    if (!HD_IMPORTS && HD.tried && !HD.off)
         return 0;
-#endif
-    /* On Android a pack imported as the game runs (HdPack.java) is there
-     * for the next start. */
-    if (v && *v && SDL_strcasecmp(v, "auto") != 0 && SDL_strcasecmp(v, "off") != 0)
-        return file_there(v);
-    if (hd_user_pack(path, sizeof path) && file_there(path))
+    if (named)
+        return pack_there(v);
+    if (hd_user_pack(path, sizeof path) && pack_there(path))
         return 1;
 #ifdef __ANDROID__
-    return hd_adb_pack(path, sizeof path) && file_there(path);
+    return hd_adb_pack(path, sizeof path) && pack_there(path);
 #elif defined(__SWITCH__)
-    return file_there(gdl_nx_path("/" GDL_TEXPACK_FILE));
+    return pack_there(gdl_nx_path("/" GDL_TEXPACK_FILE));
 #else
     return 0;
 #endif
@@ -1409,7 +1515,7 @@ static int hd_upload(GdlTexture *t, const uint32_t *rgba)
         HD.prefetched++;
     } else {
         e = gdl_texpack_find(HD.pack, key);
-        if (!e || e->levels < 1 || e->levels > 16) {
+        if (!e || !hd_fits(e)) {
             HD.missed++;
             return 0;
         }
@@ -2740,7 +2846,7 @@ static int pf_main(void *arg)
                 const GdlTexPackEntry *e;
                 sl->key = gdl_texpack_key(rgba, t->level_w[0], t->level_h[0]);
                 e = gdl_texpack_find(HD.pack, sl->key);
-                if (e && e->levels >= 1 && e->levels <= 16) {
+                if (e && hd_fits(e)) {
                     while ((uint32_t)SDL_AtomicGet(&PFQ.bytes) + e->size > PF_MAX_BYTES &&
                            SDL_AtomicGet(&PFQ.bytes) > 0 && !SDL_AtomicGet(&PFQ.quit))
                         SDL_Delay(1); /* the render thread frees as it uploads */
@@ -3074,6 +3180,7 @@ static struct {
     DWORD ts[GDL_MAX_STAGES][D3DTSS_MAX];
     GdlTexture *tex[GDL_MAX_STAGES];
     const GdlPalette *pal[GDL_MAX_STAGES];
+    GdlOwner owner;
 } RS;
 
 typedef struct RtDrawState {
@@ -3090,6 +3197,8 @@ typedef struct RtDraw {
     unsigned gl_mode;
     int count, nindices, same_as_last, same_but_cull;
     unsigned parts; /* the state's parts that follow (P_*), those that changed */
+    int owner;      /* 0: none, 1: the last sent, 2: it follows the parts */
+    int njoints;    /* and these follow it */
     uint32_t vbytes;
     DWORD cull;
 } RtDraw;
@@ -3163,8 +3272,16 @@ static void rt_draw(void *p)
         memcpy((void *)RS.pal, q + sizeof(RS.tex), sizeof(RS.pal));
         q += P_PAD(sizeof(RS.tex) + sizeof(RS.pal));
     }
+    if (c->owner == 2) {
+        memcpy(&RS.owner, q, sizeof(RS.owner));
+        q += P_PAD(sizeof(RS.owner));
+    }
     RS.rs[D3DRS_CULLMODE] = c->cull;
     memset(&d, 0, sizeof(d));
+    d.owner = c->owner ? &RS.owner : NULL;
+    d.joints = (const GdlJoint *)q;
+    d.njoints = c->njoints;
+    q += P_PAD((size_t)c->njoints * sizeof(GdlJoint));
     d.key = &RS.key;
     d.layout = &RS.layout;
     d.u = &RS.u;
@@ -3212,6 +3329,8 @@ static void post_draw(const GdlDraw *d)
     uint32_t vbytes = d->indices ? d->vertex_bytes : (uint32_t)(stride * (size_t)d->count);
     /* What the render thread was last sent (RS's copy on this side). */
     static RtDrawState sent;
+    static GdlOwner sent_owner;
+    int owner = !d->owner ? 0 : rs_sent && !memcmp(&sent_owner, d->owner, sizeof(sent_owner)) ? 1 : 2;
     int state = !d->same_but_cull || !rs_sent;
     unsigned parts = 0;
     uint32_t n, size;
@@ -3258,7 +3377,8 @@ static void post_draw(const GdlDraw *d)
         parts_draws++;
         parts_sent += parts != 0;
     }
-    n = (uint32_t)sizeof(RtDraw) + parts_bytes(parts) + ((vbytes + 15u) & ~15u) +
+    n = (uint32_t)sizeof(RtDraw) + parts_bytes(parts) + (owner == 2 ? P_PAD(sizeof(GdlOwner)) : 0) +
+        P_PAD((size_t)d->njoints * sizeof(GdlJoint)) + ((vbytes + 15u) & ~15u) +
         (d->indices ? (uint32_t)d->nindices * 4u : 0);
     parts_bytes_sent += parts_bytes(parts);
 
@@ -3275,6 +3395,8 @@ static void post_draw(const GdlDraw *d)
     c->same_as_last = d->same_as_last && rs_sent;
     c->same_but_cull = d->same_but_cull && rs_sent;
     c->parts = parts;
+    c->owner = owner;
+    c->njoints = d->njoints;
     c->vbytes = vbytes;
     c->cull = D3D__RenderState[D3DRS_CULLMODE];
     if (parts & P_KEY) {
@@ -3305,6 +3427,15 @@ static void post_draw(const GdlDraw *d)
         memcpy(q, sent.tex, sizeof(sent.tex));
         memcpy(q + sizeof(sent.tex), (const void *)sent.pal, sizeof(sent.pal));
         q += P_PAD(sizeof(sent.tex) + sizeof(sent.pal));
+    }
+    if (owner == 2) {
+        sent_owner = *d->owner;
+        memcpy(q, &sent_owner, sizeof(sent_owner));
+        q += P_PAD(sizeof(sent_owner));
+    }
+    if (d->njoints) {
+        memcpy(q, d->joints, (size_t)d->njoints * sizeof(GdlJoint));
+        q += P_PAD((size_t)d->njoints * sizeof(GdlJoint));
     }
     memcpy(q, v, vbytes);
     if (d->indices)

@@ -67,26 +67,23 @@ static int save_host_dir(LPCSTR root, const char *dir, char *out, size_t n)
 
 static int write_meta(const char *dir, LPCWSTR name)
 {
-    char path[GDL_PATH_MAX];
+    char path[GDL_PATH_MAX + 16];
     WCHAR text[MAX_GAMENAME + 16];
+    unsigned char bytes[2 * (MAX_GAMENAME + 16)];
     static const WCHAR fmt[] = {'%', 'l', 'c', 'N', 'a', 'm', 'e', '=', '%', 's', '\r', '\n', 0};
     WCHAR clipped[MAX_GAMENAME];
     int len, i;
-    FILE *f;
 
     for (i = 0; i < MAX_GAMENAME - 1 && name[i]; i++)
         clipped[i] = name[i];
     clipped[i] = 0;
     len = wsprintfW(text, fmt, 0xFEFF, clipped);
-    snprintf(path, sizeof(path), "%s/%s", dir, META_NAME);
-    if (!(f = fopen(path, "wb")))
-        return -1;
     for (i = 0; i < len; i++) {
-        fputc(text[i] & 0xFF, f);
-        fputc(text[i] >> 8, f);
+        bytes[2 * i] = (unsigned char)text[i];
+        bytes[2 * i + 1] = (unsigned char)(text[i] >> 8);
     }
-    fclose(f);
-    return 0;
+    gdl_host_join_ci(path, sizeof(path), dir, META_NAME);
+    return gdl_save_put(path, bytes, 2 * (size_t)len);
 }
 
 /* Name= from SaveMeta.xbx (UTF-16LE, optional byte order mark). */
@@ -124,8 +121,9 @@ static int parse_meta(const unsigned char *buf, size_t got, WCHAR *name)
         size_t end = i;
         while (end < n && w[end] != '\r' && w[end] != '\n')
             end++;
-        if (end - i >= 5 && toupper(w[i]) == 'N' && toupper(w[i + 1]) == 'A' &&
-            toupper(w[i + 2]) == 'M' && toupper(w[i + 3]) == 'E' && w[i + 4] == '=') {
+        /* Not toupper: a damaged file's units are past what it takes. */
+        if (end - i >= 5 && (w[i] | 32) == 'n' && (w[i + 1] | 32) == 'a' && (w[i + 2] | 32) == 'm' &&
+            (w[i + 3] | 32) == 'e' && w[i + 4] == '=') {
             size_t k = 0;
             for (i += 5; i < end && k < MAX_GAMENAME - 1; i++)
                 name[k++] = w[i];
@@ -137,6 +135,49 @@ static int parse_meta(const unsigned char *buf, size_t got, WCHAR *name)
     return -1;
 }
 
+/* The game saves a slot by deleting it, making it again and writing its
+ * files. Deleting nothing yet keeps the last save whole and in its place
+ * until the new one is written and takes it over (file.c, commit_save): out
+ * of space, closed or cut off anywhere before that, the player still has
+ * it. A slot is GONE from the delete to the create: the game's lists leave
+ * it out. Then each of its files is FRESH, starting from nothing at its
+ * first write, as in a new folder (XBOX_SaveGauntletPlayer does it all in
+ * one go). */
+#define FRESH_XSV 1
+#define FRESH_META 2
+typedef struct Again {
+    char dir[13];
+    int gone, fresh;
+} Again;
+static Again again[GDL_CHAR_SLOTS];
+
+/* The slot in folder name dir, if it was deleted since the start. */
+static Again *again_of(const char *dir)
+{
+    for (int i = 0; i < GDL_CHAR_SLOTS; i++)
+        if (again[i].dir[0] && SDL_strcasecmp(again[i].dir, dir) == 0)
+            return &again[i];
+    return NULL;
+}
+
+int gdl_save_fresh(const char *host_path)
+{
+    const char *file = strrchr(host_path, '/'), *dir = file;
+    char name[13];
+    Again *g;
+    int bit;
+
+    while (dir && dir > host_path && dir[-1] != '/')
+        dir--;
+    if (!dir || file - dir != 12)
+        return 0;
+    snprintf(name, sizeof(name), "%.12s", dir);
+    bit = gdl_save_is_xsv(host_path) ? FRESH_XSV : SDL_strcasecmp(file + 1, META_NAME) == 0 ? FRESH_META : 0;
+    if (!(g = again_of(name)) || !(g->fresh & bit))
+        return 0;
+    g->fresh &= ~bit;
+    return 1;
+}
 
 DWORD WINAPI XCreateSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName,
                              DWORD dwCreationDisposition, DWORD dwCreateFlags,
@@ -144,6 +185,7 @@ DWORD WINAPI XCreateSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName,
 {
     char dir[13], host[GDL_PATH_MAX], xbox[MAX_PATH];
     int exists;
+    Again *g;
     DWORD result = ERROR_SUCCESS;
 
     (void)dwCreateFlags;
@@ -169,6 +211,16 @@ DWORD WINAPI XCreateSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName,
     if (save_host_dir(lpRootPathName, dir, host, sizeof(host)) != 0)
         return ERROR_PATH_NOT_FOUND;
     exists = gdl_host_is_dir(host);
+    if (exists && (g = again_of(dir)) != NULL && g->gone) {
+        if (dwCreationDisposition == OPEN_EXISTING)
+            return ERROR_PATH_NOT_FOUND;
+        if (dwCreationDisposition < CREATE_NEW || dwCreationDisposition > OPEN_ALWAYS)
+            return ERROR_INVALID_PARAMETER;
+        g->gone = 0;
+        g->fresh = FRESH_XSV | FRESH_META;
+        gdl_xapi_saves_changed();
+        goto path_out;
+    }
     switch (dwCreationDisposition) {
     case CREATE_NEW:
         if (exists)
@@ -199,7 +251,8 @@ path_out:
 
 DWORD WINAPI XDeleteSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName)
 {
-    char dir[13], host[GDL_PATH_MAX], old[GDL_PATH_MAX + 4];
+    char dir[13], host[GDL_PATH_MAX];
+    Again *g;
 
     gdl_xapi_write_barrier();
     if (!root_ok(lpRootPathName) || !lpSaveGameName || !lpSaveGameName[0])
@@ -210,18 +263,19 @@ DWORD WINAPI XDeleteSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName)
         return gdl_store_save_delete(lpRootPathName[0], dir) == 0 ? ERROR_SUCCESS : ERROR_PATH_NOT_FOUND;
     if (save_host_dir(lpRootPathName, dir, host, sizeof(host)) != 0 || !gdl_host_is_dir(host))
         return ERROR_PATH_NOT_FOUND;
-    /* The game saves a slot by deleting it and writing it again, so the
-     * folder is kept as <folder>.old, replacing the one before: a crash
-     * or power loss mid-save leaves the last save there, and the file
-     * module takes its files back when the new ones are missing
-     * (file.c, recover_save). Find never lists it. */
-    snprintf(old, sizeof(old), "%s.old", host);
-    gdl_xapi_saves_changed();
-    if (gdl_host_is_dir(old) && gdl_host_remove_tree(old) != 0)
+    /* Nothing on the disk changes: see `again`. */
+    if ((g = again_of(dir)) != NULL && g->gone)
+        return ERROR_PATH_NOT_FOUND;
+    for (int i = 0; i < GDL_CHAR_SLOTS && !g; i++)
+        if (!again[i].dir[0])
+            g = &again[i];
+    if (!g) /* the game has eight slots */
         return ERROR_ACCESS_DENIED;
-    if (rename(host, old) == 0)
-        return ERROR_SUCCESS;
-    return gdl_host_remove_tree(host) == 0 ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+    snprintf(g->dir, sizeof(g->dir), "%s", dir);
+    g->gone = 1;
+    g->fresh = 0;
+    gdl_xapi_saves_changed();
+    return ERROR_SUCCESS;
 }
 
 /* Finding saves --------------------------------------------------------- */
@@ -261,8 +315,12 @@ typedef struct Names {
 static int collect(const char *name, int is_dir, void *ctx)
 {
     Names *f = ctx;
+    Again *g = again_of(name);
 
-    /* Save folders are 12 hex digits; "<folder>.old" is a backup. */
+    if (g && g->gone)
+        return 0;
+    /* Save folders are 12 hex digits; "<folder>.old" and
+     * "<folder>.removed" are backups. */
     if (is_dir && !strchr(name, '.') && f->count < MAX_SAVES && strlen(name) < sizeof(f->names[0]))
         strcpy(f->names[f->count++], name);
     return 0;
@@ -712,26 +770,12 @@ DWORD WINAPI XCalculateSignatureEnd(HANDLE hCalcSig, PXCALCSIG_SIGNATURE pSignat
 
 /* A session's own saves to the disk (savestore.c) ------------------------- */
 
-/* path from data, crash-safe: written as path.tmp, then put in place with
- * the copy before kept as path.bak (hostfs.c gdl_host_commit). */
 static int put_safe(const char *path, const unsigned char *data, size_t n)
 {
-    char tmp[GDL_PATH_MAX + 8], bak[GDL_PATH_MAX + 8];
-    FILE *f;
-    int ok;
+    int r = gdl_save_put(path, data, n); /* whole or not at all */
 
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    snprintf(bak, sizeof(bak), "%s.bak", path);
-    if (!(f = fopen(tmp, "wb")))
-        return -1;
-    ok = (!n || fwrite(data, 1, n, f) == n);
-    gdl_host_sync(f);
-    if (fclose(f) != 0 || !ok) {
-        remove(tmp);
-        return -1;
-    }
     gdl_xapi_saves_changed();
-    return gdl_host_commit(tmp, path, bak);
+    return r;
 }
 
 int gdl_save_put_real(int slot, const unsigned char *meta, size_t meta_n, const unsigned char *xsv,
@@ -788,12 +832,18 @@ static int bundle_write(void *ctx, const char *user, int slot, const unsigned ch
 static int bundle_remove(void *ctx, const char *user, int slot)
 {
     WCHAR name[2] = {(WCHAR)('0' + slot), 0};
-    DWORD r;
+    char dir[13], host[GDL_PATH_MAX];
+    int r;
 
     (void)ctx;
     (void)user;
-    r = XDeleteSaveGame("U:\\", name);
-    return r == ERROR_SUCCESS || r == ERROR_PATH_NOT_FOUND ? 0 : -1;
+    gdl_xapi_write_barrier();
+    gdl_save_dir_name(name, dir);
+    if (save_host_dir("U:\\", dir, host, sizeof(host)) != 0)
+        return 0;
+    r = gdl_save_remove_slot(host);
+    gdl_xapi_saves_changed();
+    return r;
 }
 
 const GdlSaveIo *gdl_xapi_save_io(void)

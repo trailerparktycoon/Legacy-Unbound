@@ -23,6 +23,7 @@
 #include "texpack_build.h"
 
 #include "gdl_texpack.h"
+#include "gdl_replace.h" /* gdl_replace_close */
 #include "texpack_disc.h"
 #include "third_party/bc7enc.h"
 
@@ -273,22 +274,8 @@ int tp_has_model(const char *dir, const char *model)
 int tp_pack_info(const char *path, int *count, int *scale, uint64_t *bytes)
 {
     GdlTexPackHeader h;
-    FILE *f = fopen(path, "rb");
-    int ok;
 
-    if (!f)
-        return -1;
-    ok = fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, GDL_TEXPACK_MAGIC, 8) &&
-         h.version == GDL_TEXPACK_VERSION;
-#ifdef _WIN32
-    _fseeki64(f, 0, SEEK_END);
-    *bytes = (uint64_t)_ftelli64(f);
-#else
-    fseeko(f, 0, SEEK_END);
-    *bytes = (uint64_t)ftello(f);
-#endif
-    fclose(f);
-    if (!ok)
+    if (gdl_texpack_info(path, &h, bytes) != 0)
         return -1;
     *count = (int)h.count;
     *scale = (int)h.scale;
@@ -298,15 +285,9 @@ int tp_pack_info(const char *path, int *count, int *scale, uint64_t *bytes)
 int tp_pack_style(const char *path)
 {
     GdlTexPackHeader h;
-    FILE *f = fopen(path, "rb");
-    int ok;
+    uint64_t bytes;
 
-    if (!f)
-        return -1;
-    ok = fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, GDL_TEXPACK_MAGIC, 8) &&
-         h.version == GDL_TEXPACK_VERSION;
-    fclose(f);
-    return ok ? (int)(h.flags & TP_STYLE_MASK) : -1;
+    return gdl_texpack_info(path, &h, &bytes) == 0 ? (int)(h.flags & TP_STYLE_MASK) : -1;
 }
 
 /* Writes data to path unless a file of that size and content is there. */
@@ -357,23 +338,59 @@ int tp_replace_file(const char *tmp, const char *path)
 #endif
 }
 
-int tp_copy_file(const char *from, const char *to)
+/* from's bytes in the new file to, on the disk: 0, -1, or 1 when the disk
+ * is full. */
+static int copy_to(const char *from, const char *to)
 {
 #ifdef _WIN32
-    return CopyFileA(from, to, FALSE) ? 0 : -1;
+    if (CopyFileA(from, to, FALSE)) {
+        FILE *f = fopen(to, "rb+");
+        return f ? gdl_replace_close(f) : -1;
+    }
+    return GetLastError() == ERROR_DISK_FULL ? 1 : -1;
 #else
     FILE *in = fopen(from, "rb"), *out = in ? fopen(to, "wb") : NULL;
-    char buf[1 << 16];
+    static char buf[1 << 16];
     size_t n;
-    int ok = in && out;
+    int ok = in && out, full = 0;
+
     while (ok && (n = fread(buf, 1, sizeof buf, in)) > 0)
-        ok = fwrite(buf, 1, n, out) == n;
+        if (fwrite(buf, 1, n, out) != n) {
+            ok = 0;
+            full = errno == ENOSPC;
+        }
+    if (ok && ferror(in))
+        ok = 0;
+    if (out && gdl_replace_close(out) != 0) {
+        full = full || (ok && errno == ENOSPC);
+        ok = 0;
+    }
     if (in)
         fclose(in);
-    if (out && fclose(out) != 0)
-        ok = 0;
-    return ok ? 0 : -1;
+    return ok ? 0 : full ? 1 : -1;
 #endif
+}
+
+/* Beside the file it replaces, then in its place: a copy cut short (a full
+ * card, one pulled out) leaves the one that was there. A card with no room
+ * for both gives the old one's up. */
+int tp_copy_file(const char *from, const char *to)
+{
+    char part[1100];
+    int r;
+
+    snprintf(part, sizeof part, "%s.part", to);
+    r = copy_to(from, part);
+    if (r > 0 && is_file(to)) {
+        remove(part);
+        remove(to);
+        r = copy_to(from, part);
+    }
+    if (r != 0 || tp_replace_file(part, to) != 0) {
+        remove(part);
+        return -1;
+    }
+    return 0;
 }
 
 void tp_find_sd_card(char *out, int n)
@@ -398,7 +415,40 @@ void tp_find_sd_card(char *out, int n)
         }
     }
 #else
-    (void)n;
+    {
+        /* Where a card is mounted: a folder of one of these. */
+        static const char *const at[] = {
+#ifdef __APPLE__
+            "/Volumes",
+#else
+            "/run/media/%s", "/media/%s", "/run/media",
+#endif
+        };
+        const char *user = getenv("USER");
+        char dir[256], path[512], probe[600];
+        size_t i;
+
+        for (i = 0; i < sizeof at / sizeof at[0]; i++) {
+            struct dirent *e;
+            struct stat s;
+            DIR *d;
+            snprintf(dir, sizeof dir, at[i], user && *user ? user : "deck");
+            if (!(d = opendir(dir)))
+                continue;
+            while ((e = readdir(d)) != NULL) {
+                if (e->d_name[0] == '.')
+                    continue;
+                snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+                snprintf(probe, sizeof probe, "%s/switch", path);
+                if (strlen(path) < (size_t)n && stat(probe, &s) == 0 && S_ISDIR(s.st_mode)) {
+                    snprintf(out, (size_t)n, "%s", path);
+                    closedir(d);
+                    return;
+                }
+            }
+            closedir(d);
+        }
+    }
 #endif
 }
 
@@ -535,7 +585,9 @@ int tp_fetch_upscaler(const char *dir, volatile int *cancel, char *err, int errs
     snprintf(zip, sizeof zip, "%s/upscaler.zip", dir);
     snprintf(models, sizeof models, "%s/models", dir);
     snprintf(log, sizeof log, "%s/download.log", dir);
-    if (!tp_upscaler_exe(dir)[0] || !release_complete(dir)) {
+    /* The zip goes once it is unpacked: one still there means that was cut
+     * short, and any file from it may be too. */
+    if (!tp_upscaler_exe(dir)[0] || !release_complete(dir) || is_file(zip)) {
         /* GDL_UPSCALER_ZIP: another place for the zip (tests: a file:// URL). */
         const char *url = getenv("GDL_UPSCALER_ZIP") && getenv("GDL_UPSCALER_ZIP")[0] ? getenv("GDL_UPSCALER_ZIP")
                                                                                        : ESRGAN_ZIP;
@@ -548,16 +600,20 @@ int tp_fetch_upscaler(const char *dir, volatile int *cancel, char *err, int errs
         const char *x[] = {"unzip", "-o", "-q", zip, "-d", dir, NULL};
 #endif
         if (run(a, dir, log, cancel, NULL, NULL) != 0) {
-            snprintf(err, (size_t)errsz, "The upscaler didn't download. Check the internet connection, then try again.");
+            snprintf(err, (size_t)errsz, "The upscaler didn't download. Check the internet connection and the free space on "
+                                         "the disk, then try again.");
             return -1;
         }
         if (run(x, dir, log, cancel, NULL, NULL) != 0 || !tp_upscaler_exe(dir)[0]) {
 #ifdef _WIN32
-            snprintf(err, (size_t)errsz, "The upscaler downloaded but didn't unpack (tar.exe needs Windows 10 or later).");
+            snprintf(err, (size_t)errsz, "The upscaler downloaded but didn't unpack. Free some space on the disk, then "
+                                         "try again (it needs Windows 10 or later).");
 #elif defined(__APPLE__)
-            snprintf(err, (size_t)errsz, "The upscaler downloaded but didn't unpack.");
+            snprintf(err, (size_t)errsz, "The upscaler downloaded but didn't unpack. Free some space on the disk, then "
+                                         "try again.");
 #else
-            snprintf(err, (size_t)errsz, "The upscaler downloaded but didn't unpack (it needs unzip).");
+            snprintf(err, (size_t)errsz, "The upscaler downloaded but didn't unpack. Install unzip if it's missing, free "
+                                         "some space on the disk, then try again.");
 #endif
             return -1;
         }
@@ -573,10 +629,15 @@ int tp_fetch_upscaler(const char *dir, volatile int *cancel, char *err, int errs
         snprintf(url, sizeof url, "%s%s", ULTRASHARP_BASE, ext[i]);
         snprintf(dst, sizeof dst, "%s/ultrasharp-4x%s", models, ext[i]);
         if (!is_file(dst)) {
-            const char *a[] = {curl, "-sSfL", "--retry", "3", "-o", dst, url, NULL};
-            if (run(a, dir, log, cancel, NULL, NULL) != 0) {
-                remove(dst);
-                snprintf(err, (size_t)errsz, "The 4x-UltraSharp model didn't download. Check the internet connection.");
+            /* Its name only once it is whole: a download the launcher was
+             * closed in would pass for the model ever after. */
+            char part[1040];
+            const char *a[] = {curl, "-sSfL", "--retry", "3", "-o", part, url, NULL};
+            snprintf(part, sizeof part, "%s.download", dst);
+            if (run(a, dir, log, cancel, NULL, NULL) != 0 || tp_replace_file(part, dst) != 0) {
+                remove(part);
+                snprintf(err, (size_t)errsz, "The 4x-UltraSharp model didn't download. Check the internet connection and "
+                                             "the free space on the disk, then try again.");
                 return -1;
             }
         }
@@ -799,6 +860,25 @@ static int model_index(Build *b, const char *name)
     return b->nmodels++;
 }
 
+static int prefix_ieq(const char *dir, const char *pre)
+{
+    for (; *pre; pre++, dir++) {
+        char a = *dir == '\\' ? '/' : *dir, c = *pre == '\\' ? '/' : *pre;
+        if (a >= 'a' && a <= 'z') a = (char)(a - 32);
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+        if (a != c)
+            return 0;
+    }
+    return 1;
+}
+
+/* The same folder or key, in any case and with either slash, as choose()
+ * takes them. */
+static int same_what(const char *a, const char *b)
+{
+    return prefix_ieq(a, b) && strlen(a) == strlen(b);
+}
+
 /* The choices file: "<folder>/ <model>" or "<16 hex digits> <model>" per
  * line, # for comments, and "* <model>" for every other texture; the model
  * "original" leaves textures out of the pack. A texture's own line wins over its folder's; the longest folder
@@ -813,7 +893,7 @@ static void add_choice(Build *b, const char *line)
         return;
     /* A later line for the same folder or texture replaces the earlier. */
     for (i = 0; i < b->nch; i++)
-        if (!strcmp(b->ch[i].what, what)) {
+        if (same_what(b->ch[i].what, what)) {
             b->ch[i].model = !strcmp(model, "original") ? -1 : model_index(b, model);
             return;
         }
@@ -849,33 +929,36 @@ static void add_lines(Build *b, const char *p)
     }
 }
 
+FILE *tp_open_choices(const char *path)
+{
+    static const unsigned char mark[3] = {0xEF, 0xBB, 0xBF};
+    unsigned char start[3];
+    FILE *f = fopen(path, "r");
+
+    if (f && (fread(start, 1, sizeof start, f) != sizeof start || memcmp(start, mark, sizeof start) != 0))
+        rewind(f);
+    return f;
+}
+
 /* The shipped picks (choices_base), the style's lines over them, then the
  * file's lines over those. */
 static void load_choices(Build *b)
 {
     FILE *f;
     char line[256];
+    int start = 1; /* a line longer than that comes in parts: only the first can be a pick */
 
     add_lines(b, b->o->choices_base);
     if (b->o->style > 0 && b->o->style < tp_nstyles)
         add_lines(b, tp_styles[b->o->style].lines);
-    if (!b->o->choices || !(f = fopen(b->o->choices, "r")))
+    if (!b->o->choices || !(f = tp_open_choices(b->o->choices)))
         return;
-    while (fgets(line, sizeof line, f))
-        add_choice(b, line);
-    fclose(f);
-}
-
-static int prefix_ieq(const char *dir, const char *pre)
-{
-    for (; *pre; pre++, dir++) {
-        char a = *dir == '\\' ? '/' : *dir, c = *pre == '\\' ? '/' : *pre;
-        if (a >= 'a' && a <= 'z') a = (char)(a - 32);
-        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
-        if (a != c)
-            return 0;
+    while (fgets(line, sizeof line, f)) {
+        if (start)
+            add_choice(b, line);
+        start = strchr(line, '\n') != NULL;
     }
-    return 1;
+    fclose(f);
 }
 
 static int choose(Build *b, uint64_t key, const char *dir)
@@ -895,6 +978,34 @@ static int choose(Build *b, uint64_t key, const char *dir)
         }
     }
     return best;
+}
+
+typedef struct {
+    FILE *f;
+    int ok;
+} PngOut;
+
+static void png_out(void *u, void *data, int n)
+{
+    PngOut *o = (PngOut *)u;
+    if (fwrite(data, 1, (size_t)n, o->f) != (size_t)n)
+        o->ok = 0;
+}
+
+/* w x h RGB to path; 1 when all of it is in the file (stb's own writer
+ * doesn't notice a full disk). */
+static int write_png(const char *path, int w, int h, const unsigned char *px)
+{
+    PngOut o;
+
+    o.ok = 1;
+    if (!(o.f = fopen(path, "wb")))
+        return 0;
+    if (!stbi_write_png_to_func(png_out, &o, w, h, 3, px, w * 3))
+        o.ok = 0;
+    if (fclose(o.f) != 0)
+        o.ok = 0;
+    return o.ok;
 }
 
 /* <work>/<kind>/<model>/<chunk>[/<key>.png]: a chunk's images share one
@@ -919,7 +1030,7 @@ static int write_prep(Build *b, const Tex *t, unsigned char *px, int alpha)
     work_path(b, path, sizeof path, "prep", t->model, t->chunk, alpha, 0);
     tp_mkdirs(path);
     work_path(b, path, sizeof path, "prep", t->model, t->chunk, alpha, t->key);
-    ok = p && stbi_write_png(path, t->w + 2 * PAD, t->h + 2 * PAD, 3, p, (t->w + 2 * PAD) * 3);
+    ok = p && write_png(path, t->w + 2 * PAD, t->h + 2 * PAD, p);
     free(p);
     return ok;
 }
@@ -974,7 +1085,7 @@ static int write_sheet(Build *b, const Tile *tiles, int n, int pass, int sheet, 
         tp_mkdirs(path);
         sheet_path(b, path, sizeof path, "prep", t->model, t->chunk, pass, sheet);
     }
-    ok = stbi_write_png(path, sw, sh, 3, img, sw * 3);
+    ok = write_png(path, sw, sh, img);
     free(img);
     return ok;
 }
@@ -1102,6 +1213,28 @@ static void up_tick(void *u)
     progress(b);
 }
 
+/* Counts a picture without its end: what a full disk leaves, though the
+ * upscaler says all went well. */
+static void count_cut(void *u, const char *path, uint64_t size)
+{
+    static const unsigned char iend[12] = {0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82};
+    unsigned char b[12];
+    FILE *f = fopen(path, "rb");
+
+    if (!f || size < sizeof b || fseek(f, -(long)sizeof b, SEEK_END) != 0 || fread(b, 1, sizeof b, f) != sizeof b ||
+        memcmp(b, iend, sizeof b) != 0)
+        ++*(int *)u;
+    if (f)
+        fclose(f);
+}
+
+static int cut_pictures(const char *dir)
+{
+    int n = 0;
+    each_file(dir, count_cut, &n, 0);
+    return n;
+}
+
 /* Upscales one chunk: prep/<model>/<chunk> to up/<model>/<chunk>. */
 static int upscale_chunk(Build *b, int m, int c)
 {
@@ -1123,8 +1256,9 @@ static int upscale_chunk(Build *b, int m, int c)
     tp_mkdirs(out);
     snprintf(b->watch_dir, sizeof b->watch_dir, "%s", out);
     code = run(argv, b->o->upscaler_dir, log, &b->stop, up_tick, b);
-    if (code != 0 && !b->stop) {
-        /* A card short of memory may manage with its own default. */
+    if (!b->stop && (code != 0 || cut_pictures(out))) {
+        /* A card short of memory may manage with its own default, and a disk
+         * that was full may have room again (the chunk before is gone). */
         argv[11] = NULL;
         code = run(argv, b->o->upscaler_dir, log, &b->stop, up_tick, b);
     }
@@ -1135,6 +1269,11 @@ static int upscale_chunk(Build *b, int m, int c)
         snprintf(b->pr->err, sizeof b->pr->err,
                  "The upscaler stopped with code %d. It needs a graphics card with Vulkan; its log is %s.", code,
                  log);
+        return -1;
+    }
+    if (cut_pictures(out)) {
+        snprintf(b->pr->err, sizeof b->pr->err,
+                 "The disk filled up while upscaling (%s). Free some space there, then build again.", b->o->work_dir);
         return -1;
     }
     return 0;
@@ -1389,11 +1528,14 @@ static int open_pack(Build *b, char *tmp, size_t n)
         return -1;
     }
     memset(&h, 0, sizeof h);
-    fwrite(&h, sizeof h, 1, b->out);
+    if (fwrite(&h, sizeof h, 1, b->out) != 1)
+        b->failed = 1;
     b->offset = sizeof h;
     b->lock = SDL_CreateMutex();
     return 0;
 }
+
+#define PACK_DISK_FULL "Writing the pack failed: is the disk full? Free some space, then build again."
 
 /* Writes the index and the header, and puts the pack in place. */
 static int close_pack(Build *b, const char *tmp, int ok, int scale, uint32_t flags)
@@ -1410,7 +1552,7 @@ static int close_pack(Build *b, const char *tmp, int ok, int scale, uint32_t fla
             return 1;
         if (!b->pr->err[0])
             snprintf(b->pr->err, sizeof b->pr->err,
-                     b->failed ? "Writing the pack failed: is the disk full?" : "No texture came out of the upscaler.");
+                     b->failed ? PACK_DISK_FULL : "No texture came out of the upscaler.");
         return -1;
     }
     qsort(b->entries, (size_t)b->nentries, sizeof(GdlTexPackEntry), cmp_entry);
@@ -1421,19 +1563,19 @@ static int close_pack(Build *b, const char *tmp, int ok, int scale, uint32_t fla
     h.scale = (uint32_t)scale;
     h.flags = flags; /* the style (TP_STYLE_MASK); 0, Classic, in older packs */
     h.index_offset = b->offset;
-    if (fwrite(b->entries, sizeof(GdlTexPackEntry), (size_t)b->nentries, b->out) != (size_t)b->nentries ||
-        fseek(b->out, 0, SEEK_SET) != 0 || fwrite(&h, sizeof h, 1, b->out) != 1 || fclose(b->out) != 0) {
+    /* On the disk before it takes the old pack's place: a power cut soon
+     * after must not leave neither. */
+    ok = fwrite(b->entries, sizeof(GdlTexPackEntry), (size_t)b->nentries, b->out) == (size_t)b->nentries &&
+         fseek(b->out, 0, SEEK_SET) == 0 && fwrite(&h, sizeof h, 1, b->out) == 1;
+    if (gdl_replace_close(b->out) != 0 || !ok) {
         remove(tmp);
-        snprintf(b->pr->err, sizeof b->pr->err, "Writing the pack failed: is the disk full?");
+        snprintf(b->pr->err, sizeof b->pr->err, PACK_DISK_FULL);
         return -1;
     }
-#ifdef _WIN32
-    if (!MoveFileExA(tmp, b->o->out_path, MOVEFILE_REPLACE_EXISTING)) {
-#else
-    if (rename(tmp, b->o->out_path) != 0) {
-#endif
+    if (tp_replace_file(tmp, b->o->out_path) != 0) {
         remove(tmp);
-        snprintf(b->pr->err, sizeof b->pr->err, "Couldn't replace %s: is the game running?", b->o->out_path);
+        snprintf(b->pr->err, sizeof b->pr->err, "Couldn't replace %s. Close the game, then build again.",
+                 b->o->out_path);
         return -1;
     }
     b->pr->textures = b->nentries;
@@ -1447,23 +1589,31 @@ static int close_pack(Build *b, const char *tmp, int ok, int scale, uint32_t fla
 static int derive(Build *b, const char *from)
 {
     GdlTexPack *src = gdl_texpack_open(from);
-    const GdlTexPackHeader *sh;
+    const GdlTexPackHeader *sh = NULL;
     char tmp[1100];
     unsigned char *buf = NULL;
     size_t cap = 0;
     uint32_t i;
     int drop = 0, r = 0;
 
-    if (!src)
+    if (src) {
+        sh = gdl_texpack_header(src);
+        while (drop < 8 && (uint32_t)b->o->scale << drop < sh->scale)
+            drop++;
+    }
+    if (!src || gdl_texpack_left_out(src) || (uint32_t)b->o->scale << drop != sh->scale) {
+        /* A smaller pack from what is left of it would lack textures too. */
+        snprintf(b->pr->err, sizeof b->pr->err, "%s is damaged or isn't a pack. Build it again, then this one.", from);
+        gdl_texpack_close(src);
         return -1;
-    sh = gdl_texpack_header(src);
-    for (i = (uint32_t)b->o->scale; i < sh->scale; i *= 2)
-        drop++;
-    if ((uint32_t)b->o->scale << drop != sh->scale || open_pack(b, tmp, sizeof tmp) != 0) {
+    }
+    if (open_pack(b, tmp, sizeof tmp) != 0) {
         gdl_texpack_close(src);
         return -1;
     }
     b->entries = (GdlTexPackEntry *)calloc(sh->count + 1, sizeof(GdlTexPackEntry));
+    if (!b->entries)
+        r = -1;
     b->pr->stage = TP_PACKING;
     b->pr->total = (int)sh->count;
     for (i = 0; i < sh->count && b->entries && !b->pr->cancel; i++) {
@@ -1475,12 +1625,15 @@ static int derive(Build *b, const char *from)
             continue;
         if (e->size > cap) {
             unsigned char *nb = (unsigned char *)realloc(buf, e->size);
-            if (!nb)
+            if (!nb) {
+                r = -1;
                 break;
+            }
             buf = nb;
             cap = e->size;
         }
         if (gdl_texpack_read(src, e, buf) != 0) {
+            snprintf(b->pr->err, sizeof b->pr->err, "Couldn't read all of %s. Build it again, then this one.", from);
             r = -1;
             break;
         }
@@ -1491,6 +1644,8 @@ static int derive(Build *b, const char *from)
             w = w > 1 ? w / 2 : 1;
             h = h > 1 ? h / 2 : 1;
         }
+        if (e->size <= skip) /* cut short, in a damaged pack: the game shows its own there */
+            continue;
         ne = *e;
         ne.width = (uint16_t)w;
         ne.height = (uint16_t)h;
@@ -1507,6 +1662,8 @@ static int derive(Build *b, const char *from)
         /* The smaller pack keeps the bigger one's style. */
         uint32_t flags = sh->flags;
         gdl_texpack_close(src);
+        if (r != 0 && !b->pr->err[0])
+            snprintf(b->pr->err, sizeof b->pr->err, "Out of memory. Close other programs, then build again.");
         return close_pack(b, tmp, r == 0, b->o->scale, flags);
     }
 }
@@ -1530,7 +1687,7 @@ int tp_write_prep(const char *dir, uint64_t key, const unsigned char *rgba, int 
         tp_mkdirs(path);
         snprintf(path, sizeof path, "%s/%s/%016llx.png", dir, s ? "a" : "rgb", (unsigned long long)key);
         p = padded(copy, w, h, !s && opaque, s, PAD);
-        ok = p && stbi_write_png(path, w + 2 * PAD, h + 2 * PAD, 3, p, (w + 2 * PAD) * 3);
+        ok = p && write_png(path, w + 2 * PAD, h + 2 * PAD, p);
         free(p);
     }
     free(copy);
@@ -1670,7 +1827,8 @@ int tp_build(const TpBuildOpts *o, TpProgress *pr)
             snprintf(pr->err, sizeof pr->err, "No game textures in %s: is it the US Xbox disc?", o->disc_dir);
             r = -1;
         } else if (b.prep_failed) {
-            snprintf(pr->err, sizeof pr->err, "Couldn't write to %s: is the disk full?", o->work_dir);
+            snprintf(pr->err, sizeof pr->err,
+                     "Couldn't write to %s: is the disk full? Free some space, then build again.", o->work_dir);
             r = -1;
         }
     }
@@ -1683,7 +1841,7 @@ int tp_build(const TpBuildOpts *o, TpProgress *pr)
         pr->done = 0;
         if (!b.todo || !b.entries || open_pack(&b, tmp, sizeof tmp) != 0) {
             if (!pr->err[0])
-                snprintf(pr->err, sizeof pr->err, "Out of memory.");
+                snprintf(pr->err, sizeof pr->err, "Out of memory. Close other programs, then build again.");
             r = -1;
         } else {
             /* Chunk k+1 upscales on the GPU while chunk k is cut up and

@@ -1,6 +1,8 @@
 /* Problem reports (gdl_report.h, docs/report.md): what goes in, the
  * redaction, the .lur bundle, the saved copy and the issue form's link. */
 #include "gdl_report.h"
+#include "gdl_replace.h"
+#include "gdl_sync.h"
 #include "gdl_update.h"
 
 #include <ctype.h>
@@ -27,6 +29,8 @@
 #define FILE_MAX (512u << 10)
 #define TOTAL_MAX (6u << 20)
 #define PACKED_MAX ((2u << 20) - (64u << 10))
+/* The most read of one file: what is hidden in it can make it shorter. */
+#define READ_MAX (8u << 20)
 
 /* ---- the header ---- */
 
@@ -102,6 +106,19 @@ static void copy_line(char *dst, size_t n, const char *src)
     dst[k] = 0;
 }
 
+#ifdef _WIN32
+/* s, in the system's code page, in UTF-8: "" when it is the same. */
+static void utf8_of(const char *s, char *out, size_t n)
+{
+    wchar_t w[600];
+
+    out[0] = 0;
+    if (!MultiByteToWideChar(CP_ACP, 0, s, -1, w, 600) ||
+        !WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)n, NULL, NULL) || strcmp(s, out) == 0)
+        out[0] = 0;
+}
+#endif
+
 void gdl_report_init(GdlReport *r, const char *version, const char *gpu)
 {
     const char *home, *user;
@@ -127,6 +144,12 @@ void gdl_report_init(GdlReport *r, const char *version, const char *gpu)
         snprintf(r->home, sizeof r->home, "%s", home);
     if (user && strlen(user) < sizeof r->user)
         snprintf(r->user, sizeof r->user, "%s", user);
+#ifdef _WIN32
+    /* The environment's are in the system's code page; SDL and the log
+     * write paths in UTF-8. A name in plain ASCII is the same in both. */
+    utf8_of(r->home, r->home8, sizeof r->home8);
+    utf8_of(r->user, r->user8, sizeof r->user8);
+#endif
 }
 
 void gdl_report_free(GdlReport *r)
@@ -175,11 +198,58 @@ int gdl_report_name_allowed(const char *name)
     return 0;
 }
 
+typedef struct Buf {
+    char *p;
+    size_t n, cap;
+    int failed;
+} Buf;
+
+static void buf_add(Buf *b, const void *data, size_t n)
+{
+    if (b->failed)
+        return;
+    if (b->n + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap : 4096;
+        char *nb;
+        while (cap < b->n + n + 1)
+            cap *= 2;
+        nb = (char *)realloc(b->p, cap);
+        if (!nb) {
+            b->failed = 1;
+            return;
+        }
+        b->p = nb;
+        b->cap = cap;
+    }
+    memcpy(b->p + b->n, data, n);
+    b->n += n;
+    b->p[b->n] = 0;
+}
+
+static void buf_str(Buf *b, const char *s)
+{
+    buf_add(b, s, strlen(s));
+}
+
 /* ---- redaction ---- */
 
 static int word_char(unsigned char c)
 {
     return isalnum(c) || c == '_' || c >= 0x80;
+}
+
+static int slash(char c)
+{
+    return c == '/' || c == '\\';
+}
+
+/* s[i..n) starts with this, in any case. */
+static int starts(const char *s, size_t n, size_t i, const char *with)
+{
+    for (; *with; with++, i++)
+        if (i >= n || tolower((unsigned char)s[i]) != *with)
+            return 0;
+    return 1;
 }
 
 static int all_hex(const char *s)
@@ -196,45 +266,69 @@ static int all_hex(const char *s)
 #define FOLD(c) ((unsigned char)(c))
 #endif
 
-/* How long home is at s (either slash matching either), or 0. */
+/* Past a few slashes in a row ("C:\\\\Users" in quoted text). */
+static size_t past_slashes(const char *s, size_t n, size_t i)
+{
+    for (int k = 0; k < 8 && i < n && slash(s[i]); k++)
+        i++;
+    return i;
+}
+
+/* How long home is at s (any slashes matching any), or 0. */
 static size_t home_at(const char *s, size_t left, const char *home, size_t hn)
 {
-    size_t i;
+    size_t i = 0, j = 0;
 
-    if (hn == 0 || left < hn)
+    if (hn == 0)
         return 0;
-    for (i = 0; i < hn; i++) {
-        char a = s[i], b = home[i];
-        if ((a == '/' || a == '\\') && (b == '/' || b == '\\'))
-            continue;
-        if (FOLD(a) != FOLD(b))
+    while (j < hn) {
+        if (i >= left)
             return 0;
+        if (slash(home[j])) {
+            if (!slash(s[i]))
+                return 0;
+            i = past_slashes(s, left, i);
+            j = past_slashes(home, hn, j);
+            continue;
+        }
+        if (FOLD(s[i]) != FOLD(home[j]))
+            return 0;
+        i++;
+        j++;
     }
     /* The whole folder, not the start of a longer name. */
     if (i < left && word_char((unsigned char)s[i]))
         return 0;
-    return hn;
+    return i;
 }
 
 /* The length of the inputs block starting at s[i] (a line's start, its
- * BEGIN line through its END line's newline), or 0. */
+ * BEGIN line through its END line's newline), or 0. Only what
+ * report_inputs.c writes: a gzip member in base64, 76 a line. Anything
+ * else between the two lines is text, and redacted as text. */
 static size_t inputs_block(const char *s, size_t n, size_t i)
 {
-    static const char begin[] = GDL_REPORT_INPUTS_BEGIN "\n", end[] = "\n" GDL_REPORT_INPUTS_END;
-    size_t bl = sizeof begin - 1, el = sizeof end - 1;
+    static const char begin[] = GDL_REPORT_INPUTS_BEGIN "\n", end[] = GDL_REPORT_INPUTS_END;
+    size_t bl = sizeof begin - 1, el = sizeof end - 1, j = i + bl, line = 76;
 
-    if ((i && s[i - 1] != '\n') || n - i < bl || memcmp(s + i, begin, bl) != 0)
+    if ((i && s[i - 1] != '\n') || n - i < bl || memcmp(s + i, begin, bl) != 0 || n - j < 4 ||
+        memcmp(s + j, "H4sI", 4) != 0)
         return 0;
-    for (size_t j = i + bl - 1; j + el <= n; j++)
-        if (s[j] == '\n' && memcmp(s + j, end, el) == 0) {
-            j += el;
-            if (j < n && s[j] == '\r')
-                j++;
-            if (j < n && s[j] == '\n')
-                j++;
-            return j - i;
-        }
-    return 0;
+    while (n - j < el || memcmp(s + j, end, el) != 0) {
+        size_t k = j;
+        while (k < n && k - j < 76 && (isalnum((unsigned char)s[k]) || s[k] == '+' || s[k] == '/' || s[k] == '='))
+            k++;
+        if (line != 76 || k == j || k >= n || s[k] != '\n')
+            return 0; /* only the last line is shorter */
+        line = k - j;
+        j = k + 1;
+    }
+    j += el;
+    if (j < n && s[j] == '\r')
+        j++;
+    if (j < n && s[j] == '\n')
+        j++;
+    return j - i;
 }
 
 static const char *find_inputs(const char *s, size_t n, size_t *len)
@@ -243,6 +337,166 @@ static const char *find_inputs(const char *s, size_t n, size_t *len)
         if ((i == 0 || s[i - 1] == '\n') && (*len = inputs_block(s, n, i)) != 0)
             return s + i;
     return NULL;
+}
+
+/* A symbol of a sync key or a code (gdl_sync.h) as it may be typed. */
+static int code_symbol(char c)
+{
+    return ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) && c != 'U' && c != 'u';
+}
+
+/* Past what a key, a code or a token is made of. */
+static size_t past_secret(const char *s, size_t n, size_t i)
+{
+    while (i < n && ((unsigned char)s[i] < 0x80) && (isalnum((unsigned char)s[i]) || strchr("-_%~.", s[i])) && s[i])
+        i++;
+    return i;
+}
+
+/* groups of len symbols from s[i], a - or a space between: where they end,
+ * or 0. *digit and *letter: whether one is among them. */
+static size_t groups(const char *s, size_t n, size_t i, int count, int len, int *digit, int *letter)
+{
+    char sep = 0;
+
+    *digit = *letter = 0;
+    for (int g = 0; g < count; g++) {
+        if (g) {
+            if (i >= n || (s[i] != '-' && s[i] != ' ') || (sep && s[i] != sep))
+                return 0;
+            sep = s[i++];
+        }
+        for (int k = 0; k < len; k++, i++) {
+            if (i >= n || !code_symbol(s[i]))
+                return 0;
+            if (isdigit((unsigned char)s[i]))
+                *digit = 1;
+            else
+                *letter = 1;
+        }
+    }
+    return i < n && (word_char((unsigned char)s[i]) || (count > 1 && s[i] == '-')) ? 0 : i;
+}
+
+/* A secret at s[i]: where it ends, with *from its start, or 0. */
+static size_t secret_at(const char *s, size_t n, size_t i, size_t *from)
+{
+    static const char *const tokens[] = {"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"};
+    int digit, letter, fresh = i == 0 || (!word_char((unsigned char)s[i - 1]) && s[i - 1] != '-');
+    size_t j, e;
+
+    /* Cross-save's addresses, as older logs have them: .../v1/key/<key>. */
+    if (slash(s[i])) {
+        static const char *const names[] = {"key", "pair", "sync"};
+        j = past_slashes(s, n, i);
+        if (!starts(s, n, j, "v1") || (e = past_slashes(s, n, j + 2)) == j + 2)
+            return 0;
+        for (size_t k = 0; k < 3; k++)
+            if (starts(s, n, e, names[k])) {
+                j = e + strlen(names[k]);
+                *from = past_slashes(s, n, j);
+                if (*from > j && (e = past_secret(s, n, *from)) > *from)
+                    return e;
+                return 0;
+            }
+        return 0;
+    }
+    /* A name and password in an address. */
+    if (s[i] == ':' && n - i > 3 && s[i + 1] == '/' && s[i + 2] == '/') {
+        for (j = i + 3; j < n && j - i < 300 && (unsigned char)s[j] > ' ' && !strchr("/\\\"'<>@", s[j]); j++)
+            ;
+        *from = i + 3;
+        return j < n && s[j] == '@' && j > *from ? j : 0;
+    }
+    /* gdl.ini's [sync] key, commented out or under any section. */
+    if (i == 0 || s[i - 1] == '\n' || s[i - 1] == '\r') {
+        for (j = i; j < n && j - i < 32 && s[j] != '\n' && s[j] != '\r' && !isalnum((unsigned char)s[j]); j++)
+            ;
+        if (starts(s, n, j, "key")) {
+            for (j += 3; j < n && (s[j] == ' ' || s[j] == '\t'); j++)
+                ;
+            if (j < n && s[j] == '=') {
+                for (j++; j < n && (s[j] == ' ' || s[j] == '\t'); j++)
+                    ;
+                for (e = j; e < n && s[e] != '\n' && s[e] != '\r'; e++)
+                    ;
+                *from = j;
+                if (e > j)
+                    return e;
+            }
+        }
+    }
+    if (!word_char((unsigned char)s[i]))
+        return 0;
+    if (starts(s, n, i, "sync_key")) { /* GDL_SYNC_KEY=... */
+        for (j = i + 8; j < n && j - i < 16 && s[j] && strchr(" \t\"'=:", s[j]); j++)
+            ;
+        *from = j;
+        e = past_secret(s, n, j);
+        return memchr(s + i, '=', j - i) || memchr(s + i, ':', j - i) ? (e > j ? e : 0) : 0;
+    }
+    if (!fresh && (i == 0 || s[i - 1] != '-'))
+        return 0;
+    *from = i;
+    for (size_t k = 0; k < sizeof tokens / sizeof tokens[0]; k++)
+        if (starts(s, n, i, tokens[k]) && (e = past_secret(s, n, i)) - i > strlen(tokens[k]) + 8)
+            return e;
+    /* A key on its own, whole or in fives; a code as it is shown. */
+    if ((e = groups(s, n, i, 1, GDL_SYNC_KEY, &digit, &letter)) != 0 && digit)
+        return e;
+    if (!fresh)
+        return 0;
+    if ((e = groups(s, n, i, 4, 5, &digit, &letter)) != 0 && (digit || s[i + 5] == '-'))
+        return e;
+    if ((e = groups(s, n, i, 2, 4, &digit, &letter)) != 0 && letter && s[i + 4] == '-') {
+        for (j = i; j < e && !islower((unsigned char)s[j]); j++)
+            ;
+        if (j == e)
+            return e;
+    }
+    return 0;
+}
+
+char *gdl_report_hide(const char *s, size_t n, size_t *out_n)
+{
+    Buf b;
+    char *plain;
+    size_t i = 0, from = 0, kept = 0, k = 0;
+
+    /* Text in two bytes a character, or a file padded with zeros, reads as
+     * the text it is. */
+    if (!(plain = (char *)malloc(n + 1)))
+        return NULL;
+    for (i = 0; i < n; i++)
+        if (s[i])
+            plain[k++] = s[i];
+    n = k;
+    memset(&b, 0, sizeof b);
+    buf_add(&b, "", 0);
+    for (i = 0; i < n;) {
+        size_t e = inputs_block(plain, n, i);
+        if (e) {
+            i += e; /* pads only, and a run of base64 could look like a key */
+            continue;
+        }
+        e = secret_at(plain, n, i, &from);
+        if (!e) {
+            i++;
+            continue;
+        }
+        buf_add(&b, plain + kept, from - kept);
+        buf_str(&b, "<hidden>");
+        i = kept = e;
+    }
+    buf_add(&b, plain + kept, n - kept);
+    free(plain);
+    if (b.failed) {
+        free(b.p);
+        return NULL;
+    }
+    if (out_n)
+        *out_n = b.n;
+    return b.p;
 }
 
 char *gdl_report_redact(const char *s, size_t n, const char *home, const char *user, size_t *out_n)
@@ -407,13 +661,48 @@ static const char *memrchr_compat(const char *s, size_t n)
     return NULL;
 }
 
+/* Takes the key or code out of cross-save addresses, in place. A failed
+ * request's error names its whole address (sync_net.c) and goes to the
+ * log, and what follows /v1/key/, /v1/pair/ or /v1/sync/ opens the
+ * player's saves. The word between the slashes can be <home> here. */
+static void drop_codes(char *s, size_t *n)
+{
+    static const char at[] = "/v1/";
+    size_t i = 0, k = 0;
+
+    while (i < *n) {
+        size_t e = i + sizeof at - 1, blk = inputs_block(s, *n, i);
+        if (blk) {
+            /* A desync's inputs: base64, where /v1/ can turn up by chance. */
+            memmove(s + k, s + i, blk);
+            k += blk;
+            i += blk;
+            continue;
+        }
+        if (*n - i < sizeof at - 1 || memcmp(s + i, at, sizeof at - 1) != 0) {
+            s[k++] = s[i++];
+            continue;
+        }
+        while (e < *n && s[e] != '/' && !isspace((unsigned char)s[e]))
+            e++;
+        if (e < *n && s[e] == '/')
+            e++;
+        memmove(s + k, s + i, e - i);
+        k += e - i;
+        for (i = e; i < *n && !isspace((unsigned char)s[i]) && s[i] != ':' && s[i] != ')'; i++)
+            ;
+    }
+    *n = k;
+}
+
 int gdl_report_add(GdlReport *r, const char *name, const char *data, size_t n)
 {
     static const char cut_head[] = "[earlier lines cut]\n", cut_tail[] = "\n[later lines cut]\n",
                       cut_mid[] = "[later lines cut]\n";
     size_t lim = is_log(name) ? LOG_MAX : FILE_MAX, rn = 0, bl = 0;
     const char *blk;
-    char *red, *text;
+    char *plain, *red, *text;
+    size_t pn = 0;
     int slot;
 
     if (!gdl_report_name_allowed(name))
@@ -422,9 +711,18 @@ int gdl_report_add(GdlReport *r, const char *name, const char *data, size_t n)
         ;
     if (slot == GDL_REPORT_MAX_FILES)
         return -1;
-    red = gdl_report_redact(data, n, r->home, r->user, &rn);
+    plain = gdl_report_hide(data, n, &pn);
+    red = plain ? gdl_report_redact(plain, pn, r->home, r->user, &rn) : NULL;
+    free(plain);
+    if (red && (r->home8[0] || r->user8[0])) {
+        plain = red;
+        pn = rn;
+        red = gdl_report_redact(plain, pn, r->home8, r->user8, &rn);
+        free(plain);
+    }
     if (!red)
         return -1;
+    drop_codes(red, &rn);
     text = (char *)malloc(rn + sizeof cut_head + sizeof cut_tail + 1);
     if (!text) {
         free(red);
@@ -474,42 +772,36 @@ int gdl_report_add(GdlReport *r, const char *name, const char *data, size_t n)
     return 0;
 }
 
-static char *read_file(const char *path, size_t *n)
+/* A file, or of one past READ_MAX the part a report keeps: a log's end,
+ * another's start. */
+static char *read_file(const char *path, int log, size_t *n)
 {
-    FILE *f = fopen(path, "rb");
-    char *buf = NULL;
-    size_t cap = 0, len = 0;
+#ifdef _WIN32
+    struct _stat64 st; /* a log past 2 GB too */
+    int rc = _stat64(path, &st);
+#else
+    struct stat st;
+    int rc = stat(path, &st);
+#endif
+    FILE *f;
+    char *buf;
 
     *n = 0;
-    if (!f)
+    /* A folder or a pipe by that name is no file of ours. */
+    if (rc != 0 || (st.st_mode & S_IFMT) != S_IFREG || !(f = fopen(path, "rb")))
         return NULL;
-    for (;;) {
-        size_t got;
-        if (len + 65536 + 1 > cap) {
-            char *nb;
-            cap = cap ? cap * 2 : 65536 * 2;
-            /* Past 64 MB only the last part would be kept anyway. */
-            if (cap > (64u << 20)) {
-                free(buf);
-                fclose(f);
-                return NULL;
-            }
-            nb = (char *)realloc(buf, cap);
-            if (!nb) {
-                free(buf);
-                fclose(f);
-                return NULL;
-            }
-            buf = nb;
-        }
-        got = fread(buf + len, 1, 65536, f);
-        len += got;
-        if (got < 65536)
-            break;
+    if (log && st.st_size > (long)READ_MAX && fseek(f, -(long)READ_MAX, SEEK_END) != 0)
+        rewind(f);
+    buf = (char *)malloc(READ_MAX + 1);
+    if (buf)
+        *n = fread(buf, 1, READ_MAX, f);
+    if (buf && *n == 0 && ferror(f)) {
+        free(buf);
+        buf = NULL;
     }
     fclose(f);
-    buf[len] = 0;
-    *n = len;
+    if (buf)
+        buf[*n] = 0;
     return buf;
 }
 
@@ -586,10 +878,61 @@ static size_t total_size(const GdlReport *r)
     return t;
 }
 
+/* Whether s[0..n) starts with word (lower case), in any case and not as
+ * part of a longer one. */
+static int starts_with_word(const char *s, size_t n, const char *word)
+{
+    size_t i;
+
+    for (i = 0; word[i]; i++)
+        if (i == n || tolower((unsigned char)s[i]) != word[i])
+            return 0;
+    return i == n || !word_char((unsigned char)s[i]);
+}
+
+/* gdl.ini's text without the sync key, in place: whoever has the key can
+ * read and replace the player's saves (docs/cross-save.md). Sections and
+ * names are read as src/platform/sdl/config.c reads them. A line named key
+ * goes from [sync] and from before any section. A key can be in a comment
+ * too, so [sync]'s comments go, and a commented-out key line anywhere. */
+static void drop_sync_key(char *s, size_t *n)
+{
+    size_t i = 0, k = 0;
+    int in = 0; /* 0 before any section, 1 in [sync], 2 in another */
+
+    while (i < *n) {
+        size_t a = i, e = i;
+        int note = 0;
+        while (e < *n && s[e++] != '\n')
+            ;
+        for (; a < e && (isspace((unsigned char)s[a]) || s[a] == '#' || s[a] == ';'); a++)
+            note |= s[a] == '#' || s[a] == ';';
+        if (a < e && s[a] == '[') {
+            const char *end = memchr(s + a, ']', e - a);
+            size_t b = a + 1;
+            while (b < e && isspace((unsigned char)s[b]))
+                b++;
+            /* A commented-out [sync] may have its key below it. */
+            if (starts_with_word(s + b, e - b, "sync"))
+                in = 1;
+            else if (end && !note)
+                in = 2;
+            if (end)
+                e = (size_t)(end - s) + 1; /* what follows on the line is looked at next */
+        }
+        if (starts_with_word(s + a, e - a, "key") ? !note && in == 2 : !note || in != 1) {
+            memmove(s + k, s + i, e - i);
+            k += e - i;
+        }
+        i = e;
+    }
+    *n = k;
+}
+
 static int add_path(GdlReport *r, const char *path, const char *name)
 {
     size_t n;
-    char *data = read_file(path, &n);
+    char *data = read_file(path, is_log(name), &n);
     int rc;
 
     if (!data)
@@ -598,6 +941,9 @@ static int add_path(GdlReport *r, const char *path, const char *name)
         free(data);
         return -1;
     }
+    /* Before the redaction and the size limit, which could hide the line. */
+    if (strcmp(name, "gdl.ini") == 0)
+        drop_sync_key(data, &n);
     rc = gdl_report_add(r, name, data, n);
     free(data);
     return rc;
@@ -654,23 +1000,50 @@ int gdl_report_collect(GdlReport *r, const char *const *dirs)
     return r->nfiles;
 }
 
-void gdl_report_set_description(GdlReport *r, const char *text)
+/* text without control characters (but new lines and tabs) and bytes that
+ * aren't UTF-8, then without secrets: in that order, since a dropped byte
+ * may have parted one. malloc'd, or NULL. */
+static char *clean_text(const char *text)
 {
-    size_t i = 0, k = 0, chars = 0, n = text ? strlen(text) : 0;
+    size_t n = strlen(text), i = 0, k = 0;
+    char *plain = (char *)malloc(n + 1), *hidden;
 
-    while (i < n && chars < GDL_REPORT_DESC_MAX && k + 4 < sizeof r->description) {
+    if (!plain)
+        return NULL;
+    while (i < n) {
         unsigned char c = (unsigned char)text[i];
         size_t l = utf8_len((const unsigned char *)text + i, n - i);
-        if (l == 0 || (l == 1 && ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7F))) {
+        if (l == 0 || (l == 1 && ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7F)) ||
+            (l == 2 && c == 0xC2 && (unsigned char)text[i + 1] < 0xA0)) {
             i++;
             continue;
         }
-        memcpy(r->description + k, text + i, l);
+        memcpy(plain + k, text + i, l);
         k += l;
+        i += l;
+    }
+    hidden = gdl_report_hide(plain, k, NULL);
+    free(plain);
+    return hidden;
+}
+
+void gdl_report_set_description(GdlReport *r, const char *text)
+{
+    size_t i = 0, chars = 0, n;
+    char *clean = clean_text(text ? text : "");
+
+    n = clean ? strlen(clean) : 0;
+    while (i < n && chars < GDL_REPORT_DESC_MAX) {
+        size_t l = utf8_len((const unsigned char *)clean + i, n - i);
+        if (l == 0 || i + l >= sizeof r->description)
+            break;
         i += l;
         chars++;
     }
-    r->description[k] = 0;
+    if (i)
+        memcpy(r->description, clean, i);
+    r->description[i] = 0;
+    free(clean);
 }
 
 int gdl_report_count(const GdlReport *r)
@@ -689,39 +1062,6 @@ size_t gdl_report_file_size(const GdlReport *r, int i)
 }
 
 /* ---- the bundle ---- */
-
-typedef struct Buf {
-    char *p;
-    size_t n, cap;
-    int failed;
-} Buf;
-
-static void buf_add(Buf *b, const void *data, size_t n)
-{
-    if (b->failed)
-        return;
-    if (b->n + n + 1 > b->cap) {
-        size_t cap = b->cap ? b->cap : 4096;
-        char *nb;
-        while (cap < b->n + n + 1)
-            cap *= 2;
-        nb = (char *)realloc(b->p, cap);
-        if (!nb) {
-            b->failed = 1;
-            return;
-        }
-        b->p = nb;
-        b->cap = cap;
-    }
-    memcpy(b->p + b->n, data, n);
-    b->n += n;
-    b->p[b->n] = 0;
-}
-
-static void buf_str(Buf *b, const char *s)
-{
-    buf_add(b, s, strlen(s));
-}
 
 /* A JSON string. */
 static void buf_json(Buf *b, const char *s)
@@ -839,7 +1179,6 @@ int gdl_report_save(const unsigned char *bundle, size_t n, const char *dir, char
 {
     time_t t = time(NULL);
     struct tm tm;
-    FILE *f;
 
 #ifdef _WIN32
     gmtime_s(&tm, &t);
@@ -848,15 +1187,7 @@ int gdl_report_save(const unsigned char *bundle, size_t n, const char *dir, char
 #endif
     snprintf(path, pathsz, "%s/legacy-unbound-report-%04d%02d%02d-%02d%02d%02d.lur", dir && *dir ? dir : ".",
              tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
-    f = fopen(path, "wb");
-    if (!f)
-        return -1;
-    if (fwrite(bundle, 1, n, f) != n) {
-        fclose(f);
-        remove(path);
-        return -1;
-    }
-    return fclose(f) == 0 ? 0 : -1;
+    return gdl_replace_write(path, bundle, n, NULL);
 }
 
 /* ---- the issue form ---- */
@@ -928,9 +1259,11 @@ size_t gdl_report_issue_url(char *out, size_t n, const char *code, const char *p
 {
     static const char more[] = " (full text in the report)";
     size_t limit = n < GDL_REPORT_URL_MAX ? n : GDL_REPORT_URL_MAX, k = 0;
+    char *hidden;
 
     if (n == 0)
         return 0;
+    what = hidden = what && *what ? clean_text(what) : NULL; /* the form is public */
     out[0] = 0;
     lit(out, &k, limit, GDL_REPORT_ISSUES "?template=bug.yml");
     if (code && *code) {
@@ -968,6 +1301,7 @@ size_t gdl_report_issue_url(char *out, size_t n, const char *code, const char *p
             enc(out, &k, limit, more, sizeof more - 1);
         }
     }
+    free(hidden);
     return k;
 }
 

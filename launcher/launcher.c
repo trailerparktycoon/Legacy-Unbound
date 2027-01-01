@@ -5,9 +5,11 @@
  *   gdl-launcher --cli hw                 this PC's screen and graphics card
  *   gdl-launcher --cli get <setting>      GDL_VSYNC or video.vsync
  *   gdl-launcher --cli set <setting> <value>
+ *   gdl-launcher --cli disc [<path>|auto] the game files in use; pick an image or folder, or forget the pick
  *   gdl-launcher --cli play               start the game and wait for it
  *   gdl-launcher --cli portable [on|off]  portable mode: settings and saves next to the game
  *   gdl-launcher --cli screenshot <state|all> <png|dir> [scale] [seconds]
+ *   gdl-launcher --cli window <w> <h>     the size the window opens at with that much of the screen free
  *   gdl-launcher --cli icon <ico>         the app icon (launcher/app.ico)
  *   gdl-launcher --dev                    the window, with the HD texture review
  *   gdl-launcher --cli texpack fetch      download the upscaler (docs/hd-textures.md)
@@ -25,6 +27,7 @@
  */
 #include "gdl_platform.h"
 #include "launcher_core.h"
+#include "gdl_disc_pick.h"
 #include "gdl_invite.h"
 #include "launcher_gui.h"
 #include "lc_links.h"
@@ -243,7 +246,7 @@ static int cli_saves(int argc, char **argv)
     static SavesSync r;
     static GdlLus b;
     char err[400], path[GDL_LUS_PATH];
-    int keep = -1, rc = 0;
+    int keep = -1, rc = 0, refused;
 
     if (!user[0]) {
         /* Headless (GDL_HEADLESS): no gdl.ini, so no user folder to use. */
@@ -341,7 +344,10 @@ static int cli_saves(int argc, char **argv)
     }
     if (r.result == SAVES_SYNC_ASK && keep >= 0)
         saves_sync_resolve(&r, keep);
-    printf("sync      %d %s\n", r.result, saves_sync_text(&r));
+    /* A typed key the server doesn't have wasn't taken: sync stays as it was
+     * here. */
+    refused = !strcmp(sub, "join") && r.result == SAVES_SYNC_GONE && !strcmp(r.key, saves_sync_key());
+    printf("sync      %d %s\n", r.result, refused ? r.err : saves_sync_text(&r));
     if (r.result == SAVES_SYNC_FAILED && r.err[0])
         printf("why       %s\n", r.err);
     if (r.backup[0])
@@ -357,7 +363,8 @@ static int cli_saves(int argc, char **argv)
         } else
             printf("pairing   none: %s\n", err);
     }
-    rc = r.result == SAVES_SYNC_FAILED || r.result == SAVES_SYNC_OFF ? 1 : r.result == SAVES_SYNC_ASK ? 3 : 0;
+    rc = refused || r.result == SAVES_SYNC_FAILED || r.result == SAVES_SYNC_OFF ? 1 :
+         r.result == SAVES_SYNC_ASK ? 3 : 0;
     saves_sync_free(&r);
     return rc;
 }
@@ -396,6 +403,20 @@ static int cli_update(int apply)
     return 0;
 }
 
+/* What --cli paths and disc say of the game files; none: when there are none
+ * and nothing is picked. */
+static const char *disc_state(const char *none)
+{
+    static char s[420];
+
+    if (lc_has_disc())
+        return "found";
+    if (!lc_disc_lost(NULL)[0])
+        return none;
+    snprintf(s, sizeof s, "not found: %s", lc_disc_help());
+    return s;
+}
+
 static int cli(int argc, char **argv)
 {
     const char *cmd = argc > 2 ? argv[2] : "";
@@ -403,6 +424,12 @@ static int cli(int argc, char **argv)
 
     if (!strcmp(cmd, "icon") && argc > 3)
         return ui_icon_write_ico(argv[3]) != 0;
+    if (!strcmp(cmd, "window") && argc > 4) {
+        int w, h;
+        launcher_gui_window_size(atoi(argv[3]), atoi(argv[4]), &w, &h);
+        printf("%d x %d\n", w, h);
+        return 0;
+    }
     if (!strcmp(cmd, "screenshot") && argc > 4) {
         float scale = argc > 5 ? (float)atof(argv[5]) : 1.0f;
         double t = argc > 6 ? atof(argv[6]) : 10.0;
@@ -426,13 +453,25 @@ static int cli(int argc, char **argv)
         const char *exe = lc_game_exe();
         printf("launcher  %s\nroot      %s\ndisc      %s (%s)\ngame      %s\nsettings  %s\n", lc_exe_dir(),
                lc_root(), lc_disc_where(),
-               lc_has_disc()         ? "found"
-               : lc_disc_video_only() ? "not found: the disc folder holds only VIDEO_TS, not the game"
-                                      : "not found: disc\\ or gdl.iso next to the launcher",
+               disc_state(lc_disc_video_only()
+                              ? "not found: the disc folder holds only VIDEO_TS, not the game"
+                              : "not found: choose your disc image under Game files, or --cli disc <path>"),
                exe[0] ? exe : "(not built)", gdl_config_path()[0] ? gdl_config_path() : "(none)");
         printf("portable  %s\n",
                lc_portable_locked() ? "off (GDL_USER_DIR is set)" : lc_portable_on() ? "on" : "off");
         return 0;
+    }
+    if (!strcmp(cmd, "disc")) {
+        if (argc > 3) {
+            int r = lc_disc_set(strcmp(argv[3], "auto") ? argv[3] : "");
+            if (r != GDL_DISC_OK) {
+                fprintf(stderr, "launcher: %s can't be used. %s\n", argv[3],
+                        r < 0 ? "gdl.ini couldn't be written." : gdl_disc_check_text(r));
+                return 1;
+            }
+        }
+        printf("disc      %s (%s)\n", lc_disc_where(), disc_state("not found"));
+        return !lc_has_disc();
     }
     if (!strcmp(cmd, "portable")) {
         char msg[1200];
@@ -520,13 +559,20 @@ static int cli(int argc, char **argv)
         return code;
     }
     fprintf(stderr, "usage: gdl-launcher --cli paths | hw | get <setting> | set <setting> <value> | play |\n"
-                    "       portable [on|off] | screenshot <state|all> <png|dir> [scale] [seconds] | version | update check|apply |\n"
+                    "       disc [<path>|auto] | portable [on|off] | screenshot <state|all> <png|dir> [scale] [seconds] | version | update check|apply |\n"
                     "       saves ...\n");
     return 2;
 }
 
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
+    /* As in the game (win_crash.c): a drive with nothing in it answers "not
+     * there" at once, with no box of Windows' own asking for a disk. Its
+     * SEM_NOGPFAULTERRORBOX is left out: the game writes a crash report of
+     * its own, but of the launcher's crashes only Windows keeps a record. */
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+#endif
     /* What the last update left: the swapped-out launcher and the rest. */
     lc_update_cleanup();
     if (argc > 1 && !strcmp(argv[1], "--cli")) {

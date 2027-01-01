@@ -1,24 +1,86 @@
-# docs/
+# Documentation
 
-- [build.md](build.md): building every version, the layout and contributing
-- [architecture.md](architecture.md): the layers, what the port replaces and why, the build skeleton
-- [platform-api.md](platform-api.md): the platform calls the game makes, with counts
-- [pc-settings.md](pc-settings.md): window, fullscreen and the other player settings on the PC
-- [autorun.md](autorun.md): reaching a level headless: warp, teleport, player watch, pad recording
-- [bot.md](bot.md): GDL_BOT, a player bot for recorded runs (trailers, soaks), and its per-frame stats
-- [level-sweep.md](level-sweep.md): every level code run headless; findings and triage
-- [screen-tour.md](screen-tour.md): CI's screen tour: the screens after a level's end, a level up, a death and game over, their words (GDL_SCREENLOG) and pictures on every platform
-- [movies.md](movies.md): the game's movies in the 64-bit builds: the port's player, the GL overlay, the LGPL FFmpeg build, tests and results
-- [android.md](android.md): the Android build (phones and handhelds): SDL2's activity, OpenGL ES 3.2 with the emulator's 3.0 fallback, the disc over adb, screen shapes, tools/scripts/android.py
-- [switch.md](switch.md): the Nintendo Switch build: packages, building, SD card layout, the smoke NRO, hardware checks
-- [cross-save.md](cross-save.md): moving saves between devices: Export, Import and Restore a backup, upload codes and sync, in the game and the launcher, the .lus bundle, backups
-- [report.md](report.md): Report a problem in the game and the launcher, what a report holds, the .lur bundle, the report service and its alerts, the issue forms
-- [updater.md](updater.md): versions, release feed and self-updates of the launcher and gdl.nro; tools/release.py
-- [release.md](release.md): the release checklist: build, stage, install, first run, update and binary checks on Windows, the Switch, Linux and the Mac
-- [release-checklist.md](release-checklist.md): the docs, release notes and device checks every release needs, and the replies after publishing
-- [symbols.md](symbols.md): each release's debug symbols, kept private, and tools/symbolize.py for players' crash reports
-- [hotfix.md](hotfix.md): a hotfix release from a release branch with tools/hotfix.py
-- [load-speed.md](load-speed.md): boot and level-load time on the PC and the Switch, GDL_LOAD_STATS, and what made loads faster
-- [pc64.md](pc64.md): the Switch's game build (gdl.nro's C) on 64-bit Windows, to reproduce Switch runs headless on the PC
-- [data-at-runtime.md](data-at-runtime.md): building without the decomp's data units, and GDL_DATA_AT_RUNTIME: release builds with no game values, filled from default.xbe at start-up
-- [functional-c-experiment.md](functional-c-experiment.md): functional C for 19 C runtime routines and the x87 math (sin, cos, acos, fmod) on the boot path, checked against the originals; rate and pitfalls
+To install and play, start with the [README](../README.md).
+
+## Player guides
+
+- [multiplayer.md](multiplayer.md): LAN and online games
+- [saves.md](saves.md): moving saves between devices, backups, portable mode
+- [troubleshooting.md](troubleshooting.md): common problems and questions
+- [privacy.md](privacy.md): what is sent, when, and how long it's kept
+- [hd-textures.md](hd-textures.md): HD texture packs, and how they work
+- [pc-settings.md](pc-settings.md): every setting in `gdl.ini`
+
+## Building
+
+- [build.md](build.md): start here: Windows, the Switch, the tests, contributing
+- [linux.md](linux.md): Linux and the Steam Deck
+- [macos.md](macos.md): the Mac
+- [android.md](android.md): Android phones and handhelds
+- [switch.md](switch.md): the Switch in detail, and its hardware checks
+- [pc64.md](pc64.md): the Switch's game build on 64-bit Windows
+
+## How the port works
+
+- [architecture.md](architecture.md): the layers, and what the port replaces
+- [boot.md](boot.md): the boot path
+- [platform-api.md](platform-api.md): the platform calls the game makes
+- [xapi.md](xapi.md): files, saves, pads and timers
+- [file-safety.md](file-safety.md): damaged files, full disks and closing half way, and
+  the fuzzing
+- [gfx.md](gfx.md): graphics
+- [texture-formats.md](texture-formats.md): the game's texture formats
+- [render-thread.md](render-thread.md): drawing on a thread of its own
+- [widescreen.md](widescreen.md): the wide picture, and why it doesn't change the game
+- [frame-pacing.md](frame-pacing.md): frame timing, vsync and 60 fps
+- [audio.md](audio.md): sound
+- [movies.md](movies.md): the movie player
+- [load-speed.md](load-speed.md): boot and level-load times
+- [data-at-runtime.md](data-at-runtime.md): reading the game's tables from the player's disc
+- [functional-c-experiment.md](functional-c-experiment.md): functional C for the C runtime and x87 math
+
+## Multiplayer internals
+
+- [netplay.md](netplay.md): LAN play, lockstep and the lobby
+- [netplay-joining.md](netplay-joining.md): joining a game under way, and coming back to it
+- [online.md](online.md): rooms, the relay server, running your own
+- [rollback.md](rollback.md): hiding input delay
+- [netstate.md](netstate.md): whole-game snapshots
+- [livecopy.md](livecopy.md): copying a running game to another device
+- [determinism.md](determinism.md): the same results on every platform
+- [statehash.md](statehash.md): checking that they are the same
+
+## The launcher and services
+
+- [launcher.md](launcher.md): the launcher
+- [updater.md](updater.md): updates
+- [cross-save.md](cross-save.md): the save file format, codes and sync
+- [report.md](report.md): problem reports and their service
+
+## Testing
+
+- [autorun.md](autorun.md): reaching a level without a window
+- [bot.md](bot.md): the player bot
+- [capture.md](capture.md): recording the game
+- [level-sweep.md](level-sweep.md): every level, run once
+- [screen-tour.md](screen-tour.md): the game's screens, compared on every platform
+- [old-saves.md](old-saves.md): every released version's saves and settings still load
+
+## Releases and project notes
+
+- [release.md](release.md): building, staging and testing a release
+- [release-checklist.md](release-checklist.md): what no machine checks
+- [hotfix.md](hotfix.md): a hotfix release
+- [symbols.md](symbols.md): debug symbols and crash reports
+
+## Writing docs
+
+- Say what the reader can do first. Put reasons and history after, or leave
+  them out.
+- One idea to a paragraph, three or four lines at most. Use numbered steps for
+  anything done in order, and a table for anything looked up.
+- Explain a thing once, and link to it from everywhere else.
+- Player guides say what to press. How it works inside goes in the technical
+  notes.
+- Code and tools refer to these files by name and heading, so search for both
+  before renaming one.

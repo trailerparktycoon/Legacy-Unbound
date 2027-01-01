@@ -2,8 +2,13 @@
 #include "launcher_core.h"
 
 #include "gdl_disc_find.h"
+#include "gdl_disc_pick.h"
+#include "gdl_own_path.h"
 #include "gdl_platform.h"
 #include "gdl_portable.h"
+#include "gdl_replace.h"
+#include "gdl_savebundle.h"
+#include "lc_copy.h"
 #include "xapi_internal.h"
 
 #include <SDL.h>
@@ -24,12 +29,12 @@
 #ifndef _WIN32
 #include <dirent.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 #ifdef __linux__
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/wait.h>
-#include <unistd.h>
 #endif
 #ifdef __APPLE__
 #include <errno.h>
@@ -38,7 +43,6 @@
 #include <mach-o/dyld.h>
 #include <spawn.h>
 #include <sys/wait.h>
-#include <unistd.h>
 extern char **environ;
 #endif
 
@@ -85,7 +89,7 @@ const char *lc_exe_dir(void)
     }
 #endif
     if (!exe_dir[0]) {
-        char *b = SDL_GetBasePath();
+        char *b = gdl_base_path();
         size_t n;
         snprintf(exe_dir, sizeof exe_dir, "%s", b ? b : ".");
         SDL_free(b);
@@ -139,7 +143,7 @@ const char *lc_app_bundle(void)
 
 /* Where a player puts their disc: next to the launcher, or on a Mac next to
  * the app (nothing goes inside a signed bundle). */
-static const char *install_dir(void)
+const char *lc_install_dir(void)
 {
     static char dir[1024];
 
@@ -148,9 +152,6 @@ static const char *install_dir(void)
     return lc_exe_dir();
 }
 
-/* An install keeps the game next to the launcher as the Switch keeps it in
- * sdmc:/switch/gdl: the extracted files in disc\, or the disc image as
- * gdl.iso. A checkout keeps the files in assets\disc. */
 static int has_xbe(const char *dir)
 {
     char probe[1100];
@@ -159,43 +160,175 @@ static int has_xbe(const char *dir)
     return gdl_find_ci(probe, sizeof probe, dir, "default.xbe");
 }
 
+static int disc_kind; /* 0 none, 1 disc is the folder, 2 image is the image */
+static int disc_video; /* none, and the disc folder holds only VIDEO_TS */
+static int disc_lost;  /* gdl_disc_check's answer for a pick that can't be used, else 0 */
+static char lost_name[200];
+static int disc_known;
+static Uint32 disc_at, disc_took; /* the last look's end, and its length in ms */
+
+static void disc_find(void)
+{
+    const char *dir = getenv("GDL_DISC_DIR"), *img = getenv("GDL_DISC_IMAGE"), *picked = gdl_setting("GDL_DISC_PATH");
+
+    disc_kind = disc_lost = 0;
+    image[0] = 0;
+    if (dir && *dir) {
+        snprintf(disc, sizeof disc, "%s", dir);
+        disc_kind = has_xbe(disc) ? 1 : 0;
+    } else {
+        snprintf(disc, sizeof disc, "%s" SEP "disc", lc_install_dir());
+    }
+    if (disc_kind)
+        return;
+    if (img && *img) {
+        /* As it is: Play says what is wrong with it. */
+        snprintf(image, sizeof image, "%s", img);
+        if (exists(image))
+            disc_kind = 2;
+        else
+            image[0] = 0;
+        return;
+    }
+    if (dir && *dir)
+        return;
+    if (picked && *picked && (disc_lost = gdl_disc_check(picked)) == GDL_DISC_OK) {
+        if (gdl_disc_is_folder(picked)) {
+            snprintf(disc, sizeof disc, "%s", picked);
+            disc_kind = 1;
+        } else {
+            snprintf(image, sizeof image, "%s", picked);
+            disc_kind = 2;
+        }
+        return;
+    }
+    if (disc_lost)
+        gdl_disc_name(picked, lost_name, sizeof lost_name);
+    if (has_xbe(disc)) {
+        disc_kind = 1;
+        return;
+    }
+    /* A checkout (play.bat above the launcher) keeps them in assets\disc. */
+    if (strcmp(lc_root(), lc_exe_dir()) != 0) {
+        char assets[1100];
+        snprintf(assets, sizeof assets, "%s" SEP "assets" SEP "disc", lc_root());
+        if (has_xbe(assets)) {
+            snprintf(disc, sizeof disc, "%s", assets);
+            disc_kind = 1;
+            return;
+        }
+    }
+    if (gdl_disc_image_in(lc_install_dir(), image, sizeof image))
+        disc_kind = 2;
+}
+
+static void disc_read(void)
+{
+    Uint32 from = SDL_GetTicks();
+    char dir[1100];
+
+    disc_find();
+    snprintf(dir, sizeof dir, "%s" SEP "disc", lc_install_dir());
+    disc_video = !disc_kind && (gdl_disc_video_only(disc) || gdl_disc_video_only(dir));
+    disc_known = 1;
+    disc_at = SDL_GetTicks();
+    disc_took = disc_at - from;
+}
+
+int lc_disc_due(int asked, unsigned took, unsigned ago)
+{
+    if (ago < 1000)
+        return 0;
+    return asked || took < 250 || ago / 20 >= took;
+}
+
+void lc_disc_again(int asked)
+{
+    if (!disc_known || lc_disc_due(asked, disc_took, SDL_GetTicks() - disc_at))
+        disc_read();
+}
+
+int lc_disc_known(void)
+{
+    return disc_known;
+}
+
+/* The window asks on every frame, so this never reads the files again by
+ * itself: a pick on a network machine that is off, or on a drive that has
+ * gone, can hold one look for 40 seconds, and the window with it. */
+static int disc_look(void)
+{
+    if (!disc_known)
+        disc_read();
+    return disc_kind;
+}
+
 const char *lc_disc_dir(void)
 {
-    const char *env = getenv("GDL_DISC_DIR");
-
-    if (env && *env) {
-        snprintf(disc, sizeof disc, "%s", env);
-        return disc;
-    }
-    snprintf(disc, sizeof disc, "%s" SEP "disc", install_dir());
-    /* A checkout (play.bat above the launcher) keeps them in assets\disc. */
-    if (!has_xbe(disc) && strcmp(lc_root(), lc_exe_dir()) != 0)
-        snprintf(disc, sizeof disc, "%s" SEP "assets" SEP "disc", lc_root());
+    disc_look();
     return disc;
 }
 
 const char *lc_disc_image(void)
 {
-    const char *env = getenv("GDL_DISC_IMAGE");
-
-    if (env && *env) {
-        snprintf(image, sizeof image, "%s", env);
-        if (!exists(image))
-            image[0] = 0;
-    } else if (!gdl_find_ci(image, sizeof image, install_dir(), "gdl.iso")) {
-        image[0] = 0;
-    }
+    disc_look();
     return image;
 }
 
 int lc_has_disc_dir(void)
 {
-    return has_xbe(lc_disc_dir());
+    return disc_look() == 1;
 }
 
 int lc_has_disc(void)
 {
-    return lc_has_disc_dir() || lc_disc_image()[0];
+    return disc_look() != 0;
+}
+
+/* path from the current folder, whole: the game, and the launcher's next
+ * start, have another current folder. */
+static void whole_path(char *out, size_t n, const char *path)
+{
+#ifdef _WIN32
+    DWORD k = GetFullPathNameA(path, (DWORD)n, out, NULL);
+
+    if (k == 0 || k >= n)
+        snprintf(out, n, "%s", path);
+#else
+    char cwd[1024];
+
+    while (path[0] == '.' && path[1] == '/')
+        path += 2 + strspn(path + 2, "/");
+    if (path[0] != '/' && getcwd(cwd, sizeof cwd))
+        snprintf(out, n, "%s/%s", strcmp(cwd, "/") ? cwd : "", path);
+    else
+        snprintf(out, n, "%s", path);
+#endif
+}
+
+int lc_disc_set(const char *path)
+{
+    char whole[2048] = "";
+    int r = GDL_DISC_OK;
+
+    if (path && *path) {
+        whole_path(whole, sizeof whole, path);
+        r = gdl_disc_check(whole);
+    }
+    if (r != GDL_DISC_OK)
+        return r;
+    if (gdl_setting_save("GDL_DISC_PATH", whole) != 0)
+        return -1;
+    /* This pick from here on, over what the launcher was started with. */
+#ifdef _WIN32
+    _putenv_s("GDL_DISC_DIR", "");
+    _putenv_s("GDL_DISC_IMAGE", "");
+#else
+    unsetenv("GDL_DISC_DIR");
+    unsetenv("GDL_DISC_IMAGE");
+#endif
+    disc_read();
+    return r;
 }
 
 /* xiso.c's one call into the game's host layer (hostfs.c there). */
@@ -210,15 +343,7 @@ int gdl_host_seek(FILE *f, int64_t pos)
 
 int lc_image_ok(const char *path)
 {
-    GdlXiso iso;
-    GdlXisoEntry e;
-    int ok;
-
-    if (!path || !*path || gdl_xiso_open(&iso, path) != 0)
-        return 0;
-    ok = gdl_xiso_lookup(&iso, "default.xbe", &e) == 0 && !(e.attributes & GDL_XISO_ATTR_DIRECTORY) && e.size > 0;
-    gdl_xiso_close(&iso);
-    return ok;
+    return gdl_disc_check(path) == GDL_DISC_OK;
 }
 
 const char *lc_disc_where(void)
@@ -228,6 +353,7 @@ const char *lc_disc_where(void)
 
 const char *lc_hd_disc(void)
 {
+    lc_disc_again(1);
     if (lc_has_disc_dir())
         return lc_disc_dir();
     return lc_image_ok(lc_disc_image()) ? lc_disc_image() : "";
@@ -235,47 +361,33 @@ const char *lc_hd_disc(void)
 
 int lc_disc_video_only(void)
 {
-    char dir[1100];
+    disc_look();
+    return disc_video;
+}
 
-    if (lc_has_disc())
-        return 0;
-    snprintf(dir, sizeof dir, "%s" SEP "disc", install_dir());
-    return gdl_disc_video_only(lc_disc_dir()) || gdl_disc_video_only(dir);
+const char *lc_disc_lost(int *why)
+{
+    disc_look();
+    if (why)
+        *why = disc_lost;
+    return disc_lost ? lost_name : "";
 }
 
 const char *lc_disc_help(void)
 {
-    static char help[1400];
+    static char lost[400];
 
-    /* LU issue #2: a PC's DVD drive reads an Xbox disc's video part only. */
-    if (lc_disc_video_only()) {
-        snprintf(help, sizeof help,
-                 "The disc folder holds only VIDEO_TS. That's the disc's small video part, the only part a PC's "
-                 "DVD drive can read, and the game isn't in it. The game needs a full image of your disc, made "
-                 "on an Xbox or a drive made for dumping Xbox discs: put it next to "
-#ifdef __linux__
-                 "gdl-launcher"
-#elif defined(__APPLE__)
-                 "Legacy Unbound"
-#else
-                 "gdl-launcher.exe"
-#endif
-                 " as gdl.iso (%s" SEP "gdl.iso).",
-                 install_dir());
-        return help;
+    if (lc_disc_lost(NULL)[0]) {
+        /* As the game's start screen says it (net_screen.c, disc_first). */
+        snprintf(lost, sizeof lost, "%s: %s", lost_name, gdl_disc_check_text(disc_lost));
+        return lost;
     }
-    snprintf(help, sizeof help,
-#ifdef __linux__
-             "Put your own disc image next to gdl-launcher as gdl.iso"
-#elif defined(__APPLE__)
-             "Put your own disc image next to Legacy Unbound as gdl.iso"
-#else
-             "Put your own disc image next to gdl-launcher.exe as gdl.iso"
-#endif
-             " (%s" SEP "gdl.iso), or the files "
-             "extracted from it in a folder named disc there.",
-             install_dir());
-    return help;
+    /* LU issue #2: a PC's DVD drive reads an Xbox disc's video part only. */
+    if (lc_disc_video_only())
+        return "The disc folder holds only VIDEO_TS. That's the disc's small video part, the only part a PC's "
+               "DVD drive can read, and the game isn't in it. The game needs a full image of your disc, made "
+               "on an Xbox or a drive made for dumping Xbox discs. It can have any name: choose it under Game files.";
+    return "Click Game files and choose your own disc image (.iso). It can have any name and be in any folder.";
 }
 
 const char *lc_game_exe(void)
@@ -410,18 +522,16 @@ int lc_play(char *err, int errsz, int wait, int *exit_code)
 
     if (exit_code)
         *exit_code = 0;
+    lc_disc_again(1);
     if (!lc_has_disc()) {
         snprintf(err, (size_t)errsz, "The game files weren't found. %s", lc_disc_help());
         return -1;
     }
-    /* Any file named gdl.iso passed, and the game then stopped at its own
-     * Play with no word on a Mac (v0.9.0): look inside it first. */
+    /* The game would stop at its own Play with no word on a Mac (v0.9.0):
+     * look inside the image first. */
     if (!lc_has_disc_dir() && !lc_image_ok(lc_disc_image())) {
-        snprintf(err, (size_t)errsz,
-                 "%s isn't an Xbox disc image with the game on it, or it's damaged. Use an image of the US "
-                 "Xbox release (a .iso, not a .cso, .chd or archive), or the files extracted from it in a "
-                 "folder named disc next to it.",
-                 lc_disc_image());
+        snprintf(err, (size_t)errsz, "%s can't be used. %s", lc_disc_image(),
+                 gdl_disc_check_text(gdl_disc_check(lc_disc_image())));
         return -1;
     }
     if (!exe[0]) {
@@ -499,7 +609,10 @@ int lc_play(char *err, int errsz, int wait, int *exit_code)
         snprintf(cmd, sizeof cmd, "\"%s\"", exe);
         snprintf(dir, sizeof dir, "%s", exe);
         up(dir);
-        if (!CreateProcessA(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) {
+        /* Not with the launcher's error mode (launcher.c): a missing DLL is still
+         * named by Windows, or the game would just not appear. */
+        if (!CreateProcessA(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_DEFAULT_ERROR_MODE, NULL, dir, &si,
+                            &pi)) {
             snprintf(err, (size_t)errsz, "Windows couldn't start %s (error %lu).", exe, GetLastError());
             if (log != INVALID_HANDLE_VALUE)
                 CloseHandle(log);
@@ -748,96 +861,58 @@ static int make_dir(const char *p)
     return is_dir(p) ? 0 : -1;
 }
 
-static int copy_file(const char *from, const char *to)
+/* What a user folder holds: whole saves, and settings that say something (a
+ * gdl.ini cut to nothing by a full disk doesn't count). */
+typedef struct Holds {
+    int saves, settings;
+    unsigned long hash; /* of the saves */
+} Holds;
+
+static void look(const char *dir, Holds *h)
 {
-    char buf[65536];
-    size_t n;
-    int ok = 1;
-    FILE *in = fopen(from, "rb"), *out;
-
-    if (!in)
-        return -1;
-    out = fopen(to, "wb");
-    if (!out) {
-        fclose(in);
-        return -1;
-    }
-    while ((n = fread(buf, 1, sizeof buf, in)) > 0)
-        if (fwrite(buf, 1, n, out) != n) {
-            ok = 0;
-            break;
-        }
-    ok = ok && !ferror(in);
-    fclose(in);
-    ok = fclose(out) == 0 && ok;
-    return ok ? 0 : -1;
-}
-
-/* Folders a copy leaves out: rebuilt or downloaded again when needed, and
- * big (docs/hd-textures.md). */
-static int skipped(const char *name)
-{
-    return !strcmp(name, "hd-textures-work") || !strcmp(name, "upscaler") || !strcmp(name, ".") ||
-           !strcmp(name, "..");
-}
-
-/* Every file and folder of from into to (made), but for skipped ones; a
- * file already in to is left as it is. *files counts the files copied. */
-static int copy_tree(const char *from, const char *to, int *files)
-{
-    char a[1100], b[1100];
-    int rc = 0;
-
-    if (make_dir(to) != 0)
-        return -1;
-#ifdef _WIN32
-    {
-        WIN32_FIND_DATAA fd;
-        HANDLE h;
-        snprintf(a, sizeof a, "%s" SEP "*", from);
-        h = FindFirstFileA(a, &fd);
-        if (h == INVALID_HANDLE_VALUE)
-            return 0;
-        do {
-            const char *name = fd.cFileName;
-            if (skipped(name))
-                continue;
-            snprintf(a, sizeof a, "%s" SEP "%s", from, name);
-            snprintf(b, sizeof b, "%s" SEP "%s", to, name);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                rc |= copy_tree(a, b, files);
-            else if (!exists(b))
-                rc |= copy_file(a, b) == 0 ? (++*files, 0) : -1;
-        } while (FindNextFileA(h, &fd));
-        FindClose(h);
-    }
-#else
-    {
-        DIR *d = opendir(from);
-        struct dirent *e;
-        if (!d)
-            return 0;
-        while ((e = readdir(d)) != NULL) {
-            if (skipped(e->d_name))
-                continue;
-            snprintf(a, sizeof a, "%s" SEP "%s", from, e->d_name);
-            snprintf(b, sizeof b, "%s" SEP "%s", to, e->d_name);
-            if (is_dir(a))
-                rc |= copy_tree(a, b, files);
-            else if (!exists(b))
-                rc |= copy_file(a, b) == 0 ? (++*files, 0) : -1;
-        }
-        closedir(d);
-    }
-#endif
-    return rc;
-}
-
-static int has_settings(const char *dir)
-{
+    static GdlLus b;
+    static char buf[65536];
     char p[1100];
+    size_t n = 0;
+    FILE *f;
+
+    h->saves = gdl_lus_read(dir, &b);
+    h->hash = gdl_lus_hash(&b);
     snprintf(p, sizeof p, "%s" SEP "gdl.ini", dir);
-    return exists(p);
+    if ((f = fopen(p, "rb")) != NULL) {
+        n = fread(buf, 1, sizeof buf, f);
+        fclose(f);
+    }
+    h->settings = n > 0 && memchr(buf, '=', n) != NULL;
+}
+
+/* The saves of from as a .lus file in to, for Import saves: its name in
+ * name, one already there when it holds the same. 0, or -1. */
+static int leave_saves_file(const char *from, const char *to, unsigned long hash, char *name, size_t n, int *made)
+{
+    static GdlLusFile files[40];
+    static GdlLus b;
+    char path[GDL_LUS_PATH];
+    const char *dirs[2], *leaf = path;
+    int count;
+
+    *made = 0;
+    dirs[0] = to;
+    dirs[1] = NULL;
+    count = gdl_lus_list(dirs, files, (int)(sizeof files / sizeof files[0]));
+    for (int i = 0; i < count; i++)
+        if (gdl_lus_load(files[i].path, &b) == GDL_LUS_OK && gdl_lus_hash(&b) == hash) {
+            snprintf(name, n, "%s", files[i].name);
+            return 0;
+        }
+    if (gdl_lus_write_saves(from, to, "saves", path, sizeof path) != 0)
+        return -1;
+    for (const char *p = path; *p; p++)
+        if (*p == '/' || *p == '\\')
+            leaf = p + 1;
+    snprintf(name, n, "%s", leaf);
+    *made = 1;
+    return 0;
 }
 
 static int same_dir(const char *a, const char *b)
@@ -858,11 +933,51 @@ static int same_dir(const char *a, const char *b)
     return !*a && !*b;
 }
 
+/* Why a copy stopped, and what to do about it. */
+static void copy_trouble(const LcCopy *c, const char *to, char *msg, size_t n)
+{
+    switch (c->why) {
+    case LC_COPY_READ:
+        snprintf(msg, n,
+                 "%s couldn't be read, so nothing was switched and your files are as they were. Close the game if it "
+                 "is running, then try again.",
+                 c->bad);
+        return;
+    case LC_COPY_FULL:
+        snprintf(msg, n,
+                 "There isn't enough space for your files in %s, so nothing was switched. Free some space on that "
+                 "drive, then try again.",
+                 to);
+        return;
+    case LC_COPY_BIG:
+        snprintf(msg, n,
+                 "%s is too big for that drive (one formatted as FAT32 takes files up to 4 GB), so nothing was "
+                 "switched. Use a drive formatted as exFAT, or move that file out of your user folder first.",
+                 c->bad);
+        return;
+    case LC_COPY_PATH:
+        snprintf(msg, n,
+                 "The path of %s is too long, so nothing was switched. Move the game to a folder with a shorter "
+                 "path, then try again.",
+                 c->bad);
+        return;
+    default:
+        snprintf(msg, n,
+                 "%s couldn't be written, so nothing was switched. Check that the drive isn't full or read-only, "
+                 "then try again.",
+                 c->bad);
+    }
+}
+
 int lc_portable_set(int on, char *msg, int msgsz)
 {
-    char game[1024], marker[1100], portable[1100], from[1100], to[1100], probe[1200];
+    static const char *const saves_only[] = {"U", NULL}, *const saves_backups[] = {"U", "backups", NULL};
+    static const char *const settings_only[] = {"gdl.ini", NULL}, *const state[] = {"sync-state.txt", NULL};
+    char game[1024], marker[1100], ready[1110], portable[1100], from[1100], to[1100], probe[1200], file[300] = "";
     char *pref;
-    int files = 0, copied, rc;
+    int rc = 0, made = 0, whole = 0;
+    Holds had, has;
+    LcCopy c;
     FILE *f;
 
     msg[0] = 0;
@@ -876,8 +991,9 @@ int lc_portable_set(int on, char *msg, int msgsz)
         return -1;
     }
     snprintf(marker, sizeof marker, "%s" SEP GDL_PORTABLE_MARKER, game);
+    snprintf(ready, sizeof ready, "%s.tmp", marker);
     snprintf(portable, sizeof portable, "%s" SEP GDL_PORTABLE_FOLDER, game);
-    pref = SDL_GetPrefPath("gdl-port", "gdl");
+    pref = gdl_pref_path();
     snprintf(from, sizeof from, "%s", lc_user_dir());
     if (on) {
         snprintf(to, sizeof to, "%s", portable);
@@ -898,58 +1014,107 @@ int lc_portable_set(int on, char *msg, int msgsz)
         snprintf(msg, (size_t)msgsz, "Already using %s.", from);
         return 0;
     }
-    /* 1. The new folder, and a test that it can be written. */
+    /* 1. The new folder and a test that it can be written, and portable.txt
+     *    under another name until everything else is in place. */
     snprintf(probe, sizeof probe, "%s" SEP ".write-test", to);
-    if (make_dir(to) != 0 || !(f = fopen(probe, "wb")) || (fclose(f), remove(probe)) != 0) {
+    f = on ? fopen(ready, "wb") : NULL;
+    if (f) {
+        fputs("Portable mode: Legacy Unbound keeps its settings, saves, HD pack and logs in the\n"
+              "user-data folder next to this file. Delete this file (or switch it off in the\n"
+              "launcher's Graphics page) to go back to the per-user folder.\n",
+              f);
+        rc = gdl_replace_close(f);
+    }
+    if ((on && !f) || rc != 0 || make_dir(to) != 0 || !(f = fopen(probe, "wb")) || (fclose(f), remove(probe)) != 0) {
+        remove(ready);
         snprintf(msg, (size_t)msgsz,
                  on ? "%s can't be written to, so nothing was changed. Move the game to a folder you own "
                       "(not Program Files or a read-only drive) and try again."
-                    : "%s can't be written to, so nothing was changed.",
+                    : "%s can't be written to, so nothing was changed. Free some space on that drive or make the "
+                      "folder writable, then try again.",
                  on ? game : to);
         return -1;
     }
-    /* 2. The files there now, unless the new folder has settings of its
-     *    own already: then that folder's are used and neither is changed.
-     *    A copy, never a move: the old folder stays as it was. */
-    copied = 0;
-    if (from[0] && !same_dir(from, to) && !has_settings(to)) {
-        if (copy_tree(from, to, &files) != 0) {
-            snprintf(msg, (size_t)msgsz,
-                     "Some files couldn't be copied from %s to %s, so nothing was switched. Close the game "
-                     "if it is running and try again.",
-                     from, to);
+    /* 2. The files there now, into the new folder: all of them when it has
+     *    neither settings nor saves of its own, else the one of the two it
+     *    lacks. Saves of its own are used as they are, and the ones in use
+     *    now left beside them as a file to import. A copy, never a move:
+     *    the old folder stays as it was (lc_copy.h). */
+    memset(&c, 0, sizeof c);
+    memset(&had, 0, sizeof had);
+    if (from[0])
+        look(from, &had);
+    look(to, &has);
+    if (from[0] && is_dir(from) && !same_dir(from, to)) {
+        char backups[1200];
+        snprintf(backups, sizeof backups, "%s" SEP "backups", to);
+        whole = !has.saves && !has.settings;
+        if (whole)
+            rc = lc_copy(from, to, NULL, NULL, game, &c);
+        else if (!has.saves && had.saves)
+            /* The state is about the saves that were there: gone too. */
+            rc = lc_copy(from, to, is_dir(backups) ? saves_only : saves_backups, state, game, &c);
+        else if (!has.settings && had.settings)
+            rc = lc_copy(from, to, settings_only, NULL, game, &c);
+        if (rc != 0) {
+            copy_trouble(&c, to, msg, (size_t)msgsz);
+            lc_copy_free(&c);
+            remove(ready);
             return -1;
         }
-        copied = 1;
-    }
-    /* 3. The marker on or off. */
-    if (on) {
-        f = fopen(marker, "w");
-        rc = f ? 0 : -1;
-        if (f) {
-            fputs("Portable mode: Legacy Unbound keeps its settings, saves, HD pack and logs in the\n"
-                  "user-data folder next to this file. Delete this file (or switch it off in the\n"
-                  "launcher's Graphics page) to go back to the per-user folder.\n",
-                  f);
-            rc = fclose(f) == 0 ? 0 : -1;
+        if (has.saves && had.saves && has.hash != had.hash &&
+            leave_saves_file(from, to, had.hash, file, sizeof file, &made) != 0) {
+            lc_copy_undo(&c);
+            lc_copy_free(&c);
+            remove(ready);
+            snprintf(msg, (size_t)msgsz,
+                     "Your saves couldn't be written to %s, so nothing was switched. Free some space on that drive, "
+                     "then try again.",
+                     to);
+            return -1;
         }
-    } else {
-        rc = remove(marker) == 0 || !exists(marker) ? 0 : -1;
     }
+    /* 3. The marker on or off: the switch itself. */
+    if (on)
+        rc = gdl_replace_file(ready, marker);
+    else
+        rc = remove(marker) == 0 || !exists(marker) ? 0 : -1;
     if (rc != 0) {
-        snprintf(msg, (size_t)msgsz, on ? "%s couldn't be written, so nothing was switched."
-                                        : "%s couldn't be removed, so nothing was switched.",
+        remove(ready);
+        lc_copy_undo(&c);
+        lc_copy_free(&c);
+        if (made) {
+            snprintf(probe, sizeof probe, "%.850s" SEP "%s", to, file);
+            remove(probe);
+        }
+        snprintf(msg, (size_t)msgsz,
+                 on ? "%s couldn't be written, so nothing was switched. Check that the game's folder isn't read-only."
+                    : "%s couldn't be removed, so nothing was switched. Delete it by hand to go back to your user "
+                      "folder.",
                  marker);
         return -1;
     }
     gdl_config_load();
-    if (copied)
+    disc_known = 0; /* its own pick */
+    if (file[0])
+        snprintf(msg, (size_t)msgsz,
+                 "Now using %s, which already had %d save%s of its own. The %d you used until now %s there as a file, "
+                 "%s: Import saves on the Play page brings %s in. %s is left as it was.",
+                 to, has.saves, has.saves == 1 ? "" : "s", had.saves, had.saves == 1 ? "is" : "are", file,
+                 had.saves == 1 ? "it" : "them", from);
+    else if (whole)
         snprintf(msg, (size_t)msgsz, "Now using %s. %d file%s copied there from %s, which is left as it was.",
-                 to, files, files == 1 ? " was" : "s were", from);
+                 to, c.files, c.files == 1 ? " was" : "s were", from);
+    else if (!has.saves && had.saves)
+        snprintf(msg, (size_t)msgsz,
+                 "Now using %s, which already had settings. Your %d save%s copied there from %s, which is left as it "
+                 "was.",
+                 to, had.saves, had.saves == 1 ? " was" : "s were", from);
     else if (!same_dir(from, to))
-        snprintf(msg, (size_t)msgsz, "Now using %s, which already had settings; %s is left as it was.", to,
-                 from);
+        snprintf(msg, (size_t)msgsz, "Now using %s, which already had %s; %s is left as it was.", to,
+                 has.settings ? "settings" : "saves", from);
     else
         snprintf(msg, (size_t)msgsz, "Now using %s.", to);
+    lc_copy_free(&c);
     return 0;
 }

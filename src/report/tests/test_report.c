@@ -15,9 +15,16 @@
 #include <direct.h>
 #include <sys/utime.h>
 #define mkdir_one(p) _mkdir(p)
+#define rmdir_one(p) _rmdir(p)
 #else
+#include <unistd.h>
 #include <utime.h>
 #define mkdir_one(p) mkdir(p, 0777)
+#define rmdir_one(p) rmdir(p)
+#endif
+#if defined(__linux__) || defined(__APPLE__)
+#include <signal.h>
+#include <sys/resource.h>
 #endif
 
 static int fails;
@@ -214,6 +221,8 @@ static int redacts_to(const char *in, const char *home, const char *user, const 
     return ok;
 }
 
+static void write_file(const char *dir, const char *name, const char *text, time_t when);
+
 static void test_redact(void)
 {
     const char *home = "C:\\Users\\username";
@@ -259,6 +268,193 @@ static void test_redact(void)
     CHECK(redacts_to("gdl: crash: version 1.4.0", "/opt/crash", "crash", "gdl: crash: version 1.4.0"));
     CHECK(redacts_to("/opt/gdl/x", "/opt/gdl", "gdl", "<home>/x"));
     CHECK(redacts_to("nothing here", NULL, NULL, "nothing here"));
+}
+
+/* ---- what must never be in a report ---- */
+
+#define KEY "8D2KXQ7MNP4RT0VW3YZ6"
+#define KEY_SHOWN "8D2KX-Q7MNP-4RT0V-W3YZ6"
+
+static int hides_to(const char *in, const char *want)
+{
+    size_t n = 0;
+    char *out = gdl_report_hide(in, strlen(in), &n);
+    int ok = out && strcmp(out, want) == 0 && n == strlen(want);
+    if (!ok)
+        printf("  hide: got \"%s\"\n", out ? out : "(null)");
+    free(out);
+    return ok;
+}
+
+static void test_hide(const char *scratch)
+{
+    static const char *const same[] = {
+        /* Everything a report needs to read, as it is. */
+        "gdl: version 1.4.0 (3f2a9c81d04be7765a01c2d3e4f5a6b7c8d9e0f1)\n",
+        "gdl: crash:   #0 gdl+0x1a2b3c rip 0x00007ff6b1c2d3e4 rax 00000000deadbeef\n",
+        "gdl: settings from C:\\x\\gdl.ini\n[video]\nscale = 4\nhd_style = classic\n[keyboard]\na = Z\n",
+        "gdl: made: 2026-12-10 18:05:01 UTC, room K7QX2M, 203.0.113.20:47474, 60.00 fps\n",
+        "gdl: sync: at start: Your saves are up to date.\n",
+        "desync at frame 3001: hash 0123456789abcdef != fedcba9876543210\n",
+        "GeForce RTX 4090/PCIe/SSE2 keyboard keys keypad-less internationalization\n",
+        "https://example.test/v1/challenge and /v1/key and v1/sync\n",
+        "key\nkey =\nkeys = many\nhotkey = F1\n",
+    };
+    static const char *const forms[] = {
+        "[sync]\nkey = " KEY "\n", "[SYNC]\r\n\tKEY\t=" KEY "\r\n", "# key = " KEY, "\xEF\xBB\xBF;key=" KEY "\nx",
+        "[video]\nkey = " KEY "extra words", "GDL_SYNC_KEY=" KEY " ./gdl", "set \"GDL_SYNC_KEY\": \"" KEY "\"",
+        "gdl: x (https://s.test/v1/key/" KEY ": Couldn't connect)", "C:\\v1\\key\\" KEY, "//v1//key//" KEY "//",
+        "the key " KEY_SHOWN ".", "the key 8d2kx q7mnp 4rt0v w3yz6", "<" KEY ">", "x-" KEY "-y", KEY, KEY_SHOWN,
+        "PUT /V1/KEY/8d2kxq7mnp4rt0vw3yz6 HTTP/1.1", "key = 8D2K", /* what a cut write left of it */
+    };
+    static char big[3 << 20];
+    GdlReport r;
+    char wide[200], path[1200], dir[1100];
+    const char *dirs[2];
+    unsigned char *b = NULL;
+    size_t n;
+
+    for (size_t i = 0; i < sizeof same / sizeof same[0]; i++)
+        CHECK(hides_to(same[i], same[i]));
+    for (size_t i = 0; i < sizeof forms / sizeof forms[0]; i++) {
+        char *out = gdl_report_hide(forms[i], strlen(forms[i]), &n);
+        CHECK(out && strstr(out, "<hidden>"));
+        CHECK(out && !strstr(out, "8D2K") && !strstr(out, "8d2k") && !strstr(out, "YZ6") && !strstr(out, "yz6"));
+        free(out);
+    }
+    CHECK(hides_to("key = " KEY " \nscale = 4\n", "key = <hidden>\nscale = 4\n"));
+    CHECK(hides_to("GET http://s.test/v1/pair/K7QM3XRA: no", "GET http://s.test/v1/pair/<hidden>: no"));
+    CHECK(hides_to("at /v1/sync/K7QM-3XRA, code K7QM-3XRA", "at /v1/sync/<hidden>, code <hidden>"));
+    CHECK(hides_to("url = https://me:pass" "@" "s.test/x", "url = https://<hidden>" "@" "s.test/x"));
+    CHECK(hides_to("token ghp_0123456789abcdefghij!", "token <hidden>!"));
+    /* Two bytes a character, and zeros in between. */
+    for (n = 0; "key = " KEY "\n"[n]; n++) {
+        wide[2 * n] = "key = " KEY "\n"[n];
+        wide[2 * n + 1] = 0;
+    }
+    memcpy(wide + 2 * n, "", 1);
+    {
+        char *out = gdl_report_hide(wide, 2 * n, &n);
+        CHECK(out && strcmp(out, "key = <hidden>\n") == 0);
+        free(out);
+    }
+    /* The home folder with its slashes doubled, as quoted text has them. */
+    CHECK(redacts_to("\"C:\\\\Users\\\\username\\\\x\" //home//username//y", "C:\\Users\\username", "username",
+                     "\"<home>\\\\x\" //home//<home>//y"));
+    CHECK(redacts_to("//home//username//y", "/home/username", "username", "<home>//y"));
+    /* Lines between BEGIN and END INPUTS that aren't inputs are text. */
+    CHECK(redacts_to(GDL_REPORT_INPUTS_BEGIN "\n/home/username/x\n" GDL_REPORT_INPUTS_END "\n", "/home/username",
+                     "username", GDL_REPORT_INPUTS_BEGIN "\n<home>/x\n" GDL_REPORT_INPUTS_END "\n"));
+    CHECK(hides_to(GDL_REPORT_INPUTS_BEGIN "\nH4sI" KEY "\n " KEY "\n" GDL_REPORT_INPUTS_END "\n",
+                   GDL_REPORT_INPUTS_BEGIN "\nH4sI" KEY "\n <hidden>\n" GDL_REPORT_INPUTS_END "\n"));
+
+    /* A player's folder with the key everywhere: none of it is in the
+     * bundle, whichever file, nor in the description or the public form. */
+    snprintf(dir, sizeof dir, "%s/secret", scratch);
+    mkdir_one(dir);
+    snprintf(path, sizeof path, "%s/last-run.log", dir);
+    rmdir_one(path); /* a stopped run's */
+    dirs[0] = dir;
+    dirs[1] = NULL;
+    n = 0;
+    while (n < sizeof big - 200) /* a log over a report's limit */
+        n += (size_t)snprintf(big + n, sizeof big - n, "gdl: sync: https://s.test/v1/key/" KEY ": line %u\n",
+                              (unsigned)n);
+    write_file(dir, "gdl.log", big, 0);
+    write_file(dir, "last-run.log", "GDL_SYNC_KEY=" KEY "\n", 0);
+    write_file(dir, "gdl.ini", "[sync]\nkey = " KEY "\nurl = \n", 0);
+    write_file(dir, "crash-20261210-180501.txt", "", 0);
+    write_file(dir, "missing.txt", "pairing " KEY_SHOWN " K7QM-3XRA\n", 0);
+    gdl_report_init(&r, "1.4.0", "gpu");
+    CHECK(gdl_report_collect(&r, dirs) == 6); /* an empty crash report too */
+    for (int i = 0; i < r.nfiles; i++) {
+        CHECK(!strstr(r.files[i].data, "8D2K") && !strstr(r.files[i].data, "K7QM"));
+        CHECK(strlen(r.files[i].data) == r.files[i].size);
+    }
+    gdl_report_set_description(&r, "My key " KEY_SHOWN " and code K7QM-3XRA don't work");
+    CHECK(strcmp(r.description, "My key <hidden> and code <hidden> don't work") == 0);
+    /* Nor when a byte that is dropped parts one. */
+    gdl_report_set_description(&r, "My code K7\xB6QM-3X\x01RA and key 8D2KXQ7MNP\x7F" "4RT0VW3YZ6");
+    CHECK(strcmp(r.description, "My code <hidden> and key <hidden>") == 0);
+    CHECK(gdl_report_pack(&r, &b, &n) == 0);
+    for (size_t i = 0; b && i + 4 <= n; i++)
+        CHECK(memcmp(b + i, "8D2K", 4) != 0);
+    free(b);
+    gdl_report_free(&r);
+    gdl_report_issue_url(big, 2000, "ABCD-EFGH", "linux", "1.4.0", "key " KEY, 0);
+    CHECK(!strstr(big, "8D2K"));
+    gdl_report_issue_url(big, 2000, "ABCD-EFGH", "linux", "1.4.0", "code K7QM\xFF-3XRA", 0);
+    CHECK(!strstr(big, "K7QM") && !strstr(big, "3XRA"));
+
+    /* Logs too big to read whole: the newest lines, not no log; a folder
+     * by a log's name is none. */
+    snprintf(path, sizeof path, "%s/gdl.log", dir);
+    {
+        FILE *f = fopen(path, "wb");
+        CHECK(f != NULL);
+        memset(big, 'x', sizeof big);
+        for (int i = 0; f && i < 24; i++) {
+            memcpy(big, "\nstart ", 7);
+            CHECK(fwrite(big, 1, sizeof big, f) == sizeof big);
+        }
+        if (f) {
+            fputs("\nthe last line\n", f);
+            fclose(f);
+        }
+    }
+    snprintf(path, sizeof path, "%s/last-run.log", dir);
+    remove(path);
+    mkdir_one(path);
+    gdl_report_init(&r, "1.4.0", "gpu");
+    gdl_report_collect(&r, dirs);
+    {
+        int log = -1;
+        for (int i = 0; i < r.nfiles; i++) {
+            CHECK(strcmp(r.files[i].name, "last-run.log") != 0);
+            if (!strcmp(r.files[i].name, "gdl.log"))
+                log = i;
+        }
+        CHECK(log >= 0 && strstr(r.files[log].data, "the last line"));
+    }
+    gdl_report_free(&r);
+    rmdir_one(path);
+    snprintf(path, sizeof path, "%s/gdl.log", dir);
+    remove(path);
+
+    /* No end in sight: every line the start of a block that never is. */
+    n = 0;
+    while (n + 40 < sizeof big)
+        n += (size_t)snprintf(big + n, sizeof big - n, "%s\n", GDL_REPORT_INPUTS_BEGIN);
+    CHECK(gdl_report_name_allowed("gdl.log"));
+    gdl_report_init(&r, "1.4.0", "gpu");
+    CHECK(gdl_report_add(&r, "gdl.log", big, n) == 0);
+    memset(big, '/', sizeof big);
+    CHECK(gdl_report_add(&r, "gdl.log", big, sizeof big) == 0);
+    gdl_report_free(&r);
+
+    /* A report that can't be saved whole isn't left cut. */
+    CHECK(gdl_report_save((const unsigned char *)"LUR1", 4, dir, path, sizeof path) == 0);
+    {
+        FILE *f = fopen(path, "rb");
+        CHECK(f != NULL);
+        if (f)
+            fclose(f);
+        remove(path);
+    }
+#if defined(__linux__) || defined(__APPLE__)
+    {
+        struct rlimit was, small;
+        struct stat st;
+        signal(SIGXFSZ, SIG_IGN);
+        getrlimit(RLIMIT_FSIZE, &was);
+        small = was;
+        small.rlim_cur = 5000;
+        setrlimit(RLIMIT_FSIZE, &small);
+        CHECK(gdl_report_save((const unsigned char *)big, 100000, dir, path, sizeof path) == -1);
+        setrlimit(RLIMIT_FSIZE, &was);
+        CHECK(stat(path, &st) != 0);
+    }
+#endif
 }
 
 static void write_file(const char *dir, const char *name, const char *text, time_t when)
@@ -606,10 +802,10 @@ static void test_inputs(const char *scratch)
     /* Redaction leaves the block as it is, even a line that holds the
      * user's name, and still redacts the dump above it. */
     {
-        const char *in = "name username here\n" GDL_REPORT_INPUTS_BEGIN "\nQUJDusername+/==\n" GDL_REPORT_INPUTS_END
+        const char *in = "name username here\n" GDL_REPORT_INPUTS_BEGIN "\nH4sI+username+/==\n" GDL_REPORT_INPUTS_END
                          "\nafter username\n";
         CHECK(redacts_to(in, "/home/username", "username",
-                         "name <home> here\n" GDL_REPORT_INPUTS_BEGIN "\nQUJDusername+/==\n" GDL_REPORT_INPUTS_END
+                         "name <home> here\n" GDL_REPORT_INPUTS_BEGIN "\nH4sI+username+/==\n" GDL_REPORT_INPUTS_END
                          "\nafter <home>\n"));
         /* No END line: not a block, so redacted as usual. */
         CHECK(redacts_to(GDL_REPORT_INPUTS_BEGIN "\nusername\n", "/home/username", "username",
@@ -696,6 +892,7 @@ int main(int argc, char **argv)
     test_gzip();
     test_names();
     test_redact();
+    test_hide(scratch);
     test_inputs(scratch);
     test_collect_pack(scratch);
     test_crash_prompt(scratch);

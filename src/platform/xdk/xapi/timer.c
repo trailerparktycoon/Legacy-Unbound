@@ -2,9 +2,11 @@
  * clock (docs/xapi.md). */
 #include "gdl_net.h"
 #include "gdl_platform.h"
+#include "gdl_rt.h"
 #include "xdk/xapi.h"
 
 #include <SDL.h>
+#include <stdio.h>
 #include <string.h>
 
 #define MAX_TIMERS 16
@@ -20,6 +22,7 @@ typedef struct Timer {
 } Timer;
 
 static Timer timers[MAX_TIMERS];
+static uint64_t slow_end_us; /* note_slow: the last frame end, 0 after a freeze */
 static UINT next_id = 1;
 static SDL_SpinLock timer_lock;
 /* GDL_INTERPOLATE (GetTickCount): 1 when a frame ended, 2 once the next
@@ -167,7 +170,12 @@ static uint64_t vsync_game_us, vsync_start_us;
 /* The count's shortest climb to 34 ticks in a frame. */
 #define VSYNC_MIN_RAMP_US 1000u
 static uint64_t vsync_lead_us = VSYNC_LEAD_US, tail_us, mid_due_us, deadline_us, wait_end_us;
+static uint64_t wait_end_rt_us; /* gdl_rt_frame_wait_us then */
 static int vblank_paced;
+/* MBEndFrame's wait (gdl_timer_frame_wait), from its start to the frame's
+ * end, and the count it waits for. */
+static int wait_known;
+static DWORD wait_target;
 
 uint64_t gdl_vsync_game_lead_us(uint64_t elapsed_us, uint64_t period_us, uint64_t lead_us)
 {
@@ -226,6 +234,15 @@ uint64_t gdl_vsync_next_vblank(uint64_t now_us, uint64_t vblank_us, uint64_t int
     return vblank_us + ((now_us - vblank_us) / interval_us + 1) * interval_us;
 }
 
+uint64_t gdl_vsync_least_start_us(uint64_t start_us, uint64_t next_us, uint64_t period_us, uint64_t display_us)
+{
+    if (!start_us || !display_us)
+        return next_us;
+    while (next_us + display_us / 2 < start_us + period_us)
+        next_us += display_us;
+    return next_us;
+}
+
 /* The clock skipped us (a freeze, platform.c): the frame's times move back
  * with it. Left as they were, the next frame starts a skip's length in the
  * future and its tick count holds that long; the game's wait for it then
@@ -233,6 +250,7 @@ uint64_t gdl_vsync_next_vblank(uint64_t now_us, uint64_t vblank_us, uint64_t int
  * after the first load, about a second a frame. */
 void gdl_timer_clock_skipped(uint64_t us)
 {
+    slow_end_us = 0;
     vsync_start_us = vsync_start_us > us ? vsync_start_us - us : 0;
     deadline_us = deadline_us > us ? deadline_us - us : 0;
     mid_due_us = mid_due_us > us ? mid_due_us - us : 0;
@@ -291,6 +309,206 @@ static uint64_t held_due(void)
     return gdl_held_due_us(mid_end_us, frame == mid_end_frame ? at : 0, gdl_clock_vsync_us());
 }
 
+/* The Switch, in a scene whose frames keep coming late (the Tower with
+ * GDL_INTERPOLATE). Two things that keep a scene that fits in step with the
+ * display make one that doesn't much slower: the frame end waits for the GPU
+ * before its swap (platform.c), so the render thread's time and the GPU's
+ * add up; and the next frame starts at a vblank still to come, so a frame a
+ * little over its two vblanks took three. While `behind`, the GPU works on
+ * alongside the next frame's drawing, and a late frame starts the next at
+ * the vblank just past: what it was late by is carried on, not rounded up.
+ *
+ * On once LATE_FRAMES of the last 32 were late, off when the game changes
+ * its scene (gdl_timer_new_scene) or a frame takes BEHIND_LOAD_US: with the
+ * two overlapped nothing says whether they would fit one after the other,
+ * and trying would show. The load screen spreads a level's load over frames
+ * of up to 200 ms, so the long frame alone missed the Tower's portals.
+ *
+ * Off too once the scene has had room to spare for a while (a level after
+ * its pause menu, which is what was slow): the render thread now and then
+ * waits for this frame's GPU work as well, for as long as its frame has
+ * room, and sees whether both fit one after the other. PROBE_FITS times in
+ * a row, a second apart, and then SETTLE_FRAMES frames that all wait, so
+ * the lead is right for it by the time a late frame is rounded up again.
+ * Each start in the same scene asks for twice as many, so a scene on the
+ * edge can't go back and forth.
+ * GDL_VSYNC_BEHIND=0 leaves it out. */
+#define LATE_FRAMES 8
+#define BEHIND_LOAD_US 250000u
+#define PROBE_EVERY 30u
+#define PROBE_EVERY_MOST 480u /* after probes that didn't fit, each doubling it */
+#define PROBE_FITS 5
+#define PROBE_SPARE_US 3000u /* of the frame, left over */
+#define PROBE_LEAST_US 6000u /* less room than this isn't worth a try */
+#define SETTLE_FRAMES 32
+/* A level too heavy for that as well (Cloud9, whose clouds cost the GPU 25
+ * ms a picture: 14 frames a second with one player). A picture in between
+ * costs as much as the game's own, so none is made from then on: the game
+ * is back at its speed with 30 pictures. Only a new scene or a load ends
+ * it: trying again in the level would show, as the motion changed each
+ * time. The other levels are at most a few percent slow, far from a
+ * quarter. Never in a LAN or online game, whose frames wait for the other
+ * consoles too. GDL_SLOW_LEVEL=0 leaves it out. */
+static int single;     /* gdl_vsync_single */
+static int playing;    /* gdl_timer_play */
+
+void gdl_timer_play(int on)
+{
+    playing = on;
+}
+
+int gdl_slow_level(GdlSlow *s, uint64_t frame_us, uint64_t period_us, int play)
+{
+    /* One long frame counts as little more than two, so that a few can't
+     * make up a slow level. */
+    uint32_t us = (uint32_t)(frame_us < period_us * 9 / 4 ? frame_us : period_us * 9 / 4), *at;
+
+    if (!play) {
+        memset(s, 0, sizeof(*s));
+        return 0;
+    }
+    at = &s->us[s->n % SLOW_FRAMES];
+    s->sum += us - *at;
+    *at = us;
+    return ++s->n >= SLOW_FRAMES && s->sum > period_us * 5 / 4 * SLOW_FRAMES;
+}
+
+static int behind;    /* 0, or which start this is, from 1 */
+static int new_scene; /* since the last frame end */
+static SDL_atomic_t probe_fits, probe_period; /* for the render thread, */
+static SDL_atomic_t roomy;                    /* and its answer: which start has room */
+
+void gdl_timer_new_scene(void)
+{
+    new_scene = 1;
+}
+
+#if SWAP_NO_VBLANK
+static uint32_t late_frames; /* a bit a frame, the newest lowest */
+static int scene_starts;
+
+static GdlSlow slow;
+
+static void note_slow(uint64_t now, uint64_t period, int load)
+{
+    static int off = -1;
+    uint64_t took = slow_end_us && now > slow_end_us ? now - slow_end_us : 0;
+
+    slow_end_us = now;
+    if (off < 0) {
+        const char *e = SDL_getenv("GDL_SLOW_LEVEL");
+        off = e && SDL_atoi(e) == 0;
+    }
+    if (load)
+        single = 0;
+    if (!gdl_slow_level(&slow, took, period, behind && playing && took && !load && !single && !gdl_net_active() &&
+                                                 gdl_config.interpolate && !off))
+        return;
+    single = 1;
+    printf("gdl: frame %llu: this level can't keep up (%.1f ms a frame): no pictures in between until the next one\n",
+           (unsigned long long)gdl_clock_frame(), slow.sum / 1000.0 / SLOW_FRAMES);
+}
+
+static void note_late(uint64_t now, uint64_t elapsed, uint64_t period)
+{
+    static int off = -1;
+    static int start;
+    int n = 0, was = behind, scene = new_scene, room = behind && SDL_AtomicGet(&roomy) == behind;
+
+    new_scene = 0;
+    if (off < 0) {
+        const char *e = SDL_getenv("GDL_VSYNC_BEHIND");
+        off = e && SDL_atoi(e) == 0;
+    }
+    if (off)
+        return;
+    note_slow(now, period, scene || elapsed >= BEHIND_LOAD_US);
+    if (scene || elapsed >= BEHIND_LOAD_US) {
+        behind = 0;
+        late_frames = 0;
+        scene_starts = 0;
+    } else if (room) {
+        behind = 0;
+        late_frames = 0;
+    } else {
+        late_frames = late_frames << 1 | (elapsed + VSYNC_GRACE_US > period);
+        for (uint32_t b = late_frames; b; b &= b - 1)
+            n++;
+        if (!behind && n >= LATE_FRAMES) {
+            SDL_AtomicSet(&probe_fits, PROBE_FITS << (scene_starts < 6 ? scene_starts : 6));
+            SDL_AtomicSet(&probe_period, (int)period);
+            scene_starts++;
+            behind = ++start;
+        }
+    }
+    if (behind != was)
+        printf("gdl: frame %llu: %s\n", (unsigned long long)gdl_clock_frame(),
+               behind ? "frames keep coming late: the GPU overlaps the next one from here"
+               : room ? "frames have room to spare: each waits for the GPU again"
+                      : "a load: each frame waits for the GPU again");
+}
+#endif
+
+int gdl_vsync_single(void)
+{
+    return vblank_paced && !gdl_config.fixed_clock && !gdl_net_active() ? single : 0;
+}
+
+int gdl_vsync_behind(void)
+{
+    return vblank_paced && !gdl_config.fixed_clock ? behind : 0;
+}
+
+/* The render thread's own. */
+static struct {
+    int which, fits;
+    unsigned frames, every;
+    uint64_t worst;
+} probe;
+
+uint64_t gdl_vsync_probe_us(int which, uint64_t work_us)
+{
+    uint64_t period = (uint64_t)SDL_AtomicGet(&probe_period), worst;
+
+    if (which != probe.which) {
+        memset(&probe, 0, sizeof(probe));
+        probe.which = which;
+        probe.every = PROBE_EVERY;
+    }
+    if (work_us > probe.worst)
+        probe.worst = work_us;
+    if (probe.fits < SDL_AtomicGet(&probe_fits) && ++probe.frames < probe.every)
+        return 0;
+    worst = probe.worst;
+    probe.worst = 0;
+    probe.frames = 0;
+    if (worst + PROBE_SPARE_US + PROBE_LEAST_US > period) {
+        probe.fits = 0;
+        return 0;
+    }
+    return period - PROBE_SPARE_US - worst;
+}
+
+void gdl_vsync_probed(int fits)
+{
+    if (!fits) {
+        probe.fits = 0;
+        probe.every = probe.every * 2 < PROBE_EVERY_MOST ? probe.every * 2 : PROBE_EVERY_MOST;
+        return;
+    }
+    probe.every = PROBE_EVERY;
+    if (++probe.fits >= SDL_AtomicGet(&probe_fits) + SETTLE_FRAMES)
+        SDL_AtomicSet(&roomy, probe.which);
+}
+
+uint64_t gdl_vsync_behind_start_us(uint64_t start_us, uint64_t next_us, uint64_t period_us, uint64_t display_us)
+{
+    uint64_t past = next_us > display_us ? next_us - display_us : 0;
+
+    /* Never a short frame: one that ended early waits for its own vblank. */
+    return gdl_vsync_least_start_us(start_us, past, period_us, display_us);
+}
+
 uint64_t gdl_vsync_lead_us(void)
 {
     return vblank_paced ? vsync_lead_us : 0;
@@ -333,10 +551,20 @@ static int vblank_frame(uint64_t now, uint64_t period)
          * with GDL_RENDER_THREAD the tail took in the wait for that swap,
          * the lead went to its most (31 ms) and frames ran short (30.4 ms
          * on average over 600 in A1); without it the game's wait ends
-         * short of the deadline and no tail is seen. */
-        if (SWAP_NO_VBLANK && wait_end_us && now > wait_end_us && now - wait_end_us < period) {
+         * short of the deadline and no tail is seen.
+         *
+         * Not the wait for the render thread's last frame at the frame end:
+         * a longer lead doesn't shorten that, it only starts it sooner.
+         * Counted, each made the other longer, up to the most, and with the
+         * draws done a vblank early A1 ran at up to one and a half times its
+         * speed. A frame done that early shows the lead is too long for it,
+         * whatever a slow one lately took. */
+        if (SWAP_NO_VBLANK && wait_end_us && now > wait_end_us) {
             uint64_t tail = now - wait_end_us, most = period - MID_AFTER_US - VSYNC_MIN_RAMP_US;
-            tail_us = tail > tail_us ? tail : tail_us > 50u ? tail_us - 50u : 0;
+            uint64_t rt = gdl_rt_frame_wait_us() - wait_end_rt_us;
+            tail = tail > rt ? tail - rt : 0;
+            if (tail < period)
+                tail_us = tail > tail_us || elapsed + period / 2 < period ? tail : tail_us > 50u ? tail_us - 50u : 0;
             vsync_lead_us = tail_us + VSYNC_LEAD_MARGIN_US;
             if (vsync_lead_us < VSYNC_LEAD_US)
                 vsync_lead_us = VSYNC_LEAD_US;
@@ -351,7 +579,15 @@ static int vblank_frame(uint64_t now, uint64_t period)
     if (!display || display > period / 2)
         display = period / 2;
 #if SWAP_NO_VBLANK
-    vsync_start_us = gdl_vsync_next_vblank(now + VSYNC_GRACE_US, vblank, display);
+    {
+        uint64_t next = gdl_vsync_next_vblank(now + VSYNC_GRACE_US, vblank, display);
+        if (vsync_start_us && gdl_rt_engaged())
+            note_late(now, now > vsync_start_us ? now - vsync_start_us : 0, period);
+        else
+            behind = 0, late_frames = 0, single = 0, slow_end_us = 0;
+        vsync_start_us = behind ? gdl_vsync_behind_start_us(vsync_start_us, next, period, display)
+                                : gdl_vsync_least_start_us(vsync_start_us, next, period, display);
+    }
 #else
     /* A swap that waits for its vblank returns just after the one that
      * shows the picture: that vblank, the nearest, starts the frame. The
@@ -362,18 +598,56 @@ static int vblank_frame(uint64_t now, uint64_t period)
 #endif
     deadline_us = vsync_start_us + period - vsync_lead_us;
     wait_end_us = 0;
+    wait_known = 0;
     mid_due_us = vsync_start_us + MID_AFTER_US;
     vblank_paced = 1;
     return 1;
+}
+
+/* GDL_TEST_HITCH=<ms>@<frame>[d][,...] (tests, up to 8): that frame takes ms
+ * longer, before the game's wait, or with d after it, in its draws. */
+static void test_hitch(int draws)
+{
+    static int n = -1;
+    static struct {
+        unsigned ms, draws;
+        unsigned long long frame;
+    } at[8];
+
+    if (n < 0) {
+        const char *e = SDL_getenv("GDL_TEST_HITCH");
+        for (n = 0; e && *e && n < 8; n++) {
+            if (sscanf(e, "%u@%llu", &at[n].ms, &at[n].frame) != 2)
+                break;
+            while (*e && *e != ',')
+                at[n].draws |= *e++ == 'd';
+            e += *e == ',';
+        }
+    }
+    for (int i = 0; i < n; i++)
+        if (at[i].frame == gdl_clock_frame() && (int)at[i].draws == draws) {
+            printf("gdl: frame %llu: a test hitch of %u ms %s\n", at[i].frame, at[i].ms,
+                   draws ? "in the draws" : "before the wait");
+            at[i].frame = UINT64_MAX;
+            gdl_sleep_us(at[i].ms * 1000u);
+        }
 }
 
 void gdl_timer_frame(void)
 {
     uint64_t end_us;
 
+    test_hitch(1);
     mid_wait = 1;
     mid_end_us = gdl_clock_us();
     mid_end_frame = gdl_clock_frame();
+    /* Vsync turned off, or a netplay session: the vblanks time nothing any
+     * more. Left as it was, the held picture went out right behind the one
+     * before it and stayed for the whole frame (a Mac, vsync turned off in
+     * play), and a session's waited for the frame end's batch, as it does
+     * only with the vblanks spacing the two (gdl_platform_mid_frame). */
+    if (gdl_config.fixed_clock || !gdl_clock_vsync_us())
+        vblank_paced = 0;
     if (!gdl_config.fixed_clock) {
         uint64_t period = gdl_clock_vsync_us();
         if (period) {
@@ -417,6 +691,8 @@ void gdl_timer_frame(void)
     }
 }
 
+static DWORD tick_count(void);
+
 /* GDL_INTERPOLATE: the game's frame held back at a frame end is shown half
  * way to the next one. With the vblanks known, once the in-between frame is
  * up (vblank_frame). Without them on the live clock, half a period after the
@@ -440,6 +716,8 @@ static DWORD mid_frame(DWORD ticks)
              * so this says nothing there. */
             if (SWAP_NO_VBLANK && gdl_clock_us() - mid_due_us > HELD_LATE_US)
                 held_late++;
+            if (!SWAP_NO_VBLANK)
+                ticks = tick_count(); /* as below */
         }
         return ticks;
     }
@@ -447,6 +725,10 @@ static DWORD mid_frame(DWORD ticks)
         if (gdl_clock_us() >= held_due()) {
             mid_wait = 0;
             gdl_platform_mid_frame();
+            /* The count as it is now: the swap may have waited for its
+             * vblank, and frame_sleep, going by the count from before it,
+             * slept that much past the end of the game's wait. */
+            ticks = tick_count();
         }
         return ticks;
     }
@@ -468,8 +750,6 @@ void gdl_timer_mid_frame_now(void)
     }
 }
 
-static DWORD tick_count(void);
-
 /* GDL_FRAME_STATS=2: time spent spinning on the tick count (calls under
  * 0.5 ms apart: the game's 34-tick wait), so a frame's busy part is its
  * length less this. Read and cleared by gdl_tick_spin_take. */
@@ -484,6 +764,28 @@ uint64_t gdl_tick_spin_take(void)
 
 static int frame_sleep(DWORD t);
 
+/* When MBEndFrame's wait ends, for vblank_frame's tail: with the count on its
+ * target. After a hitch the target can lag the count the frames keep, and
+ * the wait then ends before the deadline. Going by the deadline alone, no
+ * tail was seen: the lead stayed too short for the draws, every frame
+ * missed its vblank and play stuck at 50 ms a frame until the next hitch.
+ *
+ * The held picture goes out by then at the latest. After a long frame the
+ * count can stay a frame ahead of the target, so the wait is over as the
+ * frame starts, before the held picture is due (mid_due_us). It never went
+ * out, the next frame then had no picture in between, and as both count 34
+ * a frame it stayed so: the Switch's Tower at 30 pictures a second. A
+ * session's frame hold shows its own (net.c). */
+static void note_wait_end(DWORD t, uint64_t now)
+{
+    if (vblank_paced && !wait_end_us && (now >= deadline_us || (wait_known && (int32_t)(t - wait_target) >= 0))) {
+        wait_end_us = now;
+        wait_end_rt_us = gdl_rt_frame_wait_us();
+        if (!gdl_net_active())
+            gdl_timer_mid_frame_now();
+    }
+}
+
 /* The tick count as the game sees it, with GDL_INTERPOLATE's held frame
  * and the frame stats' spin measured. */
 static DWORD tick_report(void)
@@ -491,8 +793,7 @@ static DWORD tick_report(void)
     DWORD t = tick_count();
     {
         uint64_t now = gdl_clock_us();
-        if (vblank_paced && !wait_end_us && now >= deadline_us)
-            wait_end_us = now;
+        note_wait_end(t, now);
         if (spin_last_us && now - spin_last_us < 500)
             spin_us += now - spin_last_us;
         spin_last_us = now;
@@ -548,7 +849,6 @@ DWORD WINAPI GetTickCount(void)
 #define SLEEP_MIN_US 200u    /* a sleep shorter than this isn't worth it */
 #define SLEEP_LONGEST_US 50000u
 static int sleep_env = -1, wait_armed;
-static DWORD wait_target;
 static uint64_t sleep_worst_us = SLEEP_START_US, sleep_margin_us = SLEEP_START_US + SLEEP_PAD_US;
 static uint64_t sleep_count, sleep_total_us;
 
@@ -558,8 +858,12 @@ void gdl_timer_frame_wait(uint32_t target)
         const char *e = SDL_getenv("GDL_FRAME_SLEEP");
         sleep_env = e ? SDL_atoi(e) > 0 : FRAME_SLEEP_DEFAULT;
     }
+    test_hitch(0);
     wait_target = (DWORD)target;
-    wait_armed = sleep_env && !gdl_config.fixed_clock;
+    wait_known = !gdl_config.fixed_clock;
+    wait_armed = sleep_env && wait_known;
+    if (wait_known)
+        note_wait_end(tick_count(), gdl_clock_us()); /* it may be over already */
 }
 
 void gdl_timer_sleep_stats(uint64_t *count, uint64_t *total_us, uint64_t *margin_us)
@@ -569,16 +873,23 @@ void gdl_timer_sleep_stats(uint64_t *count, uint64_t *total_us, uint64_t *margin
     *margin_us = sleep_margin_us;
 }
 
-/* When the live clock's tick count reaches target, cur being the count
- * now; 0 when it can't say. */
-static int tick_due_us(DWORD cur, DWORD target, uint64_t *due)
+/* When the live clock's tick count reaches target; 0 when it has.
+ *
+ * The ticks still to go are counted from the clock as read here. They were
+ * counted from the count the caller had read just before: when a tick came
+ * in between, the target was one too far. Under vsync that lay past the 34
+ * the frame has, where the count holds to two periods, and the sleep ran on
+ * for another period. The game's wait asks at every turn of its loop, so
+ * many frames met it: 36 to 40 ms a frame on a Mac at 120 Hz. */
+static int tick_due_us(DWORD target, uint64_t *due)
 {
-    int32_t d = (int32_t)(target - cur);
     uint64_t period = gdl_clock_vsync_us(), now = gdl_clock_us();
+    int32_t d;
 
-    if (d <= 0)
-        return 0;
     if (!period) {
+        d = (int32_t)(target - (DWORD)(now / 1000u));
+        if (d <= 0)
+            return 0;
         *due = (now / 1000u + (uint64_t)d) * 1000u;
         return 1;
     }
@@ -591,9 +902,13 @@ static int tick_due_us(DWORD cur, DWORD target, uint64_t *due)
         uint64_t lead = period > lead_us + VSYNC_MIN_RAMP_US ? period - lead_us : VSYNC_MIN_RAMP_US;
         uint64_t e = now > vsync_start_us ? now - vsync_start_us : 0;
         uint64_t game = vsync_game_us + gdl_vsync_game_lead_us(e, period, lead_us);
-        uint64_t want = (game / 1000u + (uint64_t)d) * 1000u;
-        uint64_t r = want > vsync_game_us ? want - vsync_game_us : 0;
+        uint64_t want, r;
 
+        d = (int32_t)(target - (DWORD)(game / 1000u));
+        if (d <= 0)
+            return 0;
+        want = (game / 1000u + (uint64_t)d) * 1000u;
+        r = want > vsync_game_us ? want - vsync_game_us : 0;
         if (r <= GAME_FRAME_US)
             e = (r * lead + GAME_FRAME_US - 1) / GAME_FRAME_US;
         else
@@ -614,7 +929,7 @@ static int frame_sleep(DWORD t)
         wait_armed = 0;
         return 0;
     }
-    if (!tick_due_us(t, wait_target, &due))
+    if (!tick_due_us(wait_target, &due))
         return 0;
     /* GDL_INTERPOLATE: up for the held frame (mid_frame). */
     if (gdl_config.interpolate && mid_wait && !gdl_net_active()) {
@@ -622,7 +937,7 @@ static int frame_sleep(DWORD t)
             cap = mid_due_us;
         else if (!gdl_config.fixed_clock)
             cap = (cap = held_wake()) ? cap : held_due();
-        else if (mid_wait != 2 || !tick_due_us(t, mid_tick + GAME_FRAME_US / 2000u, &cap))
+        else if (mid_wait != 2 || !tick_due_us(mid_tick + GAME_FRAME_US / 2000u, &cap))
             cap = 0;
         if (cap && cap < due)
             due = cap;

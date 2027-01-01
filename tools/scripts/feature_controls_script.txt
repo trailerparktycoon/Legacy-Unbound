@@ -1,0 +1,15 @@
+# GDL_START_SCREEN_SCRIPT for feature_check.py's controls run (the format:
+# src/game/net_screen.c). GDL_CONTROLS_SEEN=0, a new player: OK on Play
+# shows the Controls page before the game starts; BACK returns to the
+# menu; UP wraps to its last item, Controls, and OK opens the page again.
+400 page menu
+1000 OK
+1700 page play
+1800 shot window-1.ppm
+2000 BACK
+2600 UP
+2700 OK
+3400 page item
+3500 shot window-2.ppm
+3700 BACK
+4200 end

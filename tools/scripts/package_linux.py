@@ -57,15 +57,16 @@ README_TEXT = """Legacy Unbound for Linux (x86-64)
 
 This folder holds no game files. You supply your own copy of the game:
 
+  - your disc image (.iso), under any name and in any folder: choose it
+    under Game files in the launcher, or when ./gdl asks for it, or
   - the files extracted from your disc, in a folder named disc next to gdl
-    (disc/default.xbe and the rest), or
-  - your disc image next to gdl, named gdl.iso.
+    (disc/default.xbe and the rest).
 
 Run ./gdl-launcher for the settings and Play, or ./gdl to start the game
 directly. Settings, saves and logs go in the user folder the launcher shows.
 
 Steam Deck: in Desktop Mode, unpack this folder somewhere in your home
-folder and put your disc next to gdl as above. In Steam choose Games > Add
+folder. In Steam choose Games > Add
 a Non-Steam Game to My Library, click Browse, set the file type to All
 Files, pick gdl and add it. Then play it from your library in Game Mode:
 it fills the screen, and Steam Input gives the Deck's buttons to the game

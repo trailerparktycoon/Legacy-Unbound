@@ -27,9 +27,13 @@ const char *tr_shipped(void);
  * shipped picks. *is_shipped says which. */
 const char *tr_choices_target(int dev, int *is_shipped);
 /* Loads the choices file (missing is empty) over base (text, or NULL):
- * base lines count but are never saved; a file line wins over them. */
+ * base lines count but are never saved; a file line wins over them, and the
+ * last of two for the same thing over the first. Capitals don't matter. */
 void tr_choices_load(const char *path, const char *base);
-/* Saves it (temp file, then replaced). 0 on success. */
+/* Saves it (temp file, then replaced). 0 on success. A file that was there
+ * but couldn't be read when it was loaded, as while another program held
+ * it, is read first and the picks made since go over it; until it can be,
+ * nothing is saved (-1) and the picks stay here for the next save. */
 int tr_choices_save(const char *path);
 /* The model a line names: "*" for the default, "LEVELS/levelA1/" for a
  * folder, or a key's 16 hex digits. NULL when there is no such line. */
@@ -40,6 +44,9 @@ void tr_choice_set(const char *what, const char *model);
  * whether it is the texture's own line (1), its folder's (2) or the
  * default's (0). */
 const char *tr_choice_for(uint64_t key, const char *dir, int *from);
+/* A pick for a texture in dir: model, or its folder's when NULL. It gets a
+ * line of its own only when it wouldn't go through that model without. */
+void tr_pick(uint64_t key, const char *dir, const char *model);
 
 /* ---- the disc's folders ---- */
 

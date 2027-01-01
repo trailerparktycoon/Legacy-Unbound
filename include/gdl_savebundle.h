@@ -31,6 +31,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "gdl_charrec.h"
 
@@ -46,6 +47,8 @@ extern "C" {
 /* Backups kept in <user>/backups, the newest. */
 #define GDL_LUS_KEEP 10
 #define GDL_LUS_PATH 1024
+/* A slot's Game.xsv: a SHA-1 of the body, then the body. */
+#define GDL_XSV_SIZE (20u + GDL_CHAR_SIZE)
 
 typedef struct GdlLus {
     unsigned flags;
@@ -89,6 +92,39 @@ const char *gdl_lus_class_name(int cls);
 /* 1 when the two slots hold different saves (or one is empty). */
 int gdl_lus_slot_differs(const GdlLus *a, const GdlLus *b, int slot);
 
+/* ---- one save file, whole or not at all (docs/xapi.md, "save") ---- */
+
+/* Whether path names a slot's Game.xsv, and whether its n bytes are a whole
+ * save: the right length, and signed. */
+int gdl_save_is_xsv(const char *path);
+int gdl_save_whole(const unsigned char *xsv, size_t n);
+/* The newest whole save for the Game.xsv at path (which may be missing or
+ * damaged): where it is, its path in from, its bytes in xsv
+ * (GDL_XSV_SIZE + 1 bytes of room). */
+enum {
+    GDL_SAVE_NONE = -1,
+    GDL_SAVE_FILE, /* path itself */
+    GDL_SAVE_TMP,  /* path.tmp: finished, and cut off before it was put in place */
+    GDL_SAVE_BAK,  /* path.bak: the one before */
+    GDL_SAVE_OLD,  /* <folder>.old: as versions up to 0.9.8 left it */
+};
+int gdl_save_newest(const char *path, char *from, size_t n, unsigned char *xsv);
+/* f's bytes on the disk itself: 0, or -1 when any of it failed since the
+ * file was opened (a full disk may only say so here). close closes f too. */
+int gdl_save_flush(FILE *f);
+int gdl_save_close(FILE *f);
+/* tmp (written and flushed) in place of path, which is kept as path.bak,
+ * or as path.damaged when it is a damaged save and path.bak a whole one.
+ * 0, or -1 with path as it was and tmp gone. */
+int gdl_save_commit(const char *tmp, const char *path);
+/* path when it is missing: the newest whole copy moved there (a file with
+ * no signature: its .bak). 1 when one was, its old path in from. */
+int gdl_save_recover(const char *path, char *from, size_t n);
+/* A slot's folder dir taken away: kept as <dir>.removed. 0 or -1. */
+int gdl_save_remove_slot(const char *dir);
+/* n bytes as path, through path.tmp. 0, or -1 with path as it was. */
+int gdl_save_put(const char *path, const unsigned char *data, size_t n);
+
 /* How the saves are written. NULL anywhere: the C library on <user>/U.
  * busy: nonzero while the saves can't change (a netplay session). */
 typedef struct GdlSaveIo {
@@ -122,10 +158,11 @@ void gdl_lus_backup_dir(const char *user, char *out, size_t n);
 int gdl_lus_prune(const char *dir, int keep);
 
 /* Replaces every slot of the user folder with b's (an empty slot in b
- * removes the slot here). First the saves there now are written to
- * <user>/backups (its path in backup) and the backups pruned to
- * GDL_LUS_KEEP; if that fails, nothing changes. A write that fails puts
- * the backup back. 0, or -1 with why in err. */
+ * removes the slot here; one that is the same already isn't touched).
+ * First the saves there now are written to <user>/backups (its path in
+ * backup; the newest one when that holds the same saves) and the backups
+ * pruned to GDL_LUS_KEEP; if that fails, or there is no room for the new
+ * saves, nothing changes. A write that fails puts the old saves back. 0, or -1 with why in err. */
 int gdl_lus_apply(const char *user, const GdlLus *b, const GdlSaveIo *io, char *backup, size_t backup_n, char *err,
                   size_t err_n);
 
@@ -137,6 +174,10 @@ int gdl_lus_backup(const char *user, const GdlLus *b, char *path, size_t n);
  * the times): the same saves, the same hash. 0 when b holds none, never
  * for one that holds some. Cross-save (gdl_sync.h) compares them. */
 unsigned long gdl_lus_hash(const GdlLus *b);
+/* The hash 0.9.6 to 0.9.8 made of the same saves, which they cut on the
+ * way (gdl_char_cut_098): what a device updated from one of them has in
+ * its sync-state.txt. */
+unsigned long gdl_lus_hash_098(const GdlLus *b);
 
 /* .lus files in dirs (NULL-terminated; a missing folder is skipped), the
  * newest first, at most max. */

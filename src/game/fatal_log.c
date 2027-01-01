@@ -1,18 +1,20 @@
-/* The game's fatal-error screen, for the native builds.
+/* The game's fatal errors, for the native builds.
  *
  * FatalErrorC and FatalErrorf (code/mb/ml_error.c) hand their text to
  * bulletproof_printf, which on the console drew it on a bare screen, and
- * then call pbErrorDie, which never returns. The decomp's
- * bulletproof_printf is the PS2 one and isn't built (pb_error.c, #if 0),
- * so on hardware run 15 the game reached FatalErrorC, the generated stub
- * swallowed the text and the console sat on a black screen.
+ * then call pbErrorDie, which never returns. Its code is the PS2's, whose
+ * calls do nothing here: on hardware run 15 the console sat on a black
+ * screen, and a PC's window froze with nothing in the log. So patches.txt
+ * gives the two gdl_fatal_text instead.
  *
- * This one logs the text and the call chain (frame pointers: the build
- * has -fno-omit-frame-pointer) on stderr and in fatal.txt next to the log
- * (sdmc:/switch/gdl/ on the Switch), then stops with exit code 71, so a run
- * ends with the reason instead of a hang. On the Switch each address is
- * also given as an offset from the NRO's start, for addr2line on gdl.elf.
- * EmergencyMessageBox, fakeps2's file-error loop, does the same with 72. */
+ * It logs the text and the call chain (frame pointers: the build
+ * has -fno-omit-frame-pointer) on stderr and in fatal.txt with the other run
+ * files (gdl_run.h; sdmc:/switch/gdl/ on the Switch), where the start screen
+ * looks for it. Then the hook (net_screen.c) starts the
+ * game again at its start screen, which offers to report it, or the run
+ * stops with exit code 71, so it ends with the reason instead of a hang. On
+ * the Switch each address is also given as an offset from the NRO's start,
+ * for addr2line on gdl.elf. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,13 +48,15 @@ static uintptr_t module_base(void)
 /* The macOS game build (docs/macos.md): offsets from the executable's
  * Mach-O header, as mac_crash.c gives them (atos -l 0x100000000). */
 #include <mach-o/ldsyms.h>
-#define GDL_FATAL_FILE "fatal.txt"
+#include "gdl_run.h"
+#define GDL_FATAL_FILE gdl_run_path("fatal.txt")
 #define GDL_MODULE_BASE ((uintptr_t)&_mh_execute_header)
 #elif defined(__linux__)
 /* The Linux game build (docs/linux.md): offsets from gdl's load address
  * (a PIE), for addr2line on the unstripped gdl. */
+#include "gdl_run.h"
 extern char __executable_start[];
-#define GDL_FATAL_FILE "fatal.txt"
+#define GDL_FATAL_FILE gdl_run_path("fatal.txt")
 #define GDL_MODULE_BASE ((uintptr_t)__executable_start)
 #else
 #include "gdl_run.h"
@@ -108,6 +112,8 @@ GDL_NOINLINE static void put_frames(FILE *f, void *const *fp)
 }
 #endif
 
+void (*gdl_fatal_hook)(int code);
+
 GDL_NOINLINE static void fatal(const char *what, const char *msg, void *const *fp, int code)
 {
     FILE *f = fopen(GDL_FATAL_FILE, "w");
@@ -122,20 +128,12 @@ GDL_NOINLINE static void fatal(const char *what, const char *msg, void *const *f
         put_frames(f, fp);
         fclose(f);
     }
+    if (gdl_fatal_hook)
+        gdl_fatal_hook(code);
     exit(code);
 }
 
-void bulletproof_printf(const char *msg)
+void gdl_fatal_text(const char *msg)
 {
     fatal("the game stopped with an error", msg, (void *const *)GDL_FRAME_ADDRESS, 71);
-}
-
-/* fakeps2's file calls (sceOpen and the rest, code/fakeps2/fakelib.c) call
- * this in an endless loop when a file won't open: on the console it put up
- * a message box. Here it logs the message and the call chain and stops
- * with exit code 72 (hardware run 19 spun in it). gdl_fopen logs which
- * file failed just before. */
-void EmergencyMessageBox(char *msg)
-{
-    fatal("EmergencyMessageBox", msg, (void *const *)GDL_FRAME_ADDRESS, 72);
 }

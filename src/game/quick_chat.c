@@ -2,14 +2,16 @@
  * up to three of the last ones said in the session, top left, each the
  * hero's name in the hero's colour and the phrase in white, in the game's
  * menu font. Each shows for CHAT_SHOW_MS and fades out over the last
- * CHAT_FADE_MS.
+ * CHAT_FADE_MS. A player who leaves, loses the connection or joins
+ * mid-game gets a line there too ("left the game").
  *
- * net.c tells this file of a message (gdl_net_chat_hook) from its frame,
- * and the game's text pass (MBRenderText, through src/game/patches.txt)
- * draws them after its own text, only in frames that are drawn: a
- * rollback's replayed frames draw nothing. The glyphs go straight to
- * DrawBlit, as MBRenderText's do, from a blit of this file's own; nothing
- * goes into the game's message list (messages[], which is game state).
+ * net.c tells this file of a message (gdl_net_chat_hook) or of a player
+ * (gdl_net_player_hook) from its frame, never from a replayed one, and the
+ * game's text pass (MBRenderText, through src/game/patches.txt) draws them
+ * after its own text, only in frames that are drawn: a rollback's replayed
+ * frames draw nothing. The glyphs go straight to DrawBlit, as
+ * MBRenderText's do, from a blit of this file's own; nothing goes into the
+ * game's message list (messages[], which is game state).
  * The game's memory is only read: the fonts' letter tables, and the
  * player's name and colour. */
 #include <stdio.h>
@@ -33,9 +35,13 @@ extern unsigned int player_pal[];
 #define CHAT_Y 24
 #define CHAT_SCALE 0.5f
 
-static struct {
-    int port, phrase;
+static struct chat_line {
+    int port;
+    const char *words;
     uint64_t at_ms;
+    int gone;         /* the player is out: the name and colour stay as they were then */
+    unsigned int pal; /* the hero's colour, 0xRRGGBB */
+    char name[16];
 } lines[CHAT_LINES];
 static int nlines;
 
@@ -46,24 +52,61 @@ static uint64_t now_ms(void)
     return gdl_clock_us() / 1000u;
 }
 
-/* From net.c's frame: the newest at the bottom, the oldest pushed out. */
-static void chat_said(int port, int phrase)
+/* The line's hero as the game has it now: its name, "Player 3" before it has
+ * one, and its colour. A player who left since keeps the last ones (the
+ * game clears the name: inactivate_player). */
+static void take_hero(struct chat_line *l)
 {
-    if (port < 0 || port > 3 || !gdl_net_chat_phrase(phrase))
+    const struct player *p = &players[l->port];
+
+    if (l->gone || (l->name[0] && !p->save.name[0]))
+        return;
+    l->pal = (unsigned)p->plyr_color < 4 ? player_pal[p->plyr_color] : 0xFFFFFFu;
+    memcpy(l->name, p->save.name, 8);
+    l->name[8] = 0;
+    if (!l->name[0])
+        snprintf(l->name, sizeof(l->name), "Player %d", l->port + 1);
+}
+
+/* From net.c's frame: the newest at the bottom, the oldest pushed out. */
+static void line_add(int port, const char *words, int gone)
+{
+    struct chat_line *l;
+
+    if (port < 0 || port > 3 || !words)
         return;
     if (nlines == CHAT_LINES) {
         memmove(&lines[0], &lines[1], sizeof(lines[0]) * (CHAT_LINES - 1));
         nlines--;
     }
-    lines[nlines].port = port;
-    lines[nlines].phrase = phrase;
-    lines[nlines].at_ms = now_ms();
-    nlines++;
+    l = &lines[nlines++];
+    memset(l, 0, sizeof(*l));
+    l->port = port;
+    l->words = words;
+    l->at_ms = now_ms();
+    take_hero(l);
+    l->gone = gone;
+}
+
+static void chat_said(int port, int phrase)
+{
+    line_add(port, gdl_net_chat_phrase(phrase), 0);
+}
+
+static void player_went(int port, int what)
+{
+    const char *words = gdl_net_player_words(what);
+
+    /* What the screen says, for ci.py's who_check. */
+    if (words)
+        printf("gdl: net: shown: player %d %s\n", port + 1, words);
+    line_add(port, words, what != GDL_NET_JOINED);
 }
 
 void gdl_quick_chat_install(void)
 {
     gdl_net_chat_hook = chat_said;
+    gdl_net_player_hook = player_went;
 }
 
 /* The game's text colour for an 0xRRGGBB colour (MBSetFontColor's), with
@@ -120,27 +163,22 @@ void gdl_quick_chat_draw(void)
         !pbg || !pbg->blit_p)
         return;
     for (int i = 0; i < nlines; i++) {
-        const struct player *p = &players[lines[i].port];
+        struct chat_line *l = &lines[i];
         uint64_t age = now > lines[i].at_ms ? now - lines[i].at_ms : 0;
-        unsigned int alpha = 0x80, pal;
-        char name[16];
+        unsigned int alpha = 0x80;
         int y = CHAT_Y + n * (int)(font->Height * CHAT_SCALE + 3), x;
 
         if (age > CHAT_SHOW_MS - CHAT_FADE_MS)
             alpha = (unsigned int)(0x80 * (CHAT_SHOW_MS - age) / CHAT_FADE_MS);
-        pal = (unsigned)p->plyr_color < 4 ? player_pal[p->plyr_color] : 0xFFFFFFu;
-        memcpy(name, p->save.name, 8);
-        name[8] = 0;
-        if (!name[0])
-            snprintf(name, sizeof(name), "Player %d", lines[i].port + 1);
+        take_hero(l);
         /* A dark copy a pixel down and right under each, to read over any
          * floor. */
-        x = draw_string(font, fi, CHAT_X + 1, y + 1, CHAT_SCALE, text_argb(0, alpha), name);
+        x = draw_string(font, fi, CHAT_X + 1, y + 1, CHAT_SCALE, text_argb(0, alpha), l->name);
         draw_string(font, fi, x + (int)(mbfont_space[fi] * CHAT_SCALE) * 2, y + 1, CHAT_SCALE, text_argb(0, alpha),
-                    (char *)gdl_net_chat_phrase(lines[i].phrase));
-        x = draw_string(font, fi, CHAT_X, y, CHAT_SCALE, text_argb(pal, alpha), name);
+                    l->words);
+        x = draw_string(font, fi, CHAT_X, y, CHAT_SCALE, text_argb(l->pal, alpha), l->name);
         draw_string(font, fi, x + (int)(mbfont_space[fi] * CHAT_SCALE) * 2, y, CHAT_SCALE,
-                    text_argb(0xFFFFFFu, alpha), gdl_net_chat_phrase(lines[i].phrase));
+                    text_argb(0xFFFFFFu, alpha), l->words);
         n++;
     }
 }

@@ -38,9 +38,11 @@
  * has the game write player 1 to that save slot at that frame with its
  * own PlayerWriteSaveFile (as the select screen's Save does), and
  * GDL_GAMECHECK_LOAD=<slot>[,<slot>...] reads each back at frame 30 with its own
- * XBOX_LoadGauntletPlayer, each with a line of the save's facts:
+ * XBOX_LoadGauntletPlayer, each with a line of the save's facts. over: how
+ * many of its fields are past the limits an online game holds a character
+ * to (charrec.c), 0 for anything the game wrote.
  *
- *   save slot 3 rc 1 name A class 0 leveltot 1 exp 0 gold_found 0 gems 1 */
+ *   save slot 3 rc 1 name A class 0 leveltot 1 exp 0 gold_found 0 gems 1 over 0 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +52,7 @@
 #include "shared/item.h"
 #include "shared/player.h"
 #include "game/items.h"
+#include "gdl_charrec.h"
 
 int PlayerWriteSaveFile(int plyr, int slot);                /* player.13c.c */
 int XBOX_LoadGauntletPlayer(struct P_SAVE *save, int slot); /* memcard.5.c */
@@ -57,13 +60,16 @@ int XBOX_LoadGauntletPlayer(struct P_SAVE *save, int slot); /* memcard.5.c */
 /* A save's facts, the same line for the one written and the one read. */
 static void save_line(FILE *out, const char *what, int slot, int rc, const struct P_SAVE *sv)
 {
+    static unsigned char held[GDL_CHAR_SIZE];
     int alt = sv->last_alttype, gems = 0, k;
     if (alt < 0 || alt > 15)
         alt = 0;
     for (k = 0; k < 8; k++)
         gems += sv->stuff[alt].crystals[k];
-    fprintf(out, "%s slot %d rc %d name %.8s class %d leveltot %d exp %d gold_found %d gems %d\n", what, slot, rc,
-            sv->name, sv->last_alttype, sv->leveltot, sv->atts[alt].exp, sv->stats[alt].gold_found, gems);
+    memcpy(held, sv, sizeof held);
+    fprintf(out, "%s slot %d rc %d name %.8s class %d leveltot %d exp %d gold_found %d gems %d over %u\n", what, slot,
+            rc, sv->name, sv->last_alttype, sv->leveltot, sv->atts[alt].exp, sv->stats[alt].gold_found, gems,
+            gdl_char_clamp(held));
     fflush(out);
 }
 

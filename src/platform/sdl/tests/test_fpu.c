@@ -1,6 +1,7 @@
-/* The x87 control word (src/platform/sdl/fpu.c): set to the Xbox's word,
- * or GDL_X87_CW; restored at frame end after something else changes it;
- * and its precision really reaches double arithmetic.
+/* The float control word (src/platform/sdl/fpu.c): the x87's set to the
+ * Xbox's word, or GDL_X87_CW; restored at frame end after something else
+ * changes it; and its precision really reaches double arithmetic. On the
+ * 64-bit builds the same for SSE's and NEON's, with denormals.
  *
  *     platform_fpu [expected-hex]    (default 027F) */
 #include "gdl_platform.h"
@@ -34,6 +35,23 @@ static double third(void)
     volatile double a = 1.0, b = 3.0;
     return a / b;
 }
+#elif defined(_M_X64) || defined(__x86_64__)
+#include <xmmintrin.h>
+#define HAVE_SIMD 1
+/* Denormals flushed and read as zero, as -ffast-math's start-up code sets it. */
+static void flush_denormals(void) { _mm_setcsr(_mm_getcsr() | 0x8040); }
+#elif defined(__aarch64__)
+#define HAVE_SIMD 1
+static void flush_denormals(void) { __asm__ volatile("msr fpcr, %0" : : "r"((uint64_t)1 << 24)); }
+#endif
+
+#ifdef HAVE_SIMD
+/* Half the smallest normal double: 0 where denormals are flushed. */
+static double half_smallest(void)
+{
+    volatile double a = 2.2250738585072014e-308, b = 0.5;
+    return a * b;
+}
 #endif
 
 int main(int argc, char **argv)
@@ -60,7 +78,15 @@ int main(int argc, char **argv)
     (void)expected;
     CHECK(gdl_fpu_init() == -1);
     CHECK(gdl_fpu_check(&was) == 0);
-    printf("platform_fpu: no x87 game code on this build\n");
+#ifdef HAVE_SIMD
+    CHECK(half_smallest() > 0);
+    flush_denormals();
+    CHECK(half_smallest() == 0);
+    CHECK(gdl_fpu_check(&was) == 1);
+    CHECK(half_smallest() > 0);
+    CHECK(gdl_fpu_check(&was) == 0);
+#endif
+    printf("platform_fpu: float control word 0x%04X\n", (unsigned)gdl_fpu_control_word());
 #endif
     if (failures)
         fprintf(stderr, "platform_fpu: %d failure(s)\n", failures);

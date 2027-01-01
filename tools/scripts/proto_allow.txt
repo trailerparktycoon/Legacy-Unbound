@@ -1,0 +1,7 @@
+# Calls that disagree with the function they reach, known and safe
+# (tools/scripts/proto_check.py; docs/build.md, "Calls that disagree").
+# Each line is "<kind> <function>"; a new finding not listed here fails CI.
+# Checked against the decomp at the pin of 2026-12-23.
+
+missing-args MBGetRomTexture   # (texidx, texptr): some callers leave texptr out, and it is never read
+short-result XGetAudioFlags    # 32 bits read as an unsigned long: memcard.10.c tests bit 0 alone

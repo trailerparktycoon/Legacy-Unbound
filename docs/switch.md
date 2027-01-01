@@ -1,43 +1,41 @@
 # Nintendo Switch build
 
-A homebrew target (devkitPro, libnx) inside this repo: the same CMake
-project, the same platform layer and XDK modules, built for arm64 Horizon
-and packed as NROs. Testing on a real console follows
+A homebrew target (devkitPro and libnx) in the same CMake project, with the same
+platform layer, built for arm64 and packed as NROs.
+
+- [Build](#build) and [files on the SD card](#files-on-the-sd-card)
+- [How it fits the platform layer](#how-it-fits-the-platform-layer)
+- [The game build](#the-game-build-gdlnro)
+- [Frame pacing and the CPU clock](#frame-pacing-and-the-cpu-clock-gdlnro)
+- [Movies](#movies-gdlnro)
+- [The smoke test](#the-smoke-test) and [hardware checks](#hardware-checks)
+
+Testing on a real console follows
 [switch.md](switch.md).
 
 ## What builds
 
-| NRO | From | What it does today |
+| File | From | What it is |
 | --- | --- | --- |
-| `build/switch/src/platform/smoke/gdl_smoke.nro` | `src/platform/smoke/smoke.c` | The platform smoke test, below. Boot this one. |
-| `build/switch/gdl.nro` | `src/platform/sdl/main.c`, `src/game/` | The game: the platform layer, then the decomp's `GauntletMain`. Functions without C are stubs that log and stop it (below). |
-| `build/pc64/RelWithDebInfo/gdl.exe` | The same as `gdl.nro`, with `-DGDL_GAME_C=ON` on 64-bit Windows | Not an NRO: `gdl.nro`'s game build on the PC, to reproduce a console run headless (docs/pc64.md). |
+| `build/switch/gdl.nro` | `src/platform/sdl/main.c`, `src/game/` | the game |
+| `build/switch/src/platform/smoke/gdl_smoke.nro` | `src/platform/smoke/smoke.c` | a test of the platform layer, with no game files |
 
-Both are about 6 MB and use libnx's default icon (no game art). The test
-executables of the XDK modules build too, as ELFs only, so CI proves all of
-the platform code compiles for arm64; they don't run on the Switch.
+The same game build on a PC is pc64 ([pc64.md](pc64.md)). Use it to reproduce a
+console run without a console. The platform tests also compile for the Switch,
+but don't run there.
 
 ## Packages
 
-devkitPro with the Switch group, plus these (all from `dkp-pacman`):
+devkitPro with the Switch group, plus:
 
 ```sh
 dkp-pacman -S switch-dev switch-cmake switch-sdl2 switch-mesa switch-pkg-config
 ```
 
-`switch-dev` is libnx, devkitA64 and switch-tools (elf2nro, nacptool,
-nxlink); `switch-cmake` is `Switch.cmake`. `switch-sdl2` needs
-`switch-mesa`, which needs `switch-libdrm_nouveau`. The PC has libnx
-4.12.0, devkitA64 r30 (gcc 16.1.0), switch-sdl2 2.28.5, switch-mesa 20.1.0
-and switch-tools 1.13.1; nothing had to be installed for this.
-`switch-glad` is installed on the PC but not used: the port loads GL
-through its own table (`src/platform/gl/gdl_gl.h`) and
-`SDL_GL_GetProcAddress`.
-
 ## Build
 
-On Windows, from devkitPro's MSYS shell (`C:\devkitPro\msys2\usr\bin\bash.exe -l`),
-with the native Python for the generator:
+On Windows, from devkitPro's MSYS shell
+(`C:\devkitPro\msys2\usr\bin\bash.exe -l`), with the native Python:
 
 ```sh
 cmake -S ~/repos/gdl-port -B ~/repos/gdl-port/build/switch -G "Unix Makefiles" \
@@ -46,51 +44,89 @@ cmake -S ~/repos/gdl-port -B ~/repos/gdl-port/build/switch -G "Unix Makefiles" \
 cmake --build ~/repos/gdl-port/build/switch --parallel 4
 ```
 
-- `CMAKE_DEPENDS_USE_COMPILER=OFF`: devkitA64's gcc writes `C:/` paths
-  into its depfiles and MSYS make reads the colon as a second target.
-- On Linux or macOS drop that flag and the Python path; Ninja works too.
-- `python tools/ci.py` runs the same build (step `switch`, in
-  `build/ci-switch`) whenever it finds devkitPro, and checks both NROs
-  have an NRO header and an AArch64 ELF. Without devkitPro it builds in
-  devkitPro's own Docker image (`devkitpro/devkita64`, pinned by digest
-  in ci.py's `SWITCH_IMAGE` and pulled the first time; arm64 and amd64), with the tree and its git folder mounted at the
-  same paths and the build run as your user, so it leaves no root-owned
-  files. That is how the Mac checks it in CI (`STEP_HOSTS`, with colima
-  as the Docker engine: `brew install colima docker`, `colima start`).
-  With neither the step says `skipped`; `--no-switch` skips it on purpose.
-  The PC still builds it with `python tools/ci.py --all-hosts`.
-- By hand in Docker, from the checkout:
+`CMAKE_DEPENDS_USE_COMPILER=OFF` is needed there because MSYS make trips over
+the `C:/` paths in the depfiles. On Linux or a Mac, leave out that flag and the
+Python path.
 
-  ```sh
-  docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" \
-    devkitpro/devkita64 sh -c 'cmake -S . -B build/switch -G "Unix Makefiles" \
-    -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake -DCMAKE_BUILD_TYPE=Release \
-    && cmake --build build/switch --parallel 4'
-  ```
+**In Docker,** with no devkitPro installed, from the checkout:
 
-  In a worktree also mount the main checkout's `.git` folder at its path.
+```sh
+docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" \
+  devkitpro/devkita64 sh -c 'cmake -S . -B build/switch -G "Unix Makefiles" \
+  -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake -DCMAKE_BUILD_TYPE=Release \
+  && cmake --build build/switch --parallel 4'
+```
+
+In a worktree, also mount the main checkout's `.git` folder at its path.
+
+**In CI,** `tools/ci.py`'s `switch` step uses devkitPro if it finds it, or else
+the same Docker image (pinned in `SWITCH_IMAGE`), and checks both NROs.
+`--no-switch` skips it. The Mac runs this step for CI, with colima. The PC does
+with `--all-hosts`.
+
+## Files on the SD card
+
+Everything is in `sdmc:/switch/gdl/`. nxlink and hbmenu don't make the folder,
+so make it once.
+
+| Path | What |
+| --- | --- |
+| `gdl.nro`, `gdl_smoke.nro` | the programs |
+| `disc/` | the player's extracted game files |
+| `*.iso` | or a disc image, under any name. One in another folder is picked on the start screen |
+| `user/` | saves and `gdl.ini` |
+| `hd-textures.gtp` | optional: the 2x HD pack ([hd-textures.md](hd-textures.md)) |
+| `env.txt` | optional settings, one `GDL_NAME=value` per line, `#` for comments. It wins over the defaults |
+| `gdl.log` | the log, unless started with `nxlink -s` |
+| `previous-run.log` | the run before's log, for a problem report |
+| `exit-state.txt` | `clean` after a normal exit. Missing means it crashed |
+| `crash-YYYYMMDD-HHMMSS.txt` | crash reports (UTC). The newest 5 are kept |
+| `missing.txt` | missing functions a stub caught: `0x<Xbox address> <name> <caller>` |
+| `heap-exit.txt` | memory a run left locked ([below](#starting-again-from-the-homebrew-menu)) |
+| `report-seen.txt`, `legacy-unbound-report-*.lur` | problem reports ([report.md](report.md)) |
+
+Game files stay on the player's SD card. They are never in an NRO, in git or in
+a release.
+
+To name an address from a crash report:
+
+```sh
+aarch64-none-elf-addr2line -f -e build/switch/gdl.elf 0x<offset>
+```
 
 ## How it fits the platform layer
 
 Nothing above `src/platform/` knows it is on a Switch.
 
-| Part | Switch side |
+| Part | On the Switch |
 | --- | --- |
-| Window and GL | switch-sdl2's video driver gives an EGL window; the same GL 3.3 core context the PC asks for comes from Mesa's nouveau driver (switch-mesa), so `src/platform/gl/` and the D3D8 layer are unchanged. The D3D back buffer (640x480) is scaled into the 1280x720 (handheld) or 1920x1080 (docked) screen by the existing present blit. |
-| Pads | SDL's Switch joystick driver and its built-in game controller mapping feed `src/platform/xdk/xapi/pad.c`: the Joy-Con pair or Pro Controller is an Xbox pad. Face buttons map by position (below). switch-sdl2 opens all eight Npad slots as controllers at start-up whether or not anything is attached (joystick 0 is No1 plus the handheld Joy-Con, joystick i is No(i+1)), and sends no hot-plug events. So on the Switch `pad.c` counts ports 1 to 3 as plugged in only while libnx reports a controller style on that slot (`src/platform/switch/nx_pad.c`), checked each time the game asks. Port 0 is always present, as on the PC. The first sitting saw `pads seen 0xF` with only the handheld Joy-Con before this. Up to four players: switch-sdl2 sets single Joy-Con to sideways (horizontal hold) with their own button mapping, and opens the system controller screen by itself when the Joy-Con leave the console. Minus and plus held together on any pad open that screen on demand (`gdl_nx_pad_setup`, for four players, each box in that player's panel colour), to pair a third and fourth controller or split a Joy-Con pair mid-game. |
-| Audio | SDL's Switch audio driver at 48 kHz S16 stereo, the format `src/platform/xdk/audio` already mixes. |
-| Start-up | `src/platform/switch/nx_init.c`, through libnx's `userAppInit`/`userAppExit` hooks, so `main()` is the PC's. Every executable links it. |
-| Floats | `-ffp-contract=off -fwrapv` on the port and game code (no FMA contraction on arm64). |
-| Screen | `src/platform/sdl/platform.c` opens the window at 1280x720 handheld or 1920x1080 docked (`appletGetOperationMode`), and on the `OnOperationMode` hook resizes it; switch-sdl2 remakes the EGL surface at the new size, and the present blit already reads the drawable size each frame. |
-| HOME and sleep | `src/platform/switch/nx_applet.c` sets focus handling to `SuspendHomeSleepNotify` (the system still suspends the process, and the `OnFocusState` hook still fires) and hooks `OnFocusState`, `OnResume` and `OnOperationMode`. Out of focus, `gdl_platform_poll` pauses the SDL audio device, stops rumble, pauses the real clock (so no long frame after) and waits without presenting until focus is back. Started from a launcher by title takeover, though, HOME freezes the process with no focus message before or after (check S3), so `platform.c` also treats a gap of over a second between polls as a freeze: the clock skips it, leaving one frame, and held rumble is sent again. After a wake from sleep, a log that went to nxlink (whose socket the sleep's Wi-Fi drop kills) goes on in `gdl.log` on the SD card, appended (`gdl_nx_log_after_wake`). |
-| Rumble | `src/platform/switch/nx_rumble.c`: `XInputSetState` goes to HD rumble on every actuator of the pad (both Joy-Cons of a pair, attached or not, or both sides of a Pro Controller): the left (heavy) motor is the low band at 160 Hz, the right (light) motor the high band at 320 Hz, 0-65535 as 0-1 amplitude. switch-sdl2's own `SDL_GameControllerRumble` reaches one actuator only, so it is only the fallback off the Switch. One actuator plays both bands and saturates when their amplitudes add up past 1, which lost the high band under the low one with both motors at full (S5); the pair is scaled down together to a sum of 1, keeping their ratio (`gdl_nx_rumble_mix`). |
-| Crashes | `src/platform/switch/nx_crash.c`, libnx's `__libnx_exception_handler`: a text report (reason, ESR, FAR, PC, LR, SP, FP, x0-x28, a frame-pointer backtrace with module offsets, the module base and the NRO's build id) in `crash-<UTC time>.txt` and the log. Then the fault goes on to Atmosphère, which writes its own report. Port code builds with `-fno-omit-frame-pointer` on the Switch for the backtrace. |
-| Touch, motion | Not used, stubbed: the Xbox had neither. |
+| Window and GL | an EGL window and a GL 3.3 core context from Mesa's nouveau driver, so the renderer is the PC's |
+| Screen | 1280x720 handheld, 1920x1080 docked. `platform.c` resizes the window when that changes |
+| Audio | SDL's driver at 48 kHz stereo, which the mixer already makes |
+| Start-up | `nx_init.c`, through libnx's `userAppInit` and `userAppExit`, so `main()` is the PC's |
+| Floats | `-ffp-contract=off -fwrapv`, so the game's math matches the other platforms |
+| Touch, motion | not used by the game |
+
+The files named `nx_*.c` are in `src/platform/switch/`.
+
+### Pads
+
+A Joy-Con pair or a Pro Controller is an Xbox pad, through SDL and `pad.c`.
+
+- switch-sdl2 opens all eight controller slots at start and sends no plug-in
+  events. So `pad.c` counts ports 1 to 3 as plugged in only while libnx reports
+  a controller there (`nx_pad.c`). Port 0 is always present.
+- Single Joy-Con are held sideways, with their own mapping.
+- **Minus and plus** held together on any pad open the system's controller
+  screen (`gdl_nx_pad_setup`), to pair more controllers or split a pair. Not
+  in a LAN or online game or its lobby: the game sends nothing while that
+  screen is open, so the others would drop this console. In the game, holding
+  both for two seconds leaves it.
 
 ### Face buttons: by position
 
-Decided 2026-11-16: the game sees the button in the Xbox button's place,
-not the one with the Xbox button's letter.
+The game sees the button in the Xbox button's place, not the one with its
+letter:
 
 | Xbox | Switch button | Where |
 | --- | --- | --- |
@@ -99,448 +135,265 @@ not the one with the Xbox button's letter.
 | X | Y | left |
 | Y | X | top |
 
-switch-sdl2's built-in mapping for the Switch's own controllers is
-already positional (`a:b1,b:b0,x:b3,y:b2`, with libnx's A, B, X, Y as
-buttons 0 to 3), and `pad.c` passes SDL's A, B, X, Y straight to the Xbox
-ones. `nx_init.c` also sets `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0`, so
-SDL never swaps to labels (`env.txt` can override it for experiments).
-Hardware check 3 confirms it from the log.
+The pictures follow, unless `glyphs = xbox` under `[controller]`:
 
-The game's prompts ("Back", "Select", "Accept", "Cancel", "Press  Button
-when done") draw round A and B pictures from its own data. The Switch build
-swaps each one at texture upload for a Switch button drawn in code, dark
-grey with a light letter, naming the Switch button in that place: the green
-A shows as B, the red B as A (and the blue X as Y, the yellow Y as X, though
-no screen seen so far draws those two). `src/platform/xdk/gfx/button_glyphs.c`
-finds the pictures by a hash of their texels and tells them apart by the
-colour the game's palette gives them.
-`glyphs = xbox` under `[controller]` (or `GDL_GLYPHS=xbox`) keeps the
-originals; on the PC that is the default and `switch` turns it on.
+- **Prompts:** `button_glyphs.c` finds the game's button pictures by a hash and
+  swaps in the Switch button for that place.
+- **Control Style:** `controller_picture.c` draws a Pro Controller under the
+  game's own label lines.
+- **Text:** START reads PLUS, since the game's fonts have no + sign
+  (`src/platform/button_words.c`).
 
-The controller picture on Options > Controls > Control Style is three
-textures with the label lines baked in (an Xbox controller with its
-coloured buttons and the XBOX logo). `controller_picture.c`, next to the
-glyphs, finds them by hash and draws a dark Pro Controller under the game's
-own line texels: by position, every face button, stick and the D-pad sit
-where the lines already end. The triggers' L and R badges read ZL and ZR,
-the White button's line (the Switch's L) ends at an L badge, and Start's,
-which ended low in the middle where no Pro Controller button is, ends at
-a + badge. The Black button had no line.
+### HOME and sleep
 
-The word START in the game's text reads PLUS (`src/platform/button_words.c`):
-the game's fonts have no + sign. That covers the text files (`*.ROM`,
-rewritten as `gdl_fopen` opens them, with each string keeping its offset:
-"PRESS THE PLUS BUTTON", "PLUS/PAUSE MENU") and the XBE's own four
-"Press START" strings (title, save screen), changed in the data fill on
-the Switch after the SHA-1 check, or in the image on the PC boot path. All
-three follow `glyphs`.
+`nx_applet.c` listens for focus, resume and docking changes. Out of focus, the
+game pauses its sound, rumble and clock, and waits.
 
-## Files on the SD card
+Started by title takeover, HOME freezes the game with no message at all. So
+`platform.c` treats a gap of over a second between polls as a freeze and skips
+the clock over it.
 
-Everything lives in `sdmc:/switch/gdl/` (nxlink and hbmenu don't create
-it; make it once):
+After sleep, a log that was going to nxlink carries on in `gdl.log`.
 
-| Path | What |
-| --- | --- |
-| `gdl_smoke.nro`, `gdl.nro` | The NROs. |
-| `gdl.log` | stdout and stderr when the NRO was not started by `nxlink -s`. |
-| `previous-run.log` | The run before's `gdl.log`, kept at start for a problem report after a crash (docs/report.md). |
-| `exit-state.txt` | Removed at start, `clean` after a normal exit: missing means it crashed. |
-| `missing.txt` | `gdl.nro` only: one line per missing function a stub caught, `0x<Xbox address> <name> <caller>`, appended run after run. |
-| `crash-YYYYMMDD-HHMMSS.txt` | The port's crash report (UTC), one per crash; the newest 5 are kept (`gdl.nro`). Offsets map back with `aarch64-none-elf-addr2line -f -e <the build's .elf> 0x<offset>`. |
-| `report-seen.txt`, `legacy-unbound-report-*.lur` | Report a problem (docs/report.md): the crash already offered, and a report that couldn't be sent. |
-| `env.txt` | Optional settings, one `GDL_NAME=value` per line, `#` for comments: the PC's environment variables (`GDL_FRAMES`, `GDL_PAD_SCRIPT`, `GDL_FIXED_CLOCK`, ...). |
-| `disc/` | The player's extracted game files (`GDL_DISC_DIR`), when the game runs. |
-| `gdl.iso` | Or the player's own disc image (`GDL_DISC_IMAGE`). |
-| `user/` | Saves and the other Xbox drives (`GDL_USER_DIR`). |
-| `hd-textures.gtp` | Optional: the 2x HD texture pack the PC launcher builds from the player's disc ([hd-textures.md](hd-textures.md)); `hd_textures = off` in `user/gdl.ini` turns it off. |
+### Docking
 
-`env.txt` wins over the defaults (`user/`, then `disc/` or `gdl.iso` if
-present). The NRO's romfs is empty and will only ever hold the port's own
-files. Game files stay on the player's SD card and are never in an NRO,
-in git or in a release.
+SDL makes the window's EGL surface again at the new size, on the main thread.
+The render thread has to let go of the GL context first, or it goes on drawing
+into the old surface. `nx_applet.c`'s hook sees to that (`gdl_rt_release`), and
+the next frame hands the context back.
+
+### Rumble
+
+`nx_rumble.c` sends the left (heavy) motor as a 160 Hz band and the right
+(light) one as 320 Hz, to every actuator of the pad. The two are scaled down
+together when they add up to more than an actuator can play.
+
+### Crashes
+
+`nx_crash.c` writes a report with the reason, registers, a backtrace and the
+NRO's build id. Then Atmosphère writes its own.
 
 ## The game build (gdl.nro)
 
-`gdl.nro` links every unit of the decomp that builds for aarch64
-(`gdl_game`) and calls `GauntletMain`, the game's main loop, once the
-platform layer is up (`src/game/entry.c`). The `.cpp` units (the mb and pb
-engine, `g3dmain`, `shell3d`, `bigape`, the WMV player) compile as C++
-without exceptions or RTTI; their headers put the game's functions in
-`extern "C"` blocks, so they keep their C names. On the Xbox, `main` in
-`g3dmain.cpp` starts the display, pads and timer first; the port's own
-`main` wins the link and calls `GauntletMain` instead, so the game will hit
-missing functions early. Each one
-is a generated stub (`tools/scripts/switch_stubs.py`): the first call logs
+`gdl.nro` links every unit of the decomp that builds for aarch64 and calls
+`GauntletMain` once the platform layer is up (`src/game/entry.c`). The `.cpp`
+units build without exceptions or RTTI.
+
+**Windows and XDK functions.** The platform layer defines them with a `gdl_`
+prefix. For each one, `switch_stubs.py` writes a one-instruction jump from the
+game's plain name.
+
+**Missing functions.** A function with no C yet is a generated stub. The first
+call logs it, adds it to `missing.txt`, and exits with code 70:
 
 ```
 gdl: missing function _InitAnim (0x00014A80), called from 0x...
 ```
 
-to `gdl.log` (or nxlink) and appends `0x00014A80 _InitAnim 0x...` to
-`missing.txt`, then the game exits with code 70 (a clean exit: the log
-ends normally and `exit-state.txt` says `clean`). The caller maps back with
-`aarch64-none-elf-addr2line -f -e build/switch/gdl.elf`. With
-`GDL_STUBS=continue` in `env.txt` a stub returns 0 instead, so one run
-can name several functions before something crashes (the crash report
-then says where). A 0 can also leave the game looping on a call that
-should return non-zero, so in continue mode a stub called over 100,000
-times from one caller logs `gdl: stub _X spinning at 0x...`, adds a line
-ending in `spinning` to `missing.txt` and exits with code 70.
+- `GDL_STUBS=continue` returns 0 instead, so one run can name several. A stub
+  called over 100,000 times from one place still exits, as `spinning`.
+- `build/ci-switch/switch-stubs/switch_stubs.json` lists every stub.
+- `src/game/fakelib_folded.c` defines three functions the decomp's
+  `fakelib.h` folds others onto. As stubs, they made the game loop at start.
 
-`GDL_START_WAVE=0x100` in `env.txt` (a debug option, off unless set)
-starts the first level after character select at that wave instead of
-the Tower: `0x100` is A1, `0x200` is B1 (the world in the high byte, the
-level below). It sets the game's own `Options.startwave` on the first
-`init_next_level` (and `Options.no_damage` too with `GDL_NO_DAMAGE=1`), from a
-`src/game/patches.txt` block in `gamemain.11.c`; with the pad script's
-route through the menus it reaches a level hands off. pc64 takes the same
-variable from its environment.
+**Starting in a level.** `GDL_START_WAVE=0x100` starts at A1 instead of the
+Tower, and `0x200` at B1: the world is the high byte, the level the low one.
+`GDL_NO_DAMAGE=1` goes with it.
 
-The first hardware run (2026-11-19, 16cef50) hung that way with a black
-screen: `init_psx2` loops on `sceSifRebootIop` and `sceSifSyncIop`, which
-`shared/fakelib.h` folds onto `sceGsSyncV` (return 1). The decomp has no
-C for the three functions fakelib.h folds onto, so
-`src/game/fakelib_folded.c` defines them with the bodies the header
-documents (`sceGsSyncV` returns 1, `sceGsSetDefDrawEnv` returns 0,
-`AudioEndGame` is empty) and they no longer get stubs.
-
-The platform layer implements the Windows and XDK functions under a `gdl_`
-prefix (`include/xdk/xapi.h`: `#define GetTickCount gdl_GetTickCount`),
-so the game's plain names went unresolved and were stubbed: file I/O
-(`CreateFileA`, `ReadFile`, ...) and timers among them (hardware run 3).
-For each name the platform defines as `gdl_<name>`, `switch_stubs.py`
-writes a one-instruction trampoline (`GetTickCount: b gdl_GetTickCount`)
-in place of a stub; the report calls them `forwarded`.
-
-Under hbloader an NRO's exit returns to the loader in the same process,
-and any thread still alive then brings up Atmosphère's "The software was
-closed because an error occurred", even after a clean exit. On the Switch
-`gdl_platform_init` registers `gdl_platform_shutdown` with `atexit`, so a
-stub's `exit(70)` also closes SDL's audio and timer threads.
+**Exit.** Any thread still alive when an NRO exits brings up Atmosphère's error
+screen. `gdl_platform_init` registers `gdl_platform_shutdown` with `atexit` to
+close them.
 
 ### Starting again from the Homebrew Menu
 
-The loader also hands the next NRO the same heap memory. Pages the first
-run left with the kernel or a system service (a transfer memory never
-closed, a thread stack never unmapped, a device mapping) stay unwritable
-or shared in the process, and the second gdl.nro started in the same
-Homebrew Menu session faulted in malloc the first time it wrote one (seen
-on the test Switch, 2026-11-26; a fresh Homebrew Menu session worked).
-`src/platform/switch/nx_heap.c` replaces libnx's weak `__libnx_initheap`:
-it takes the same heap but hands newlib only the longest run of plain
-read-write pages (never less than 64 MB), and logs what it skipped
-(`gdl: heap: ... still locked by an earlier NRO`). At exit, after the
-port's own clean-up, it checks the heap again and writes any page still
-locked to `sdmc:/switch/gdl/heap-exit.txt` (and the log, when that is the
-SD card's): the address, memory type, attribute (1 borrowed, as by a
-transfer memory or a mapped stack; 4 device-mapped) and permission name
-what the run leaks. The update check and download threads are joined at
-exit, and libcurl's TLS released, instead of being left detached.
+The loader gives the next NRO the same memory. Pages the first run left locked,
+such as the stack of a thread that was never joined, crash the second start.
+Two things prevent it:
 
-To test it, a release-stamped build (`-DGDL_VERSION=99.0.0`, so the check
-finds nothing newer and downloads nothing) runs the update check from the
-start screen, with its sockets, TLS and thread. `GDL_START_SCREEN_SECS=<n>`
-in env.txt quits from the menu after n seconds, once the check is done.
-Start it twice in one Homebrew Menu session. `GDL_FRAMES` skips the start
-screen and the check with it, so runs that use it never brought up the
-network (a test Switch, 2026-11-26: five dev-build launches in one session, all
-clean).
+- **At exit,** the update threads are joined and libcurl's TLS is released. This
+  is what fixed the crash.
+- **At start,** `nx_heap.c` uses only the longest run of normal pages, as a
+  safety net, and logs what it skipped.
 
-Result (a test Switch, 2026-11-26, both builds 99.0.0 with only
-`GDL_START_SCREEN_SECS=40`; the console's wrong clock failed the TLS
-certificate check, after sockets, curl and the thread had come up):
-main 8f0e23b crashed on the second launch from both Sphaira and
-nx-hbmenu, a data abort in `memset` from the start screen's first drawing
-(`fill_path`, launcher/ui_draw.c), writing the first byte of a page
-(far ...FD000). This branch ran two launches on each path with no crash.
-Every start found the heap clean and every exit left 0 locked ranges, so
-what cures it is the exit clean-up (the update thread joined, libcurl's
-TLS released), most likely the detached check thread's stack, which was
-never unmapped. The heap skip did nothing in these runs; it stays as a
-safety net and as the report of what leaks.
+At exit it also writes any page still locked to `heap-exit.txt`, with what kind
+of memory it is.
+
+**To test it,** use a build stamped `-DGDL_VERSION=99.0.0`, so the update check
+runs but finds nothing. Set `GDL_START_SCREEN_SECS=<n>` in `env.txt` to quit
+after n seconds, and start it twice in one Homebrew Menu session. Don't use
+`GDL_FRAMES`: it skips the start screen and the check.
 
 ### The game's data from the XBE
 
-Data the decomp has no C for (strings, tables, initialised pointers: 940
-names at the aa79d43 pin) is a zeroed stub in `stubs.c`. Hardware run 3
-stopped on one: `init_psx2` writes through `lbl_0012C2F4`, a pointer the
-Xbox initialises, which was NULL. Before `GauntletMain`, `src/game/entry.c`
-calls `gdl_game_data_fill` (`src/game/datafill.c`), which fills every stub
-from the player's `default.xbe` (`GDL_XBE`, else the disc's, through
-`include/gdl_xbe.h`):
+Data the decomp has no C for (strings, tables, pointers) starts as empty stubs.
+Before the game starts, `src/game/datafill.c` fills them from the player's
+`default.xbe`:
 
-- The XBE must be the one the decomp was made from: its SHA-1 against
-  `decomp/config/xbox/default.sha1`. Otherwise the game stops with code 71.
-- `switch_stubs.py` reads each stub's `extern` declarations in the
-  generated decomp to choose its layout. Scalars and arrays of non-pointers
-  keep the Xbox bytes. A pointer (`T *x`, function pointers) or pointer
-  array (`T *x[N]`, `T *x[N][M]`: N * M of them) gets 8-byte slots.
-  Until 2026-11-27 only the first dimension counted, so `WeapHoldFxTree`
-  (`[4][5]`), `FamiliarTree` (`[4][2]`) and `shop_bg` (`[4][5]`) had their
-  Xbox size: players 3 and 4's rows ran into the next stub, and in
-  `WeapHoldFxTree`'s case put host pointer bits into players' missile node
-  flags (a 4-player LAN desync, docs/netplay.md). Each 32-bit Xbox word becomes the
-  host address of the symbol it falls in, plus the offset. The lookup
-  table, `datafill_table.c`, lists every game symbol the link has by Xbox
-  address: names and addresses only.
-- An address no symbol covers (string literals and tables without a name,
-  .bss nobody named) points into a shadow of the whole Xbox image: the
-  XBE's sections at their addresses, the rest zero, 12.5 MB kept for the
-  run. `lbl_0012C2F4` and the PS2 register pointers (`D2_CHCR`,
-  `GS_DISPFB1`, ...) all hold 0x1388BC, which lands there.
-- Raw stubs keep any addresses they hold as 32-bit Xbox values, since
-  their layout has no room for 8 bytes. Start-up logs how many there are,
-  and lists stubs whose declarations disagree or that have none.
-  `lbl_0011BE1C` is declared `[]` with no size, so its count runs past the
-  array, and those words are logged as outside the image.
-- Raw stubs get at least 0x800 bytes, twice their room if more. The room
-  to the next symbol isn't a safe size: labels sit inside structs, some
-  stubs are declared with placeholder types the code casts to bigger ones,
-  and types with pointers are larger on aarch64 (runs 8 and 9 crashed on
-  neighbours overwritten that way).
+- **The right file:** its SHA-1 must match `decomp/config/xbox/default.sha1`.
+  Otherwise the game stops with code 71.
+- **Plain data** keeps the Xbox's bytes.
+- **Pointers** and arrays of pointers get 8-byte slots. Each 32-bit address
+  becomes the address of the symbol it falls in, from the generated
+  `datafill_table.c`. Every dimension of an array counts. When only the first
+  did, players 3 and 4 overran the next stub.
+- **Addresses with no symbol** point into a 12.5 MB copy of the Xbox's memory
+  image, kept for the run.
+- **Room:** stubs of plain data get at least 0x800 bytes, because the code casts
+  some to bigger types.
+
+Start-up logs how many addresses stayed as 32-bit values, and any stub whose
+declarations disagree.
 
 ### Model files in the host layout
 
-A model's geometry file (`OBJECTS.PS2`) is read whole, and on the Xbox
-`SetupModel` turns the 4-byte offsets in its `MODELHEADER`, `ROMOBJECT`s
-and `ROMTEX`s into pointers in place. With 8-byte pointers the file's
-layout no longer matches the C structs, and the engine later stores host
-pointers into them (`ROMTEX.TexDef`). `SetupModel` has no C in the decomp
-yet, so on the Switch `src/game/model_expand.c` defines it: it builds host
-copies of those three structs from field tables that
-`tools/scripts/gen_layouts.py` generates out of the decomp's headers (each
-field's Xbox offset from its comment, its host offset from `offsetof`),
-and points the model at them. Structs without pointers (`OBJDEF`,
-`TEXDEF`, `SUBOBJECT`) and the geometry and texture data stay in the
-loaded block. `ROMTEX.TexBase` keeps the file's offset, which
-`pbSetupTexture` rebases. 697 of the disc's 700 `OBJECTS.PS2` files have
-the expected header (version `F00B000D`); `ITEMS/DEMO` and two levels have
-older versions.
-
-A hardware run needs, in `sdmc:/switch/gdl/`: `gdl.nro`, and the player's
-game files as `disc/` (`tools/scripts/extract_xiso.py`, with
-`default.xbe`) or `gdl.iso`.
-Start it from hbmenu with R held over a game (full memory), or send it with
-`nxlink -s gdl.nro` to see the log live. Bring back `gdl.log`,
-`missing.txt`, `exit-state.txt` and any `crash-*.txt`.
-`build/ci-switch/switch-stubs/switch_stubs.json` has every stub's original
-address, owner and status, to look the names up.
+On the Xbox, `SetupModel` turns the offsets in a model's file (`OBJECTS.PS2`)
+into pointers in place. With 8-byte pointers they don't fit, so
+`src/game/model_expand.c` builds host copies of the three structs that hold
+them. The field tables come from the decomp's headers
+(`tools/scripts/gen_layouts.py`). Geometry and textures stay in the loaded file.
 
 ## Frame pacing and the CPU clock (gdl.nro)
 
-The game paces itself to 34 ms a frame (29.4 fps; [pc-settings.md](pc-settings.md),
-"Frame pacing"). On the Switch `vsync` defaults to 1: the screen and the TV
-output are 60 Hz, so each frame lasts two vblanks, a steady 30.00 fps, and
-the game still counts its 34 ticks. Measured on the test Switch, handheld, standing
-in A1 and in D3 among generators for 4,800 frames: a 33.33 ms mean, the
-worst frame 33.6 ms, none over 34 ms. With `vsync = 0` the same scenes ran
-at 29.2 to 29.4 fps. A `gdl.ini` written by an older build keeps its
-`vsync = 0`; set it to 1 there.
+**CPU clock.** The game runs the CPU at 1785 MHz, the system's own boost clock,
+and puts the old one back at exit (`nx_cpu.c`). The system puts its own clock
+back at HOME, so the game sets 1785 again when it comes back; the log says
+`CPU clock 1785 MHz again (found 1020)`. A higher clock is left alone.
+`cpu_boost = 0` under `[switch]`
+(`GDL_NX_CPU_BOOST`) turns it off, and `GDL_NX_CPU_MHZ` sets another speed.
 
-gdl.nro runs the CPU at 1785 MHz while it runs, the system's own boost
-clock (`nx_cpu.c`; `cpu_boost` under `[switch]`, `GDL_NX_CPU_BOOST`,
-`GDL_NX_CPU_MHZ`), and puts the clock back at exit. The log says which:
-`gdl: CPU clock 1785 MHz (was 1020)`.
+**Vsync** is on: each frame lasts two vblanks, a steady 30 fps, with a picture in
+between for 60 ([frame-pacing.md](frame-pacing.md)).
 
-For measuring: `GDL_FRAME_STATS=1` prints the wall time between frames every
-600 frames (mean, worst, how many over 34 ms); `=2` also prints each frame
-over 50 ms with its number. `GDL_SHOT` writes its picture in one go (a
-row at a time stalled the game about 12 s a shot on the SD card; now about
-0.4 s). nxlink passes about 256 characters of arguments: put the ones that
-matter first, as later ones are dropped without a word. With `=2` each
-600-frame line also has where the time went: the tick-count wait (what the
-frame doesn't use), the swaps, and with `interpolate` the in-between frame's
-parts (recording, pairing, vertex table, blending, GL draws and submits).
+A Switch swap doesn't wait for the vblank, so a thread does
+(`nx_vsync.c`):
 
-A Switch swap doesn't wait for the vblank, so with `vsync` on a thread
-(`nx_vsync.c`) waits on the display's vsync event ("Internal" handheld,
-"External" docked, reopened at each docking change; libnx's window already
-holds "Default") and stamps each vblank on the clock. Each frame then
-starts at the vblank its picture is shown at, the first after its frame
-end, and the game's wait ends a lead before the vblank a period on: the
-worst recent tail (wait end to frame end) plus 3 ms. The frame end waits
-for the GPU (`glFinish`) before its swap, as the compositor shows a picture
-only once the GPU is done with it, so the tail includes the GPU's time.
-A frame end that comes early or late never moves the next frame, so the
-phase can't drift. Without the thread, the clock falls back to scheduling
-each frame one period after the last was due. Before this, a late phase
-after a load could persist with `interpolate` off: A1 ran at 38.5 ms
-(25.9 fps) after the level load in one build and at 33.33 ms in another.
+1. It waits on the display's vsync event and notes the time of each vblank.
+2. Each frame starts at the vblank its picture is shown at.
+3. The game's wait ends early enough for the slowest recent frame end, plus 3
+   ms.
+4. The frame end waits for the GPU before its swap, because the screen shows a
+   picture only once the GPU is done.
 
-Measured on the test Switch, handheld, CPU boost on, frames 1800 to 3600 as shown
-(`GDL_FRAME_STATS=1` prints a "frames shown" line when paced this way):
+**A scene too heavy for that** (the Tower at 60 fps) works differently from the
+eighth late frame in 32 until the game changes its scene (a level, the Tower, the
+shop), a frame takes a quarter of a second, or the scene has had room to spare for
+about six seconds. Waiting for the GPU before each swap
+adds its time to the render thread's, and starting each frame at a vblank still
+to come rounds a slightly late one up to three. So in such a scene:
 
-| Scene | `interpolate` | Mean | Worst | Over 34 ms | Vblanks with no new picture |
-|---|---|---|---|---|---|
-| A1 | 0 | 33.33 ms | 33.43 ms | 0 | 0 |
-| A1 | 1 | 33.33 ms | 33.45 ms | 0 | 0 |
-| D3 | 1 | 33.33 ms | 33.55 ms | 0 | 0 |
+- The frame end waits for the GPU work of the frame before, and the GPU goes on
+  with this one's while the next is drawn. The window's three pictures are shown
+  in turn, each once the GPU is done with it.
+- A late frame starts the next at the vblank just past.
 
-The frame-end times in "frame stats" vary more than this (worst 37 to
-46 ms) because the tail varies; the pictures still go out on the vblanks.
-`interpolate` (about 60 pictures a second) is on by default on the
-Switch. With it the GPU is close to full in A1 (GPU wait about 9 ms a
-frame), and a burst of late frames was seen once. Every Switch build before
-this one wrote `interpolate = 0` into a new `gdl.ini` as its default, so
-a file older than version 4 has its `interpolate = 0` turned into 1 once
-(docs/pc-settings.md, "Settings file version"). From then on the line is
-the player's: Options > Graphics > Frame Rate > 30 fps saves 0, and it
-stays.
+Whether there is room again is measured: about once a second, if the render thread
+has 6 ms to spare, it waits for this frame's GPU work too. Five in a row must fit,
+and twice as many each time it starts again in the same scene. A pause menu can make
+a level need this for a moment.
 
-Anisotropic filtering (`anisotropy`, `GDL_ANISOTROPY`) defaults to 16x on
-the Switch and MSAA (`msaa`, `GDL_MSAA`) to off. On the test Switch, handheld, four
-bots in A1 with `interpolate` and the 2x HD pack, frames 1200 to 3000:
+It costs up to about one refresh of input lag. The log says when it starts and
+ends, and `GDL_VSYNC_BEHIND=0` leaves it out.
 
-| `anisotropy` | `msaa` | Pictures a second | Render thread a frame | Missed vblanks |
-|---|---|---|---|---|
-| 1 | 0 | 60.0 | 26.0 ms | about 0 |
-| 2, 4 or 8 | 0 | 60.0 | 26.1-26.2 ms | about 0 |
-| 16 | 0 | 60.0 | 26.3 ms | about 0 |
-| 16 | 2 | 59.7-60.0 | 32.0 ms | about 7 |
-| 16 | 4 | 44.1 | 41.8 ms | most |
+**A level too heavy even for that** (the secret level Cloud9, whose clouds take the
+GPU too long for two pictures a frame) gets no pictures in between: once 128 frames of
+play in a row average a quarter over their time, until the next level, the Tower or a
+load. Menus, scripted cameras and loads don't count, and a long frame counts as a
+little more than two. Never in LAN and online games. The log says "this level can't
+keep up", and `GDL_SLOW_LEVEL=0` leaves it out.
 
-Docked play (a larger picture) wasn't measured. A `gdl.ini` written by an
-older build keeps its `anisotropy = 1`; Options > Graphics > Anisotropic
-Filter changes it (after a restart).
+The same can happen in any level where the player's own settings are too heavy, such
+as a higher resolution. It then lasts until the next level too, even if the player
+lowers the resolution in between.
 
-Caps (docs/pc-settings.md, "Caps per device"): Resolution up to 3x
-(1920x1440 at 4:3, more than enough handheld and docked) and MSAA up to
-2x, since 4x drops it to 44 pictures a second (above). A `gdl.ini` with
-`msaa = 4` or 8 is lowered to 2 and written back at start.
+A late frame never moves the next one, so the timing can't drift. On a Switch
+OLED, handheld, A1 and D3 hold 33.33 ms a frame, with the worst at 33.55 ms.
+
+**Graphics defaults** are 16x anisotropy and no MSAA. Measured handheld with four
+bots in A1, 60 fps and the 2x HD pack:
+
+| `anisotropy` | `msaa` | Pictures a second | Render thread a frame |
+| --- | --- | --- | --- |
+| 1 | 0 | 60.0 | 26.0 ms |
+| 16 | 0 | 60.0 | 26.3 ms |
+| 16 | 2 | 59.7 to 60.0 | 32.0 ms |
+| 16 | 4 | 44.1 | 41.8 ms |
+
+Docked play wasn't measured. MSAA stops at 2x and Resolution at 3x
+([pc-settings.md](pc-settings.md#caps-per-device)).
+
+**Measuring:**
+
+- `GDL_FRAME_STATS=1` logs the time between frames every 600 frames, and a
+  "frames shown" line for the pictures. `2` adds each frame over 50 ms and
+  where the time went.
+- nxlink passes only about 256 characters of arguments and drops the rest
+  silently. Put the ones that matter first.
 
 ## Movies (gdl.nro)
 
-`gdl.nro` plays the game's movies with the port's player and a static LGPL
-FFmpeg built with devkitA64 (docs/movies.md, THIRD_PARTY.md); it adds
-about 1.5 MB to the NRO. `movies = 0` in `[video]` (or `GDL_MOVIES=0` in
-`env.txt`) skips them.
+The movies play through a static FFmpeg built with devkitA64
+([movies.md](movies.md)). `movies = 0` under `[video]` skips them.
 
-Hardware check, 2026-11-26, the test Switch handheld (`GDL_START_SCREEN=0` in
-`env.txt` so the run goes straight into the game):
+On a Switch OLED, handheld, the four movies tried dropped no pictures. Each
+picture costs 1.2 to 1.5 ms of the 33 ms it has, and sound and picture stay
+within 30 ms.
 
-| Movie | Pictures shown | Decode + convert a picture | A/V drift at most |
-| --- | --- | --- | --- |
-| MIDWAY (boot) | 190 of 190, none dropped | 0.40 + 0.79 ms | 29.6 ms |
-| opening (boot) | 1323 of 1323, none dropped | 0.54 + 0.79 ms | 22.7 ms |
-| TITLE2 | 303 of 303, none dropped | 0.75 + 0.79 ms | 22.8 ms |
-| movieA1 (`GDL_MOVIE_AS`) | 122 of 122, none dropped | 0.67 + 0.79 ms | 14.4 ms |
-
-- A picture costs about 1.2 to 1.5 ms of the 33 ms it has (FFmpeg's NEON
-  code for the decoder, plain C for the conversion).
-- The screenshot 30 s in shows `opening` 4:3, pillarboxed, the right way
-  up. The sound drove the clock (the drift above is the play cursor
-  against the platform clock); whether it sounds right is still for a
-  person to hear.
-- A pad script (`GDL_PAD_SCRIPT=sdmc:/switch/gdl/pad.txt`) pressing A at
-  frame 150 ended `movieA1` 2.41 s in, on that frame.
-- Not checked yet: docked output, HOME during a movie, and a real Joy-Con
-  press (sys-botbase input doesn't reach the game).
+Not checked: docked, HOME during a movie, and a real button press to skip.
 
 ## The smoke test
 
-`gdl_smoke` runs the whole platform layer with no game code and no game
-files:
+`gdl_smoke` runs the whole platform layer with no game code and no game files. It
+prints `gdl_smoke: PASS` or `gdl_smoke: FAIL (reason)` once, at frame 60. On the
+PC it is the ctests `platform_smoke` and `platform_smoke_no_gl`.
 
-- **Video:** clears through the D3D8 layer to blue, green, red (one second
-  each) and draws an RGB triangle. At frame 0 it reads the back buffer
-  back and checks the clear colour and the triangle's centre.
-- **Pads:** one square per port along the bottom: grey with no pad, yellow
-  with one, white while A is held. The left stick moves it. Connections,
-  removals and each press of A, B, X or Y (by Xbox name) are logged.
-- **Audio:** a quiet 440 Hz tone, one second on the left, one on the
-  right, through DirectSound. At frame 60 it checks the buffer is
-  playing and its cursor moved.
-- **Host:** a strip at the top right. The square is the mode (cyan
-  handheld, magenta docked, grey on the PC), the white bar beside it the
-  screen width (two thirds at 1280, full at 1920), and one dot below per
-  resume. It logs `gdl_smoke: screen <mode> <w>x<h>` at start and on every
-  change, and after a suspend or resume
-  `gdl_smoke: lifecycle: N suspends, N resumes, N wakes; clock step N us`,
-  where the step is the clock's advance over that frame: one frame
-  (about 16667 us), not the time away.
-- **Rumble:** ZL and ZR (the Xbox triggers) drive the left and right
-  motors through `XInputSetState`, logged when a motor starts or stops
-  (`gdl_smoke: rumble: port 0 left 65535 right 0`) and shown as two orange
-  bars under the strip.
-- **Crash:** holding - and clicking both sticks in for one second, or
-  `GDL_SMOKE_CRASH=<frame>` in `env.txt`, writes to address 8 after
-  logging `gdl_smoke: crash test (...)`.
-- **Exit:** + and - together, closing the applet, or `GDL_FRAMES`.
+| Part | What it does |
+| --- | --- |
+| Video | clears to blue, green and red, one second each, with a triangle, and reads the picture back |
+| Pads | a square per port along the bottom: grey with no pad, yellow with one, white while A is held. The left stick moves it |
+| Audio | a quiet tone, one second left, one second right |
+| Screen and sleep | top right: cyan handheld, magenta docked, grey on the PC. The bar shows the screen's width, with a dot below per resume |
+| Rumble | ZL and ZR drive the left and right motors, shown as two orange bars |
+| Crash | minus and both stick clicks for one second, or `GDL_SMOKE_CRASH=<frame>` |
+| Exit | plus and minus together, or `GDL_FRAMES` |
 
-It prints `gdl_smoke: PASS` or `gdl_smoke: FAIL (reason)` once, at frame 60.
-On the PC it is the `platform_smoke` and `platform_smoke_no_gl` ctests.
+## Hardware checks
 
-## Hardware checks: screen, HOME and sleep, rumble, crashes
-
-These need the console, and most need a person (the guide's section 1.4:
-docking and waking from sleep can't be scripted). Do them in the guide's
-"hands-on" sitting, with the dock, a detached Joy-Con pair and a Pro
-Controller at hand. For S3 and S4, start `gdl_smoke.nro` from hbmenu
-(title takeover) rather than nxlink and read `sdmc:/switch/gdl/gdl.log`
-after: the console's Wi-Fi drops in sleep and nxlink loses the log. The
-other rows work over nxlink as above. Leave auto-sleep at Never and only
-put the console to sleep for S4.
-
-The first sitting was on 2026-11-16, handheld only (no dock), driven from
-the PC with nxlink, sys-ftpd and sys-botbase from a launcher opened by
-title takeover. sys-botbase presses come from a virtual controller that
-takes player 1, so SDL's first pad reads it and the Joy-Con in the
-console together; rumble for that pad goes to both.
-
-| # | Check | Steps | Pass when | Result |
-| --- | --- | --- | --- | --- |
-| S1 | Screen at start | Start handheld | `gdl: applet: handheld, focus 1` and `gdl_smoke: screen handheld 1280x720`; cyan square, bar two thirds long | Pass 2026-11-16: both lines; screenshot shows the cyan square and the two-thirds bar |
-| S2 | Dock and undock (person) | Dock, wait 5 s, undock | Docking logs `gdl: docked, screen 1920x1080` then `gdl_smoke: screen docked 1920x1080`; the TV shows the full picture, magenta square, full bar; undocking logs both lines back at 1280x720; the tone and the colour cycle carry on | Skipped: no dock |
-| S3 | HOME and back (scriptable) | HOME, wait 10 s, back to the game | Either `gdl: suspend (focus lost)...` and `gdl: resume after ~10000 ms` (focus hooks) or `gdl: frozen ~10000 ms with no applet message` (title takeover); then `gdl_smoke: lifecycle: 1 suspends, 1 resumes, 0 wakes; clock step` near 16667 us; one dot appears and the tone comes back | Pass 2026-11-16 after a fix: under title takeover no hook fired on HOME or on return (only `hook 0, focus 1` at start) and the frames simply stopped, so the first run missed it. With the freeze check: `frozen 10343 ms`, clock step 16722 us. Tone by ear not checked |
-| S4 | Sleep and wake (person) | Power button, wait at least 10 s, wake, back to the game | The log has `gdl: woke from sleep` and a suspend and resume pair, `wakes 1`, a clock step near one frame; picture and tone come back; no crash report | Skipped 2026-11-16: needs hands on the console; not done in this sitting |
-| S5 | Rumble in the console | Joy-Con attached; hold ZL, then ZR, then both, release | Both Joy-Cons buzz low on ZL and high on ZR; `rumble: port 0 left 65535 right 0` and so on; release logs `left 0 right 0` and stops both; the bars follow | Partial 2026-11-16 (felt by the owner): ZL a low buzz and ZR a high buzz, both pass. Both held is a known issue: it felt like a long low buzz, then a short high burst in the 0.1 s after sys-botbase let go of ZL before ZR. The log shows both values sent together (`left 65535 right 65535`, one `hidSendVibrationValues` per actuator), to npad 0x0 (sys-botbase's pad) and 0x20 (the Joy-Con in the console), 2 actuators each. The first run reached only the virtual pad and nothing was felt; rumble for SDL's first pad now goes to both. Follow-up: find a band mix (amplitudes, or frequencies further apart) where both read as both |
-| S6 | Rumble detached and Pro | Repeat S5 with the pair in the grip, then with a Pro Controller | Both sides of each buzz, as in S5 | Skipped 2026-11-16: needs the Joy-Con detached by hand |
-| S7 | Rumble held over HOME | Hold ZL, press HOME, wait, come back still holding ZL | Buzzing stops on HOME and starts again on return | Pause pass, resume unverified 2026-11-16: the buzz stopped on HOME (felt, and `frozen 5443 ms` in the log). It did not come back, but neither did the input: sys-botbase's virtual pad reads as released after HOME and a new press never reached the app, so the return half needs a real pad held by a person |
-| S8 | Crash report from the pad | Hold -, click both sticks in for a second | `gdl_smoke: crash test (pad combo)`, then `gdl: crash: data abort or other exception, pc +0x...; report sdmc:/switch/gdl/crash-...txt` and Atmosphère's error dialog (close with A). The file has the reason, `far 0000000000000008`, registers and a backtrace: `addr2line -f -e build/switch/src/platform/smoke/gdl_smoke.elf` turns #0 into `crash_now` (or `crash_combo` or `host_frame`, if GCC inlined it) and the frames after into its callers, down to `main`. Its build id equals `aarch64-none-elf-readelf -n gdl_smoke.elf`. `exit-state.txt` is missing and a new file is in `sdmc:/atmosphere/crash_reports/` | Pass 2026-11-16 (sys-botbase holding -, LSTICK, RSTICK): report written, addr2line gives `crash_now`, `crash_combo`, `host_frame`, `main`; the frame after `main` is libnx's start-up, where the backtrace now stops |
-| S9 | Crash report unattended | `GDL_SMOKE_CRASH=120` in `env.txt`, start | As S8 with `(GDL_SMOKE_CRASH)`, two seconds in. Take the line out of `env.txt` after | Pass 2026-11-16: `crash-20261116-034349.txt` on the SD card, `far 0000000000000008`, build id equal to the ELF's, addr2line gives `crash_now` inlined into `host_frame` and `main`; `exit-state.txt` missing, a new Atmosphère report, its dialog closed with A |
-
-If S8 writes no file: a debugger attached to the process takes the
-exception instead (libnx's `__nx_exception_ignoredebug` is left at 0),
-and an `appletSetFocusHandlingMode` failure is logged as
-`gdl: applet: focus handling mode not set` (applet mode, from the Album).
-
-## Testing on the console
-
-The PC builds and sends; no emulator is used (none runs headless). A
-sitting follows the guide's sections 2 and 5:
+Send the smoke test from a computer to a launcher opened by title takeover (hold
+R while starting a game). `sdmc:/switch/gdl/` must exist first:
 
 ```sh
 nxlink -a <SWITCH_IP> -p gdl/gdl_smoke.nro -s build/switch/src/platform/smoke/gdl_smoke.nro
 ```
 
-from a launcher opened by title takeover (hold R while starting a game),
-with a timeout around it (the guide's section 2.1). The folder
-`sdmc:/switch/gdl/` must exist first; an FTP upload with
-`--ftp-create-dirs` makes it (sys-ftpd stalled on a plain `MKD`). The
-first sitting was on 2026-11-16, handheld, build
-2a21876, driven from the PC over sys-ftpd and sys-botbase 2.5.
+For the HOME and sleep checks, start it from hbmenu instead and read `gdl.log`
+afterwards, because sleep drops the Wi-Fi. Those checks, docking and rumble need
+a person at the console.
+
+Results are from 2026-11-16, handheld, with no dock.
 
 | # | Check | Pass when | Result |
 | --- | --- | --- | --- |
-| 1 | `gdl_smoke.nro` starts and logs over nxlink | `gdl: Switch start, applet type 0` and a `gdl: GL ...` line naming a 3.3 or later core context from Mesa | Pass 2026-11-16: `applet type 0`, `GL 4.3 (Core Profile) Mesa 20.1.0-rc3 (NV120)` |
-| 2 | First pixel | `gdl_smoke: video: background 0000C0` and `gdl_smoke: PASS`; screen cycles blue, green, red with the triangle | Pass 2026-11-16: `background 0000C0`, `triangle centre 545655` (same as the PC); screenshots show blue then green at 1280x720 |
-| 3 | Pads | `gdl_smoke: pad: port 0 connected` with Joy-Con attached. Pressing bottom, right, left, top logs `port 0 A`, `B`, `X`, `Y` in that order; the square turns white on the bottom button and moves with the left stick | Pass 2026-11-16: sys-botbase B, A, Y, X logged `A`, `B`, `X`, `Y`. Ports 1 to 3 also reported connected with one controller; fixed since, check 9 |
-| 4 | Audio | `gdl_smoke: audio: status 5`; the tone alternates left and right (by ear) | Pass 2026-11-16: `status 5`, cursor moving; by ear the tone moves from speaker to speaker |
-| 5 | Exit | + and - quit back to the launcher, `exit-state.txt` reads `clean` | Pass 2026-11-16: 3,082 frames, back to the launcher, `exit-state.txt` `clean`, no new crash report |
-| 6 | Log without nxlink | Started from hbmenu, `sdmc:/switch/gdl/gdl.log` has the same lines | Pass 2026-11-16: started by hand from the launcher, `gdl.log` has `log to sdmc:/switch/gdl/gdl.log` and the same lines through `PASS`, `exit-state.txt` `clean`, no new crash report |
-| 7 | Applet mode warning | Started from the Album, the log says `applet mode (small heap)` | Not run (needs a launch from the Album) |
-| 8 | Docked | Same picture at 1920x1080 after docking (needs a person; S2 has the log lines) | Not run (no dock at hand) |
-| 9 | Only real pads | With only the handheld Joy-Con, the log shows `port 0 connected` and no other port, and the exit line `pads seen 0x1`; a second controller paired later logs `port 1 connected` | Pass 2026-11-16 (7553092): only `port 0 connected`, `pads seen 0x1`, clean exit. Pairing a second controller later not tried yet |
+| 1 | Starts, logs over nxlink | the log has `gdl: Switch start` and a GL 3.3 or later line | Pass |
+| 2 | First picture | `gdl_smoke: PASS`, and the colours cycle with the triangle | Pass |
+| 3 | Face buttons | bottom, right, left, top log `port 0 A`, `B`, `X`, `Y` | Pass |
+| 4 | Audio | `audio: status 5`, and the tone changes sides | Pass |
+| 5 | Exit | back to the launcher, and `exit-state.txt` says `clean` | Pass |
+| 6 | Log with no nxlink | `gdl.log` has the same lines | Pass |
+| 7 | Started from the Album | the log says `applet mode (small heap)` | Not run |
+| 8 | Only real pads | one controller logs only `port 0 connected` | Pass. A second pad not tried |
+| S1 | Screen at start | `screen handheld 1280x720`, cyan square | Pass |
+| S2 | Dock and undock | the log and picture change to 1920x1080 and back, and the tone carries on | Not run |
+| S3 | HOME and back | the log has a suspend and resume, or `frozen ... with no applet message`. The clock step is near 16667 us | Pass |
+| S4 | Sleep and wake | the log has `woke from sleep`, picture and tone return, no crash | Not run |
+| S5 | Rumble, Joy-Con attached | low buzz on ZL, high on ZR, both together on both | ZL and ZR pass. Both together felt like the low one only; the mix was changed since |
+| S6 | Rumble, Joy-Con detached and Pro Controller | as S5 | Not run |
+| S7 | Rumble over HOME | stops on HOME, starts again on return | Stops. The return needs a real pad held |
+| S8 | Crash from the pad | the port's report names `crash_now`, its build id matches the ELF, and Atmosphère writes its own | Pass |
+| S9 | Crash with nobody there | `GDL_SMOKE_CRASH=120` in `env.txt` gives the same | Pass |
 
-Stubbed or not done yet:
+If a crash writes no file, a debugger may be attached: it takes the crash
+instead.
 
-- In-game button prompts still show the Xbox letters (see "Face buttons").
-- Rumble with both motors at once feels like the low band only (S5).
-- Sleep and wake (S4), docking (S2) and rumble on detached Joy-Con or a
-  Pro Controller (S6) are not yet checked on a console; S7's return half
-  needs a person.
-- No touch screen, motion or system keyboard; touch and motion stay
-  stubbed.
-- GL through Mesa is the first renderer; deko3d or Vulkan would come later
-  and only if Mesa is too slow.
+**The game itself** needs `gdl.nro` and the game files on the card. Start it from
+hbmenu, or with `nxlink -s gdl.nro` to see the log live. Bring back `gdl.log`,
+`missing.txt`, `exit-state.txt` and any `crash-*.txt`.

@@ -124,6 +124,15 @@ static int SDLCALL android_lifecycle(void *data, SDL_Event *ev)
 }
 #endif
 
+#ifdef __SWITCH__
+/* GDL_SWAP_INTERVAL=n (tests): the swap interval without vsync. */
+static int nx_interval(int n)
+{
+    const char *e = getenv("GDL_SWAP_INTERVAL");
+    return e && *e ? atoi(e) : n;
+}
+#endif
+
 static int open_window(void)
 {
     Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE;
@@ -221,7 +230,11 @@ static int open_window(void)
     SDL_AddEventWatch(android_lifecycle, NULL);
 #endif
     /* Headless runs are paced by the fixed clock, not by vsync. */
+#ifdef __SWITCH__
+    SDL_GL_SetSwapInterval(nx_interval(gdl_config.headless ? 0 : 1));
+#else
     SDL_GL_SetSwapInterval(gdl_config.headless ? 0 : 1);
+#endif
     if (gdl_config.fullscreen || whole_screen)
         gdl_platform_set_fullscreen(1);
     if (whole_screen) {
@@ -232,11 +245,12 @@ static int open_window(void)
         /* What the pictures are drawn with, for the screen tours'
          * settings check (tools/scripts/screentour.py, tour_settings): a
          * tour on any platform must draw at 720 lines or more, 4:3, with
-         * the Xbox's signs, or its pictures aren't comparable. */
+         * the Xbox's signs, at the same internal resolution, anisotropy
+         * and MSAA, or its pictures aren't comparable. */
         const char *aspect = gdl_setting_or_default("GDL_ASPECT"), *signs = gdl_setting_or_default("GDL_GLYPHS");
         SDL_GL_GetDrawableSize(window, &w, &h);
-        printf("gdl: draw settings: window %dx%d, aspect %s, signs %s\n", w, h, aspect ? aspect : "?",
-               signs ? signs : "?");
+        printf("gdl: draw settings: window %dx%d, aspect %s, signs %s, scale %d, anisotropy %d, msaa %d\n", w, h,
+               aspect ? aspect : "?", signs ? signs : "?", gdl_config.scale, gdl_config.anisotropy, gdl_config.msaa);
     }
     return gdl_gl_init();
 }
@@ -329,6 +343,16 @@ int gdl_platform_screen_height(void)
 
     if (!window)
         return 0;
+#ifdef _WIN32
+    /* The screen's own mode is in real pixels. With display scaling the
+     * sizes below are rounded and come out a line or two off, and 1439
+     * lines in place of 1440 take the cap from 6x to 4x. */
+    if (!gdl_config.headless) {
+        SDL_DisplayMode mode;
+        if (SDL_GetDesktopDisplayMode(SDL_GetWindowDisplayIndex(window), &mode) == 0 && mode.h > 0)
+            return mode.h;
+    }
+#endif
     SDL_GetWindowSize(window, &ww, &wh);
     SDL_GL_GetDrawableSize(window, &dw, &dh);
     if (SDL_GetDisplayBounds(SDL_GetWindowDisplayIndex(window), &r) == 0 && r.h > 0) {
@@ -340,6 +364,9 @@ int gdl_platform_screen_height(void)
     return dh > h ? dh : h;
 }
 
+/* The refresh rate vsync was chosen for, -1 while it isn't on. */
+static int vsync_hz = -1;
+
 uint64_t gdl_platform_set_vsync(int on)
 {
     gdl_rt_release(); /* the swap interval is the context's */
@@ -349,15 +376,27 @@ uint64_t gdl_platform_set_vsync(int on)
 
     if (!window || !gl_context)
         return 0;
-    if (on && SDL_GetWindowDisplayMode(window, &mode) == 0)
+    /* The display's own mode: SDL_GetWindowDisplayMode is the one the window
+     * would take in exclusive fullscreen, for a window the nearest size's
+     * (75 Hz for a 1280x960 window on a 144 Hz display). */
+    if (on && SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(window), &mode) == 0)
         hz = mode.refresh_rate;
+    vsync_hz = on ? hz : -1;
+    /* 59.94 Hz and its multiples, which Windows cuts to a whole number:
+     * timed at 59 Hz a frame is 0.5 ms longer than two of the display's
+     * vblanks, and drifts off them. */
+    if (hz == 59 || hz == 119 || hz == 143 || hz == 239)
+        hz++;
 #ifdef __ANDROID__
     {
-        /* SDL's rate can be the one from before GameActivity's 60 Hz
-         * request was taken: the display's own, for the log. */
+        /* SDL's rate is a whole number, cut from the one before
+         * GameActivity's 60 Hz request was taken: the display's own. */
         char disp[160];
+        float now = 0;
         gdl_platform_display_line(disp, sizeof disp);
         fprintf(stderr, "gdl: %s\n", disp);
+        if (on && sscanf(disp, "display %f Hz now", &now) == 1 && now > 1)
+            hz = (int)(now + 0.5f);
     }
 #endif
     if (hz > 0) {
@@ -368,6 +407,12 @@ uint64_t gdl_platform_set_vsync(int on)
         period = 1000000u * (uint64_t)n / (uint64_t)hz;
         if (period < 34000u * 97 / 100 || period > 34000u * 103 / 100) {
             fprintf(stderr, "gdl: vsync off: %d Hz has no frame near the game's 29.4 fps\n", hz);
+            period = 0;
+        } else if (gdl_config.interpolate && n < 2) {
+            /* Two pictures a frame take two vblanks: at 30 Hz (a 4K TV over
+             * an older HDMI) every frame waited for both, 67 ms, and the
+             * game ran at half its speed. */
+            fprintf(stderr, "gdl: vsync off: %d Hz is too slow for 60 fps\n", hz);
             period = 0;
         } else {
             /* GDL_INTERPOLATE shows two pictures a frame (gl_d3d.c), the
@@ -390,13 +435,21 @@ uint64_t gdl_platform_set_vsync(int on)
     } else if (on) {
         fprintf(stderr, "gdl: vsync off: the display's refresh rate is unknown\n");
     }
-    if (!period)
-        SDL_GL_SetSwapInterval(0);
 #ifdef __SWITCH__
+    /* 1 without vsync too, as gdl_platform_init sets it. At 0 the screen
+     * shows only the newest picture that is ready, and in a LAN or online
+     * game (vsync off) the Tower's two come 3 ms apart. A session started
+     * from the start screen had 0; one started with GDL_NET, as the tests
+     * are, never came here and had 1. */
+    if (!period)
+        SDL_GL_SetSwapInterval(nx_interval(1));
     /* The frame clock lines frames up with the vblanks (timer.c), as a
      * swap here doesn't wait for one. */
     if (period)
         gdl_nx_vsync_start();
+#else
+    if (!period)
+        SDL_GL_SetSwapInterval(0);
 #endif
 #ifdef __APPLE__
     /* The same from a display link (mac_vsync.c). */
@@ -428,6 +481,15 @@ int gdl_platform_init(void)
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
     /* Alt+Tab out of fullscreen leaves the game where it is. */
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+#ifdef _WIN32
+    /* Display scaling (125% on many laptops, 150% at 4K): the window gets
+     * the screen's real pixels, as on a Retina Mac, where Windows would
+     * stretch a smaller picture. gdl.ini's width and height are in scaled
+     * units, so the window stays as large as it was. Headless runs draw at
+     * the size they are given. */
+    if (!gdl_config.headless)
+        SDL_SetHint(SDL_HINT_WINDOWS_DPI_SCALING, "1");
+#endif
 #ifdef __APPLE__
     /* A swap after a resize updates the GL context on the main thread; from
      * the render thread SDL would wait for the main thread there, while the
@@ -503,6 +565,33 @@ static int suspended;
 static uint64_t suspended_ms;
 static uint64_t last_poll; /* the performance counter at the last poll */
 
+/* At HOME the system puts its own CPU clock back (1020 MHz for 1785, seen
+ * after HOME on hardware as the Tower at 42 ms a frame until the game was
+ * started again), and it may do so at a wake or at docking. So the clock
+ * is checked when the game comes back in front and once a second for two
+ * seconds more, in case the system sets its own a little later. */
+static int cpu_checks;
+static uint64_t cpu_check_ms;
+
+static void cpu_check_soon(void)
+{
+    cpu_checks = 3;
+    cpu_check_ms = 0;
+}
+
+static void cpu_check(void)
+{
+    uint64_t now;
+
+    if (!cpu_checks || suspended || !gdl_nx_focused())
+        return;
+    now = SDL_GetTicks64();
+    if (now < cpu_check_ms)
+        return;
+    cpu_check_ms = now + 1000;
+    cpu_checks = gdl_nx_cpu_check() ? cpu_checks - 1 : 0;
+}
+
 static void suspend(void)
 {
     suspended = 1;
@@ -525,6 +614,7 @@ static void resume(void)
     if (audio_device)
         SDL_PauseAudioDevice(audio_device, 0);
     last_poll = 0;
+    cpu_check_soon();
 }
 
 /* Under title takeover HOME (and so, presumably, sleep) freezes the
@@ -538,6 +628,10 @@ static void check_freeze(void)
     uint64_t last = last_poll;
     uint64_t now = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency();
 
+    /* A short HOME press leaves a short gap; a load that long costs a look
+     * at the clock. */
+    if (last && now - last > freq / 4)
+        cpu_check_soon();
     if (last && now - last > freq && gdl_clock_frame() > 2) {
         uint64_t us = (now - last) * 1000000u / freq;
         host.suspends++;
@@ -560,6 +654,8 @@ static int handle_host(void)
 
     if (!suspended)
         check_freeze();
+    if (e & (GDL_NX_RESUME | GDL_NX_MODE))
+        cpu_check_soon();
     if (e & GDL_NX_RESUME) {
         host.wakes++;
         printf("gdl: woke from sleep\n");
@@ -576,6 +672,7 @@ static int handle_host(void)
         /* switch-sdl2 also does this for a resizable window; the EGL
          * surface is remade at the new size, and the present blit reads
          * the drawable size every frame. */
+        gdl_rt_release(); /* no-op after nx_applet.c's */
         if (window)
             SDL_SetWindowSize(window, w, h);
         gdl_nx_vsync_mode_changed();
@@ -584,6 +681,7 @@ static int handle_host(void)
         suspend();
     else if (gdl_nx_focused() && suspended)
         resume();
+    cpu_check();
     return suspended;
 }
 #else
@@ -653,6 +751,22 @@ static void fullscreen_test(void)
         next++;
 }
 
+/* Vsync's interval and frame are the display's: chosen again on one with
+ * another refresh rate (a window dragged from 240 to 60 Hz kept a swap
+ * every 4 vblanks, a quarter of the speed). */
+static void vsync_screen_changed(void)
+{
+    SDL_DisplayMode mode;
+
+    if (vsync_hz < 0 || !window ||
+        SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(window), &mode) != 0 || mode.refresh_rate == vsync_hz)
+        return;
+#ifdef __APPLE__
+    gdl_mac_vsync_stop(); /* its display link is the old display's */
+#endif
+    gdl_platform_set_vsync(1);
+}
+
 /* An event after which the window may be on another screen. */
 static int screen_event(const SDL_Event *ev)
 {
@@ -669,6 +783,22 @@ static int screen_event(const SDL_Event *ev)
 #endif
 }
 
+volatile uint32_t gdl_platform_polls;
+volatile int gdl_platform_away;
+
+/* SDL_PollEvent. On the Switch it comes back only when the player is done
+ * with the system's controller screen, which SDL opens by itself when the
+ * Joy-Con leave the console (nx_pad.c). */
+static int next_event(SDL_Event *ev)
+{
+    int got;
+
+    gdl_platform_away = 1;
+    got = SDL_PollEvent(ev);
+    gdl_platform_away = 0;
+    return got;
+}
+
 int gdl_platform_poll(void)
 {
     SDL_Event ev;
@@ -676,7 +806,8 @@ int gdl_platform_poll(void)
     fullscreen_test();
     gdl_vpad_frame();
     for (;;) {
-        while (SDL_PollEvent(&ev)) {
+        gdl_platform_polls++;
+        while (next_event(&ev)) {
             if (ev.type == SDL_QUIT)
                 return 0;
             if (gdl_event_hook && gdl_event_hook(&ev))
@@ -692,8 +823,10 @@ int gdl_platform_poll(void)
 #endif
             /* Another screen (a handheld plugged into a TV, the window
              * moved to another monitor): the Resolution cap is its own. */
-            if (!gdl_config.headless && screen_event(&ev))
+            if (!gdl_config.headless && screen_event(&ev)) {
                 gdl_config_screen_changed(gdl_platform_screen_height());
+                vsync_screen_changed();
+            }
             gdl_pad_event(&ev);
         }
         /* Suspended: no frames, presents or game time until focus is back. */
@@ -734,7 +867,7 @@ static void check_fpu(void)
     int was;
 
     if (gdl_fpu_check(&was) && reported++ < 4)
-        fprintf(stderr, "gdl: frame %llu: x87 control word was 0x%04X; set back to 0x%04X\n",
+        fprintf(stderr, "gdl: frame %llu: float control word was 0x%04X; set back to 0x%04X\n",
                 (unsigned long long)gdl_clock_frame(), (unsigned)was, (unsigned)gdl_fpu_control_word());
 }
 
@@ -796,15 +929,21 @@ static void picture_sent(void)
 /* GDL_PRESENT_TIMES=1: a line for each picture sent to the window, in
  * present-times.txt in the working folder: the game's frame, the picture
  * (e: the frame end's, m: GDL_INTERPOLATE's held frame mid-frame) and when
- * its swap began, in us from the first; then, on Android, when the
+ * its swap began, in us of real time from the first (in a session the
+ * game's clock counts 34 ms a frame, whatever it took); then, on Android, when the
  * compositor latched it and when the display showed it
  * (EGL_ANDROID_get_frame_timestamps), read a few swaps later: -1 where the
- * device doesn't say, -2 when not known yet as the record filled up.
+ * device doesn't say, -2 when not known yet as the record filled up. On
+ * the Switch, the swap interval and whether the picture before was still
+ * waiting to be shown (gdl_nx_two_waiting) follow.
  * tools/scripts/held_timing.py reads it. */
 #define PT_RING 16
 static struct {
     uint64_t frame, swap_us;
     char kind;
+#ifdef __SWITCH__
+    int interval, waiting;
+#endif
 #ifdef __ANDROID__
     EGLuint64KHR id;
     int have_id;
@@ -910,10 +1049,19 @@ static void pt_drain(int all)
         if ((latch == -2.0 || present == -2.0) && !all && pt_head - pt_tail < PT_RING - 2)
             return;
 #endif
-        fprintf(pt_file, "%llu %c %llu %.0f %.0f\n", (unsigned long long)pt_ring[i].frame, pt_ring[i].kind,
+        fprintf(pt_file, "%llu %c %llu %.0f %.0f", (unsigned long long)pt_ring[i].frame, pt_ring[i].kind,
                 (unsigned long long)(pt_ring[i].swap_us - pt_t0), latch, present);
+#ifdef __SWITCH__
+        fprintf(pt_file, " %d %d", pt_ring[i].interval, pt_ring[i].waiting);
+#endif
+        fputc('\n', pt_file);
         pt_tail++;
     }
+}
+
+static uint64_t real_us(void)
+{
+    return gdl_ticks_us(SDL_GetPerformanceCounter(), SDL_GetPerformanceFrequency());
 }
 
 /* Before a swap: the picture's line (on Android its id, for the times
@@ -927,8 +1075,16 @@ static void present_note(char kind)
         pt_on = 0;
         if (!e || atoi(e) <= 0 || !(pt_file = fopen("present-times.txt", "w")))
             return;
+#ifdef __SWITCH__
+        {
+            /* In memory till the end (or a MB, some 40,000 pictures): a
+             * write to the card before every swap cost 8 ms a frame. */
+            static char kept[1 << 20];
+            setvbuf(pt_file, kept, _IOFBF, sizeof(kept));
+        }
+#endif
         fprintf(pt_file, "# frame picture swap latch present (us)\n");
-        pt_t0 = gdl_clock_us();
+        pt_t0 = real_us();
         pt_on = 1;
 #ifdef __ANDROID__
         {
@@ -947,12 +1103,25 @@ static void present_note(char kind)
     i = pt_head % PT_RING;
     pt_ring[i].frame = gdl_clock_frame();
     pt_ring[i].kind = kind;
-    pt_ring[i].swap_us = gdl_clock_us();
+    pt_ring[i].swap_us = real_us();
 #ifdef __ANDROID__
     pt_ring[i].have_id = pt_next_id && pt_next_id(pt_display(), pt_surface(EGL_DRAW), &pt_ring[i].id);
 #endif
     pt_head++;
-    fflush(pt_file);
+#ifndef __SWITCH__
+    fflush(pt_file); /* a phone's app is killed, not ended */
+#endif
+}
+
+/* After the swap. */
+static void present_done(void)
+{
+#ifdef __SWITCH__
+    if (pt_on > 0) {
+        unsigned i = (pt_head - 1) % PT_RING;
+        pt_ring[i].waiting = gdl_nx_two_waiting(&pt_ring[i].interval);
+    }
+#endif
 }
 
 void gdl_platform_display_line(char *out, size_t size)
@@ -960,7 +1129,8 @@ void gdl_platform_display_line(char *out, size_t size)
     SDL_DisplayMode mode;
 
     snprintf(out, size, "display %d Hz",
-             window && SDL_GetWindowDisplayMode(window, &mode) == 0 ? mode.refresh_rate : 0);
+             window && SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(window), &mode) == 0 ? mode.refresh_rate
+                                                                                               : 0);
 #ifdef __ANDROID__
     {
         /* GameActivity.displayLine: the rate now, and the 60 Hz request. */
@@ -1088,8 +1258,9 @@ void gdl_platform_mid_frame(void)
              * the last and 5 ms before the next (LU #6). With them (a Mac,
              * the Switch) each swap waits for its vblank, which spaces the
              * two, and published now a Mac at 120 Hz showed fewer (48 a
-             * second in A1 against 50-55). */
-            if (gdl_vsync_lead_us())
+             * second in A1 against 50-55). A Switch behind with its frames
+             * (gdl_vsync_behind) has no time to leave the thread idle. */
+            if (gdl_vsync_lead_us() && !gdl_vsync_behind())
                 gdl_rt_post(mid_frame_gl, &m, sizeof(m));
             else
                 gdl_rt_post_now(mid_frame_gl, &m, sizeof(m));
@@ -1115,6 +1286,7 @@ static void mid_frame_gl(void *p)
         unsigned was = gdl_gl_swap_begin();
         present_note('m');
         SDL_GL_SwapWindow(window);
+        present_done();
         gdl_gl_swap_end(was);
         gdl_swap_ticks[1] += SDL_GetPerformanceCounter() - t0;
         gdl_swap_ticks[3]++;
@@ -1129,12 +1301,17 @@ uint64_t gdl_gpu_wait_us;
  * GDL_RENDER_THREAD it runs on the render thread (rt.c). */
 typedef struct FrameGl {
     int w, h;
+    int behind; /* gdl_vsync_behind */
+    int single; /* gdl_vsync_single */
     uint64_t frame;
 } FrameGl;
 
 static void end_frame_gl(void *p);
 
 void gdl_glb_flush(void); /* gl_d3d.c */
+void gdl_glb_gpu_frame(void);
+int gdl_glb_gpu_done(uint64_t us);
+extern int gdl_glb_single;
 
 void gdl_platform_end_frame(void)
 {
@@ -1148,6 +1325,8 @@ void gdl_platform_end_frame(void)
         f.w = w;
         f.h = h;
         f.frame = gdl_clock_frame();
+        f.behind = gdl_rt_engaged() ? gdl_vsync_behind() : 0; /* which start, not just whether */
+        f.single = gdl_vsync_single();
         if (gdl_rt_engaged()) {
             gdl_glb_flush();
             realtime_hold(1.0);
@@ -1186,12 +1365,18 @@ void gdl_platform_end_frame(void)
         gdl_frame_hook();
 }
 
+/* The render thread's own: what of its work (gdl_rt_busy_us) went into
+ * waiting for the GPU at a frame end, where nouveau spins. */
+static uint64_t rt_waits_us;
+
 static void end_frame_gl(void *p)
 {
     const FrameGl *f = (const FrameGl *)p;
     int w = f->w, h = f->h;
+    uint64_t probe_us = 0, drawn = 0;
 
     {
+        gdl_glb_single = f->single;
         gdl_gl_begin_frame(w, h);
         /* Paced by the vblanks (the Switch): the compositor shows a
          * picture only once the GPU is done with it, and in A1 with
@@ -1200,8 +1385,22 @@ static void end_frame_gl(void *p)
          * end timed from the swap missed its vblank, and the held frame's
          * next draw waited a vblank for a buffer. Waiting here puts the
          * GPU's time in the frame's tail, which the frame clock keeps
-         * ahead of the vblank (timer.c). */
-        if (gdl_vsync_lead_us()) {
+         * ahead of the vblank (timer.c). A scene too heavy for that waits
+         * for the frame before's GPU work instead, so that this one's goes
+         * on while the next is drawn: the window's three pictures are shown
+         * in turn, each once the GPU is done with it. */
+        if (f->behind) {
+            static uint64_t last;
+            static int last_which;
+            uint64_t busy = gdl_rt_busy_us(), work = busy - rt_waits_us;
+            drawn = gdl_clock_us();
+            probe_us = gdl_vsync_probe_us(f->behind, last_which == f->behind ? work - last : 0);
+            last = work;
+            last_which = f->behind;
+            gdl_glb_gpu_frame();
+            gdl_gpu_wait_us += gdl_clock_us() - drawn;
+            rt_waits_us += gdl_rt_busy_us() - busy;
+        } else if (gdl_vsync_lead_us()) {
             static void (*finish)(void);
             uint64_t t0;
             if (!finish)
@@ -1221,10 +1420,27 @@ static void end_frame_gl(void *p)
             present_note('e');
             gdl_timer_picture_sent(f->frame);
             SDL_GL_SwapWindow(window);
+            present_done();
             gdl_gl_swap_end(was);
             gdl_swap_ticks[0] += SDL_GetPerformanceCounter() - t0;
             gdl_swap_ticks[2]++;
             picture_sent();
+        }
+        /* The scene may have room again to wait for this frame's too
+         * (timer.c). Its picture is on its way already. */
+        if (probe_us) {
+            uint64_t busy = gdl_rt_busy_us(), gone = gdl_clock_us() - drawn;
+            int fits = gdl_glb_gpu_done(probe_us > gone ? probe_us - gone : 0);
+            static int say = -1;
+            if (say < 0) {
+                const char *e = SDL_getenv("GDL_RT_STATS");
+                say = e && e[0] == '1';
+            }
+            if (say)
+                printf("gdl: frame %llu: room for the GPU: %.1f ms, %s in %.1f\n", (unsigned long long)f->frame,
+                       (double)probe_us / 1000.0, fits ? "done" : "not done", (double)(gdl_clock_us() - drawn) / 1000.0);
+            gdl_vsync_probed(fits);
+            rt_waits_us += gdl_rt_busy_us() - busy;
         }
     }
 }

@@ -3,6 +3,7 @@
  * elsewhere (the PC runs the game through the boot path). */
 #include "gdl_loadstats.h"
 #include "gdl_net.h"
+#include "gdl_own_path.h"
 #include "gdl_platform.h"
 #include "gdl_rt.h"
 
@@ -38,15 +39,27 @@ int gdl_main_argc;
 char **gdl_main_argv;
 #endif
 
-#if defined(GDL_GAME) && !defined(__SWITCH__)
+#ifdef GDL_GAME
 #include "gdl_disc_find.h"
+#include "gdl_disc_pick.h"
+#ifdef __SWITCH__
+#include "../switch/nx_platform.h"
+#endif
 
+void gdl_xapi_disc_changed(void); /* src/platform/xdk/xapi/file.c */
+const char *gdl_game_disc_base(void);
+void gdl_game_disc_use(const char *path);
+
+/* "" takes the variable away. */
 static void put_env(const char *name, const char *value)
 {
 #ifdef _WIN32
     _putenv_s(name, value);
 #else
-    setenv(name, value, 1);
+    if (*value)
+        setenv(name, value, 1);
+    else
+        unsetenv(name);
 #endif
 }
 
@@ -94,82 +107,120 @@ static void android_canon_table(const char *dir)
 }
 #endif
 
-/* An install keeps the game next to gdl.exe, as the Switch keeps it in
- * sdmc:/switch/gdl (src/platform/switch/nx_init.c): the files extracted
- * from the player's disc in disc/, or their disc image as gdl.iso.
- * GDL_DISC_DIR or GDL_DISC_IMAGE (the launcher sets one) win. */
-static void find_disc(void)
+/* The game's folder, with its trailing separator: where an install's own
+ * game files are. On a Mac the folder holding the app; on the Switch
+ * sdmc:/switch/gdl; on Android the app's external files folder
+ * (Android/data/<package>/files), which adb can write. "" when unknown. */
+const char *gdl_game_disc_base(void)
 {
-    const char *dir = getenv("GDL_DISC_DIR"), *img = getenv("GDL_DISC_IMAGE");
-    char *base, path[1200], image[1200];
-    int found;
+    static char dir[1200];
 
-#ifdef __ANDROID__
-    /* Android (docs/android.md): the app's own folders. Run files (the
-     * log, exit-state.txt, crash reports) go in its internal files folder,
-     * the working folder from here, with gdl.ini and the saves (SDL's pref
-     * path there). Until the disc picker, the disc is disc/ or gdl.iso in
-     * its external files folder (Android/data/<package>/files), which adb
-     * can write. */
+    if (dir[0])
+        return dir;
+#if defined(__SWITCH__)
+    snprintf(dir, sizeof dir, "%s/", gdl_nx_dir);
+#elif defined(__ANDROID__)
     {
-        const char *in = SDL_AndroidGetInternalStoragePath(), *ext = SDL_AndroidGetExternalStoragePath();
-        const char *log = getenv("GDL_LOG"), *again = getenv("GDL_RESTARTED");
-        if (in && chdir(in) != 0)
-            fprintf(stderr, "gdl: can't work in %s\n", in);
-        /* Nothing reads an app's stdout: the log goes to GDL_LOG, else
-         * gdl.log there (adb shell run-as <package> cat files/gdl.log).
-         * Started again after a netplay session (net_title.c), it goes on.
-         * Opened apart and put over fds 1 and 2 with dup2, which swaps
-         * each in one step: freopen closes fd 1 first, and Android's own
-         * threads, already running, now and then took the free fd 1 for a
-         * unique_fd, and freopen's dup3 over it then aborted ("fdsan:
-         * failed to exchange ownership of file descriptor: fd 1 is owned
-         * by unique_fd"), about one start in 40. */
-        {
-            int fd = open(log && *log ? log : "gdl.log",
-                          O_WRONLY | O_CREAT | O_CLOEXEC | (again && *again ? O_APPEND : O_TRUNC), 0666);
-            if (fd >= 0) {
-                fflush(stdout);
-                fflush(stderr);
-                dup2(fd, STDOUT_FILENO);
-                dup2(fd, STDERR_FILENO);
-                close(fd);
-                setvbuf(stdout, NULL, _IONBF, 0);
-                setvbuf(stderr, NULL, _IONBF, 0);
-            }
-        }
-        android_canon_table(in);
-        if ((dir && *dir) || (img && *img) || !ext)
-            return;
-        snprintf(image, sizeof image, "%s/", ext);
-        base = SDL_strdup(image);
-        found = base ? gdl_disc_probe(base, path, sizeof path, image, sizeof image) : 0;
-        printf("gdl: disc: %s in %s\n", found == 1 ? path : found == 2 ? image : "none", ext);
+        const char *ext = SDL_AndroidGetExternalStoragePath();
+        if (ext)
+            snprintf(dir, sizeof dir, "%s/", ext);
+    }
+#else
+    {
+        char *base = gdl_base_path();
+        if (base && !gdl_app_folder(dir, sizeof dir, base))
+            snprintf(dir, sizeof dir, "%s", base);
         SDL_free(base);
-        if (found == 1)
-            put_env("GDL_DISC_DIR", path);
-        else if (found == 2)
-            put_env("GDL_DISC_IMAGE", image);
-        return;
     }
 #endif
-    if ((dir && *dir) || (img && *img) || !(base = SDL_GetBasePath()))
-        return;
-    /* Default.xbe as well as default.xbe off Windows (gdl_disc_find.h); in
-     * a Mac app, beside the app. */
-    if (gdl_app_folder(path, sizeof path, base)) {
-        SDL_free(base);
-        base = SDL_strdup(path);
-    }
-    found = gdl_disc_probe(base, path, sizeof path, image, sizeof image);
-    if (found == 1)
-        put_env("GDL_DISC_DIR", path);
-    else if (found == 2)
-        put_env("GDL_DISC_IMAGE", image);
-    else if (gdl_disc_video_only(path))
-        put_env("GDL_DISC_VIDEO_ONLY", "1"); /* the no-data box says why (entry.c) */
-    SDL_free(base);
+    return dir;
 }
+
+/* The game plays from path (a disc image or a folder) from here on; before
+ * the game has read any of its data (the start screen's Game files page). */
+void gdl_game_disc_use(const char *path)
+{
+    int folder = gdl_disc_is_folder(path);
+
+    put_env("GDL_DISC_DIR", folder ? path : "");
+    put_env("GDL_DISC_IMAGE", folder ? "" : path);
+    gdl_xapi_disc_changed();
+}
+
+/* GDL_DISC_IMAGE or GDL_DISC_DIR when the player set it outside the game
+ * (the Switch's env.txt, a launch option): it wins over a pick again at
+ * every start. NULL when not: the launcher's follows the pick, and so does
+ * the one a run hands on when it starts again (net_title.c). */
+static const char *disc_env;
+
+const char *gdl_game_disc_env(void)
+{
+    return disc_env;
+}
+
+/* The player's game files (include/gdl_disc_pick.h): the ones they picked,
+ * else disc/ or a disc image of any name in the game's folder. GDL_DISC_DIR
+ * or GDL_DISC_IMAGE (the launcher sets one) win. After gdl_config_load,
+ * which reads the pick. */
+static void find_disc(void)
+{
+    const char *dir = getenv("GDL_DISC_DIR"), *img = getenv("GDL_DISC_IMAGE"), *base = gdl_game_disc_base();
+    char path[1200];
+    int found;
+
+    if ((dir && *dir) || (img && *img)) {
+        if (!getenv("GDL_FROM_LAUNCHER") && !getenv("GDL_RESTARTED"))
+            disc_env = img && *img ? "GDL_DISC_IMAGE" : "GDL_DISC_DIR";
+        return;
+    }
+    if (!*base)
+        return;
+    found = gdl_disc_locate(base, gdl_setting("GDL_DISC_PATH"), path, sizeof path);
+    printf("gdl: disc: %s\n", found ? path : "none found");
+    if (found) {
+        gdl_game_disc_use(path);
+        return;
+    }
+    snprintf(path, sizeof path, "%sdisc", base);
+    if (gdl_disc_video_only(path))
+        put_env("GDL_DISC_VIDEO_ONLY", "1"); /* the Game files page says why */
+}
+
+#ifdef __ANDROID__
+/* Android (docs/android.md): run files (the log, exit-state.txt, crash
+ * reports) go in the app's internal files folder, the working folder from
+ * here, with gdl.ini and the saves (SDL's pref path there). */
+static void android_files(void)
+{
+    const char *in = SDL_AndroidGetInternalStoragePath();
+    const char *log = getenv("GDL_LOG"), *again = getenv("GDL_RESTARTED");
+    if (in && chdir(in) != 0)
+        fprintf(stderr, "gdl: can't work in %s\n", in);
+    /* Nothing reads an app's stdout: the log goes to GDL_LOG, else
+     * gdl.log there (adb shell run-as <package> cat files/gdl.log).
+     * Started again after a netplay session (net_title.c), it goes on.
+     * Opened apart and put over fds 1 and 2 with dup2, which swaps
+     * each in one step: freopen closes fd 1 first, and Android's own
+     * threads, already running, now and then took the free fd 1 for a
+     * unique_fd, and freopen's dup3 over it then aborted ("fdsan:
+     * failed to exchange ownership of file descriptor: fd 1 is owned
+     * by unique_fd"), about one start in 40. */
+    {
+        int fd = open(log && *log ? log : "gdl.log",
+                      O_WRONLY | O_CREAT | O_CLOEXEC | (again && *again ? O_APPEND : O_TRUNC), 0666);
+        if (fd >= 0) {
+            fflush(stdout);
+            fflush(stderr);
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            close(fd);
+            setvbuf(stdout, NULL, _IONBF, 0);
+            setvbuf(stderr, NULL, _IONBF, 0);
+        }
+    }
+    android_canon_table(in);
+}
+#endif
 #endif
 
 #ifdef __ANDROID__
@@ -297,14 +348,17 @@ int main(int argc, char **argv)
     atexit(android_quick_exit);
 #endif
     SDL_SetMainReady();
-#if defined(GDL_GAME) && !defined(__SWITCH__)
-    find_disc();
+#if defined(GDL_GAME) && defined(__ANDROID__)
+    android_files();
 #endif
 #ifdef GDL_GAME
     /* The build's version (GDL_VERSION, docs/updater.md). */
     printf("gdl: version %s\n", gdl_version());
 #endif
     gdl_config_load();
+#ifdef GDL_GAME
+    find_disc();
+#endif
     /* GDL_LOAD_STATS counts from here (gdl_loadstats.h). */
     gdl_ls_on();
     ls_t0 = gdl_ls_t0();

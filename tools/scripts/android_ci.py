@@ -7,6 +7,11 @@ the debug APK (android.py build first) installed on its own emulator, then
     (fdsan) or crashing (android_launch_loop.py);
   - leaving the game and coming back: Home and back, the screen off and on,
     several times (android_lifecycle.py; needs the disc);
+  - the same with a game that reads its disc, from a picked image and from
+    the disc folder: it still has its files after Home and the icon, and
+    loads its level (android_disc.py; needs the disc);
+  - the check of a picked disc, on this machine's Java
+    (test_android_disc.py);
   - the game's rules with damage on: gamecheck.py's fighting run, enemies
     attacking and hurting the player (about 2 minutes; needs the disc);
   - the same fight as the Mac's, frame for frame (fighthash.py against the
@@ -24,7 +29,11 @@ the debug APK (android.py build first) installed on its own emulator, then
     interp_pictures step left; needs the disc);
   - joining a game under way: a host and a joiner on this machine
     (--host-exe), the game here joining 30 s in as player 3 through
-    --emu-host, its state hashes and screens the host's (dropin_check.py
+    --emu-host, its state hashes and screens the host's, and its screen
+    saying so when the other joiner leaves (dropin_check.py --android;
+    needs the disc);
+  - the Controls page before a new player's first Play, and Restart now
+    starting the app again with the new Frame Rate (feature_check.py
     --android; needs the disc);
   - back to the start screen after a netplay session: the game joins a
     host on this machine (--host-exe, this worktree's game) through
@@ -220,6 +229,7 @@ def main():
                            os.path.join(a.work, "netcheck")], fails)
         step("the updater through Settings", [py, os.path.join(SCR, "android_update_perm.py"), "--out",
                                               os.path.join(a.work, "update-perm")], fails)
+        step("the check of a picked disc", [py, os.path.join(SCR, "test_android_disc.py")], fails)
         if android.find_disc():
             r = subprocess.run([py, os.path.join(SCR, "android.py"), "push-disc", "--sync"], capture_output=True, text=True)
             if r.returncode:
@@ -227,6 +237,8 @@ def main():
             else:
                 step("leaving and coming back", [py, os.path.join(SCR, "android_lifecycle.py"), "--out",
                                                  os.path.join(a.work, "lifecycle")], fails)
+                step("coming back to a game that reads its disc", [py, os.path.join(SCR, "android_disc.py"), "--out",
+                                                                   os.path.join(a.work, "disc")], fails)
                 step("the game's rules", [py, os.path.join(SCR, "gamecheck.py"), "--android", "--only", "fight",
                                           "--work", os.path.join(a.work, "gamecheck")], fails)
                 # The same fight as the Mac's, frame for frame (ci.py's state
@@ -242,6 +254,8 @@ def main():
                 step("the screen tour as the Mac's", [py, os.path.join(SCR, "screentour.py"), "--android", "--work",
                                                       os.path.join(a.work, "screentour")] +
                      (["--against", mac] if os.path.isdir(mac) else []), fails)
+                step("the Controls page and Restart now", [py, os.path.join(SCR, "feature_check.py"), "--android",
+                                                           "--work", os.path.join(a.work, "feature-check")], fails)
                 # The Mac's HD packs brought in through Import HD textures
                 # and Android's file picker, and drawn as on the Mac.
                 mac = os.path.join(android.ROOT, "build", "ci-state", "hdpack")

@@ -10,6 +10,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <windows.h>
+#define MKDIR(p) _mkdir(p)
+#define RMDIR(p) _rmdir(p)
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define MKDIR(p) mkdir(p, 0755)
+#define RMDIR(p) rmdir(p)
+#endif
+
+#ifdef __APPLE__
+#define SCALE_DEFAULT "3"
+#else
+#define SCALE_DEFAULT "0"
+#endif
 
 static int failures;
 
@@ -70,6 +87,25 @@ static int no_pack(void)
 static int a_pack(void)
 {
     return 1;
+}
+/* One imported since the game looked (Android). */
+static int a_new_pack(void)
+{
+    return 2;
+}
+
+/* What Options > Graphics' Restart now hands the next run. */
+static char handed[256];
+static void hand(const char *env, const char *value)
+{
+    size_t n = strlen(handed);
+    snprintf(handed + n, sizeof handed - n, "%s=%s;", env, value);
+}
+static const char *next_run(void)
+{
+    handed[0] = 0;
+    gdl_video_options_next_run(hand);
+    return handed;
 }
 
 static void test_video_options(const char *path)
@@ -135,6 +171,39 @@ static void test_video_options(const char *path)
     gdl_video_option_step(aa, -1);
     CHECK(file_has(path, "msaa = 2"));
     CHECK(gdl_video_options_close() >= 1 && file_has(path, "msaa = 2"));
+
+    /* A pack imported as the game runs is on, and waits for a restart;
+     * turned off, there is nothing to wait for. */
+    CHECK(!gdl_video_option_pending(hd));
+    gdl_video_hd_pack = a_new_pack;
+    CHECK(strcmp(gdl_video_option_value(hd), "On") == 0 && gdl_video_option_pending(hd));
+    gdl_video_options_open();
+    CHECK(gdl_video_option_pending(hd));
+    gdl_video_hd_pack = a_pack;
+    CHECK(!gdl_video_option_pending(hd));
+    gdl_video_hd_pack = NULL;
+
+    /* Restart now: every choice is in the file, so the next run is handed
+     * nothing... */
+    CHECK(strcmp(next_run(), "") == 0);
+    /* ...but where a variable is set, which wins over the file, it gets the
+     * choices made here in it, live ones too. One not touched here stays,
+     * and so does one that says the same. */
+    {
+        const char *fr_now = gdl_setting_saved("GDL_INTERPOLATE");
+        char want[64];
+        set_env("GDL_INTERPOLATE", strcmp(fr_now, "1") == 0 ? "0" : "1");
+        set_env("GDL_MSAA", "8");
+        set_env("GDL_SCALE", "4");
+        set_env("GDL_FILTER", "nearest");
+        snprintf(want, sizeof want, "GDL_INTERPOLATE=%s;GDL_MSAA=2;", fr_now);
+        CHECK(strcmp(next_run(), want) == 0);
+        set_env("GDL_INTERPOLATE", "");
+        set_env("GDL_MSAA", "");
+        set_env("GDL_SCALE", "");
+        set_env("GDL_FILTER", "");
+        CHECK(strcmp(next_run(), "") == 0);
+    }
 }
 
 /* The per-device caps (config.c): the highest scale for a screen's
@@ -295,6 +364,337 @@ static void test_video_caps(void)
     gdl_config.scale_cap = 0;
 }
 
+/* The file's bytes, and a file of exactly these. */
+static char *slurp(const char *path)
+{
+    static char buf[4][65536];
+    static int turn;
+    char *b = buf[turn++ & 3];
+    size_t n;
+    FILE *f = fopen(path, "rb");
+
+    if (!f)
+        return NULL;
+    n = fread(b, 1, sizeof buf[0] - 1, f);
+    b[n] = 0;
+    fclose(f);
+    return b;
+}
+
+static void spit(const char *path, const char *text, size_t n)
+{
+    FILE *f = fopen(path, "wb");
+
+    CHECK(f != NULL);
+    if (f) {
+        fwrite(text, 1, n, f);
+        fclose(f);
+    }
+}
+
+/* text with its one `from` made `to`. */
+static char *swapped(const char *text, const char *from, const char *to)
+{
+    static char buf[4][65536];
+    static int turn;
+    char *b = buf[turn++ & 3];
+    const char *at = text ? strstr(text, from) : NULL;
+
+    CHECK(at != NULL && strstr(at + 1, from) == NULL);
+    if (!at)
+        return NULL;
+    snprintf(b, sizeof buf[0], "%.*s%s%s", (int)(at - text), text, to, at + strlen(from));
+    return b;
+}
+
+/* What another program with the same gdl.ini does to it: the launcher left
+ * open beside the game, or a second launcher. */
+static void other_program(const char *path, const char *from, const char *to)
+{
+    char *now = swapped(slurp(path), from, to);
+
+    if (now)
+        spit(path, now, strlen(now));
+}
+
+/* 1 if the file is text to the byte. */
+static int file_is(const char *path, const char *text)
+{
+    char *now = slurp(path);
+
+    return now && text && strcmp(now, text) == 0;
+}
+
+/* A new gdl.ini with every setting at its default, loaded. */
+static void fresh(const char *path)
+{
+    remove(path);
+    gdl_config_load();
+    CHECK(gdl_config_is_new());
+}
+
+/* A save changes its own lines in the file and nothing else: what another
+ * program saved meanwhile, a newer build's settings and the player's own
+ * comments stay, with either kind of line end. */
+static void test_shared_file(const char *path)
+{
+    static char text[65536];
+    const char *address, *server;
+    const char *envs[2] = {"GDL_WIDTH", "GDL_HEIGHT"}, *vals[2] = {"1280", "960"};
+    char *was, *crlf;
+
+    /* Two programs by turns: each keeps what the other saved. */
+    fresh(path);
+    gdl_config_load(); /* the next start: the file's own values */
+    address = gdl_setting("GDL_NET_ADDRESS"); /* as the start screen holds them */
+    server = gdl_net_server();
+    other_program(path, "\nkey = ", "\nkey = NEWKEY");
+    CHECK(gdl_setting_save("GDL_VOLUME", "40") == 0);
+    CHECK(file_has(path, "\nkey = NEWKEY") && file_has(path, "\nvolume = 40"));
+    other_program(path, "\ndisc = ", "\ndisc = /games/gdl.iso");
+    other_program(path, "\naddress = auto", "\naddress = 192.0.2.7");
+    CHECK(gdl_setting_save_many(envs, vals, 2) == 0);
+    CHECK(file_has(path, "\ndisc = /games/gdl.iso") && file_has(path, "\nkey = NEWKEY"));
+    CHECK(file_has(path, "\nwidth = 1280") && file_has(path, "\nheight = 960"));
+    other_program(path, "\nvolume = 40", "\nvolume = 55");
+    CHECK(gdl_setting_save("GDL_FILTER", "nearest") == 0);
+    CHECK(file_has(path, "\nvolume = 55") && file_has(path, "\nfilter = nearest"));
+    CHECK(file_has(path, "\naddress = 192.0.2.7"));
+    /* A save leaves the other settings this program holds where they are. */
+    CHECK(gdl_setting("GDL_NET_ADDRESS") == address && strcmp(address, "auto") == 0);
+    CHECK(gdl_net_server() == server && strcmp(server, GDL_DEFAULT_SERVER) == 0);
+    gdl_config_load();
+    CHECK(gdl_config.volume == 55 && gdl_config.width == 1280 && gdl_config.filter_nearest);
+    CHECK(strcmp(gdl_setting("GDL_SYNC_KEY"), "NEWKEY") == 0);
+    CHECK(strcmp(gdl_setting("GDL_DISC_PATH"), "/games/gdl.iso") == 0);
+    /* A value handed back from the settings themselves. */
+    CHECK(gdl_setting_save("GDL_SYNC_KEY", gdl_setting("GDL_SYNC_KEY")) == 0);
+    CHECK(file_has(path, "\nkey = NEWKEY"));
+
+    /* A newer build's settings and section, a player's notes and a line of
+     * no kind, in the middle and at the end, the last one without a line
+     * end: only the saved line changes. */
+    fresh(path);
+    was = swapped(slurp(path), "\nvolume = 100", "\n# my note\nvolume = 100\nreverb = 3\n; and this\nnonsense");
+    if (!was)
+        return;
+    snprintf(text, sizeof text, "%s\n[newer]\nvolume = 7\n  Odd Key=a = b # c", was);
+    spit(path, text, strlen(text));
+    gdl_config_load();
+    CHECK(gdl_config.volume == 100);
+    CHECK(file_is(path, text)); /* nothing to add: a start leaves it alone */
+    CHECK(gdl_setting_save("GDL_VOLUME", "40") == 0);
+    CHECK(file_has(path, "\n# my note") && file_has(path, "\nreverb = 3") && file_has(path, "\n; and this"));
+    CHECK(file_has(path, "\nnonsense") && file_has(path, "\n[newer]\nvolume = 7\n  Odd Key=a = b # c\n"));
+    CHECK(file_has(path, "\n# my note\nvolume = 40\n"));
+    gdl_config_load();
+    CHECK(gdl_config.volume == 40);
+    was = slurp(path);
+    CHECK(gdl_setting_save("GDL_SCALE", "2") == 0);
+    CHECK(file_is(path, swapped(was, "\nscale = " SCALE_DEFAULT, "\nscale = 2")));
+
+    /* Windows' line ends, on any system. */
+    fresh(path);
+    was = slurp(path);
+    crlf = text;
+    for (; was && *was; was++) {
+        if (*was == '\n' && crlf > text && crlf[-1] != '\r')
+            *crlf++ = '\r';
+        *crlf++ = *was;
+    }
+    *crlf = 0;
+    spit(path, text, strlen(text));
+    gdl_config_load();
+    CHECK(file_is(path, text));
+    CHECK(gdl_setting_save("GDL_VOLUME", "40") == 0);
+    CHECK(file_is(path, swapped(text, "\nvolume = 100\r\n", "\nvolume = 40\r\n")));
+    gdl_config_load();
+    CHECK(gdl_config.volume == 40);
+
+    /* A setting the other program's file lacks is added, one it has twice
+     * is changed in both places. */
+    fresh(path);
+    other_program(path, "\nvolume = 100", "");
+    other_program(path, "\nfilter = linear", "\nfilter = linear\nFilter=linear");
+    CHECK(gdl_setting_save("GDL_VOLUME", "40") == 0 && gdl_setting_save("GDL_FILTER", "nearest") == 0);
+    CHECK(!file_has(path, "linear\n") && file_has(path, "\n[audio]\nvolume = 40\n"));
+    gdl_config_load();
+    CHECK(gdl_config.volume == 40 && gdl_config.filter_nearest);
+
+    /* One an older version beside this one doesn't know, and so dropped, is
+     * back with the next save. */
+    fresh(path);
+    CHECK(gdl_setting_save("GDL_DISC_PATH", "/games/gdl.iso") == 0);
+    other_program(path, "\ndisc = /games/gdl.iso", "");
+    CHECK(gdl_setting_save("GDL_VOLUME", "40") == 0);
+    CHECK(file_has(path, "\n[game]\ndisc = /games/gdl.iso\n") && file_has(path, "\nvolume = 40"));
+
+    /* An old file put there meanwhile: made this format's, as a start does,
+     * so a choice that was once the default counts as one. */
+    fresh(path);
+    snprintf(text, sizeof text, "[settings]\nversion = 2\n[video]\nscale = 2\n[net]\ndelay = 2\n");
+    spit(path, text, strlen(text));
+    CHECK(gdl_setting_save("GDL_NET_DELAY", "2") == 0);
+    CHECK(file_has(path, "\nversion = 8") && file_has(path, "\ndelay = 2") && file_has(path, "\nscale = 2"));
+
+    /* No file any more: a whole new one, from what this program holds. */
+    fresh(path);
+    CHECK(gdl_setting_save("GDL_VOLUME", "40") == 0);
+    remove(path);
+    CHECK(gdl_setting_save("GDL_SCALE", "2") == 0);
+    CHECK(file_has(path, "\nvolume = 40") && file_has(path, "\nscale = 2") && file_has(path, "\nversion = 8"));
+}
+
+/* A gdl.ini that is there but can't be read just now is neither a missing
+ * one nor written over: a run without it has the defaults, and the next
+ * one the player's settings again. */
+static void unreadable(const char *path)
+{
+    int i;
+
+    for (i = 0; i < 2; i++) { /* at the start, and again at the next */
+        gdl_config_load();
+        CHECK(!gdl_config_is_new());
+        CHECK(gdl_config.volume == 100);
+        CHECK(strcmp(gdl_setting_saved("GDL_SYNC_KEY"), "") == 0);
+        CHECK(gdl_setting_save("GDL_SCALE", "2") != 0);
+        CHECK(strcmp(gdl_config_path(), path) == 0);
+    }
+}
+
+static void test_unreadable_file(const char *path)
+{
+    char aside[1100];
+    char *was;
+
+    snprintf(aside, sizeof aside, "%s.aside", path);
+    fresh(path);
+    CHECK(gdl_setting_save("GDL_VOLUME", "40") == 0 && gdl_setting_save("GDL_SYNC_KEY", "MYKEY") == 0);
+    was = slurp(path);
+    /* A folder in its place stands for any read that fails: on Linux and
+     * the Mac it opens, and every read is an error. */
+    remove(aside);
+    CHECK(rename(path, aside) == 0);
+    CHECK(MKDIR(path) == 0);
+    unreadable(path);
+    CHECK(RMDIR(path) == 0); /* still the folder */
+    CHECK(rename(aside, path) == 0);
+    /* Readable again: the scale not written then goes with the next save,
+     * and nothing is lost. */
+    CHECK(gdl_setting_save("GDL_FILTER", "nearest") == 0);
+    was = swapped(was, "\nscale = " SCALE_DEFAULT, "\nscale = 2");
+    CHECK(file_is(path, swapped(was, "\nfilter = linear", "\nfilter = nearest")));
+    gdl_config_load();
+    CHECK(gdl_config.volume == 40 && strcmp(gdl_setting("GDL_SYNC_KEY"), "MYKEY") == 0);
+
+    /* Locked by another program, or no permission. */
+    was = slurp(path);
+#ifdef _WIN32
+    {
+        HANDLE h = CreateFileA(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        CHECK(h != INVALID_HANDLE_VALUE);
+        unreadable(path);
+        CloseHandle(h);
+    }
+#elif !defined(__SWITCH__) /* its SD card has no permissions, its C library no geteuid */
+    if (geteuid() != 0) { /* a superuser reads it all the same */
+        CHECK(chmod(path, 0) == 0);
+        unreadable(path);
+        CHECK(chmod(path, 0644) == 0);
+    }
+#endif
+    CHECK(file_is(path, was));
+    gdl_config_load();
+    CHECK(gdl_config.volume == 40 && strcmp(gdl_setting("GDL_SYNC_KEY"), "MYKEY") == 0);
+}
+
+/* Cut off while gdl.ini is saved. The Switch can't rename onto a file, so
+ * there the old one waits as gdl.ini.old (gdl_replace.h): between the two
+ * steps only that and gdl.ini.tmp are left. A whole one is used, one cut off while it was
+ * written never is. */
+static void test_cut_off_save(const char *path)
+{
+    static char text[65536];
+    char tmp[1100], *other;
+    size_t n, k;
+    int bad = 0;
+
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    fresh(path);
+    CHECK(gdl_setting_save("GDL_VOLUME", "40") == 0 && gdl_setting_save("GDL_SYNC_KEY", "MYKEY") == 0);
+    snprintf(text, sizeof text, "%s", slurp(path));
+    n = strlen(text);
+
+    /* Between the two steps: the next start has every setting. */
+    CHECK(rename(path, tmp) == 0);
+    gdl_config_load();
+    CHECK(!gdl_config_is_new() && gdl_config.volume == 40);
+    CHECK(strcmp(gdl_setting_saved("GDL_SYNC_KEY"), "MYKEY") == 0);
+    CHECK(file_is(path, text) && slurp(tmp) == NULL);
+    /* The same found by a save, and a save's own lines end the same way. */
+    CHECK(rename(path, tmp) == 0);
+    CHECK(gdl_setting_save("GDL_VOLUME", "41") == 0);
+    CHECK(file_is(path, swapped(text, "\nvolume = 40", "\nvolume = 41")) && slurp(tmp) == NULL);
+    CHECK(rename(path, tmp) == 0);
+    gdl_config_load();
+    CHECK(gdl_config.volume == 41);
+    /* Lines added after the last one: it is the last again after a save. */
+    snprintf(text, sizeof text, "%s[newer]\nvolume = 7\n", slurp(path));
+    spit(path, text, strlen(text));
+    CHECK(gdl_setting_save("GDL_VOLUME", "40") == 0);
+    CHECK(rename(path, tmp) == 0);
+    gdl_config_load();
+    CHECK(gdl_config.volume == 40 && file_has(path, "\n[newer]\nvolume = 7\n"));
+
+    /* With a gdl.ini there, a .tmp beside it says nothing. */
+    snprintf(text, sizeof text, "%s", slurp(path));
+    n = strlen(text);
+    if (!(other = swapped(text, "\nvolume = 40", "\nvolume = 70")))
+        return;
+    spit(tmp, other, strlen(other));
+    gdl_config_load();
+    CHECK(gdl_config.volume == 40 && file_is(path, text));
+
+    /* Cut off while it was written, after any number of bytes: the
+     * defaults, as without it. */
+    for (k = 0; k < n; k += k + 60 < n ? 41 : 1) {
+        remove(path);
+        spit(tmp, text, k);
+        gdl_config_load();
+        bad += !gdl_config_is_new() || gdl_config.volume != 100 || strcmp(gdl_setting_saved("GDL_SYNC_KEY"), "") != 0;
+    }
+    CHECK(bad == 0);
+    /* The Switch's old one waits as gdl.ini.old: it goes back, unless the
+     * new one is whole. */
+    {
+        char old[1100];
+
+        snprintf(old, sizeof old, "%s.old", path);
+        remove(path);
+        spit(old, text, n);
+        spit(tmp, text, n / 2);
+        gdl_config_load();
+        CHECK(!gdl_config_is_new() && gdl_config.volume == 40 && file_is(path, text) && slurp(old) == NULL);
+        CHECK(rename(path, old) == 0);
+        spit(tmp, other, strlen(other));
+        gdl_config_load();
+        CHECK(!gdl_config_is_new() && gdl_config.volume == 70);
+        remove(old);
+    }
+    /* All its length, but part of it never reached the card. */
+    remove(path);
+    memset(text + n / 2, 0, 64);
+    spit(tmp, text, n);
+    gdl_config_load();
+    CHECK(gdl_config_is_new() && gdl_config.volume == 100);
+    /* An older build's has no last line to go by. */
+    remove(path);
+    spit(tmp, "[audio]\nvolume = 40\n", 20);
+    gdl_config_load();
+    CHECK(gdl_config_is_new() && gdl_config.volume == 100);
+    CHECK(slurp(tmp) == NULL);
+}
+
 int main(int argc, char **argv)
 {
     char path[1024];
@@ -335,11 +735,6 @@ int main(int argc, char **argv)
     gdl_config_load();
     CHECK(strcmp(gdl_config_path(), path) == 0);
     CHECK(file_has(path, "[video]"));
-#ifdef __APPLE__
-#define SCALE_DEFAULT "3"
-#else
-#define SCALE_DEFAULT "0"
-#endif
     CHECK(file_has(path, "scale = " SCALE_DEFAULT));
     CHECK(file_has(path, "aspect = auto"));
     CHECK(file_has(path, "[settings]"));
@@ -347,6 +742,7 @@ int main(int argc, char **argv)
     CHECK(file_has(path, "delay = auto"));
     CHECK(file_has(path, "[audio]"));
     CHECK(file_has(path, "volume = 100"));
+    CHECK(file_has(path, "controls_seen = 0")); /* a new player: the Controls page is still to come */
     CHECK(gdl_config.scale == atoi(SCALE_DEFAULT) && gdl_config.width == 0 && gdl_config.aspect_auto);
     CHECK(gdl_config_is_new());
 #ifdef __APPLE__
@@ -376,7 +772,7 @@ int main(int argc, char **argv)
     gdl_config_load();
     CHECK(!gdl_config_is_new());
     CHECK(gdl_config.vsync == (VSYNC_OTHER[0] == '1'));
-    CHECK(gdl_setting_count() > 0 && strcmp(gdl_setting_at(1)->env, "GDL_FULLSCREEN") == 0);
+    CHECK(gdl_setting_count() > 0 && strcmp(gdl_setting_at(1)->env, "GDL_DISC_PATH") == 0);
     CHECK(gdl_config.scale == atoi(SCALE_DEFAULT) && gdl_config.width == 0 && gdl_config.aspect_auto);
 
     /* A version 1 file wrote the old default, 4:3, out: that becomes auto,
@@ -389,6 +785,7 @@ int main(int argc, char **argv)
     }
     gdl_config_load();
     CHECK(gdl_config.aspect_auto && gdl_config.scale == 2);
+    CHECK(file_has(path, "controls_seen = 1")); /* a player from before the page */
     CHECK(file_has(path, "aspect = auto"));
     CHECK(file_has(path, "delay = auto"));
     CHECK(file_has(path, "version = 8"));
@@ -589,6 +986,11 @@ int main(int argc, char **argv)
     gdl_config_load();
     CHECK(gdl_config.anisotropy == 1);
     CHECK(gdl_config.msaa == 0);
+
+    set_env("GDL_HEADLESS", "0");
+    test_shared_file(path);
+    test_unreadable_file(path);
+    test_cut_off_save(path);
 
     remove(path);
     printf("platform_config: %s\n", failures ? "FAIL" : "ok");

@@ -14,10 +14,13 @@ mkdir -p "$OUT/corpus"
 cd "$ROOT"
 FLAGS="-g -O1 -std=gnu11 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all \
  -Itools/scripts/natbox/sdlshim -Iinclude -Isrc/platform/xdk/xapi -DGDL_NET_BUILD=\"netfuzz\" -w"
+X=src/platform/xdk/xapi
+SRC="tools/scripts/netfuzz/fuzz_net.c $X/net_chat.c $X/net_log.c $X/net_sim.c $X/net_wire.c"
 if [ "${CC:-}" = clang ] || { [ -z "${CC:-}" ] && command -v clang >/dev/null 2>&1; }; then
-    clang $FLAGS -fsanitize=fuzzer -DFUZZ_LIBFUZZER tools/scripts/netfuzz/fuzz_net.c \
-        src/platform/xdk/xapi/net_wire.c -o "$OUT/fuzz_net"
+    clang $FLAGS $SRC -o "$OUT/fuzz_net_seeds"
+    "$OUT/fuzz_net_seeds" seeds "$OUT/corpus"
+    clang $FLAGS -fsanitize=fuzzer -DFUZZ_LIBFUZZER $SRC -o "$OUT/fuzz_net"
     exec "$OUT/fuzz_net" -max_total_time="$SECS" -max_len=4096 "$OUT/corpus"
 fi
-gcc $FLAGS tools/scripts/netfuzz/fuzz_net.c src/platform/xdk/xapi/net_wire.c -o "$OUT/fuzz_net"
+gcc $FLAGS $SRC -o "$OUT/fuzz_net"
 ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1 "$OUT/fuzz_net" "$SECS"

@@ -34,9 +34,17 @@ extern "C" {
 #define GDL_CHAR_SLOTS 8
 
 /* Brings every field of a P_SAVE image within the game's limits, in place.
- * Returns how many fields it changed (0 for anything the game wrote).
+ * Returns how many fields it changed: 0 for anything the game wrote. (A
+ * player's own saves go through this too, into a session or a .lus file
+ * and back to the disk: a limit below the game's loses progress.)
  * Clamping a clamped record changes nothing. */
 unsigned gdl_char_clamp(unsigned char save[GDL_CHAR_SIZE]);
+
+/* What 0.9.8 and earlier made of the same save, in place. They held some
+ * fields below what the game gives them: a world's crystals to 99 and
+ * vibration to Low, and, out of a player's sight, very long counts and
+ * amounts, and the mark of a character not saved before. */
+void gdl_char_cut_098(unsigned char save[GDL_CHAR_SIZE]);
 
 /* The record for a body: clamps a copy, then writes header and body to out. */
 void gdl_char_pack(unsigned char out[GDL_CHAR_RECORD], const unsigned char save[GDL_CHAR_SIZE],

@@ -68,7 +68,8 @@ enum {
      * ACK adds NETW_MIGRATE_ACK_HEAD and merged frames as in T_MERGED. */
     T_MIGRATE,
     /* Joining mid-game (protocol 6; docs/netplay.md, "Joining mid-game"):
-     * the host to the console joining, once its saves are there, what it
+     * the welcome ends with a 1 when the game is under way. Then the
+     * host to the console joining, once its saves are there, what it
      * needs to start (NETW_LATE_BYTES); the session's log in chunks (the
      * offset, the host's last final frame, the length, the bytes) and its
      * answer (the log bytes it has, the frame it plays, its last final
@@ -114,6 +115,8 @@ enum { NETW_COPY_OK = 1, NETW_COPY_FAILED, NETW_COPY_WAITING, NETW_COPY_LATE, NE
 #define NETW_LATE_BYTES (1 + 1 + 8 + 1 + 1 + 1 + 1 + 4)
 #define NETW_LOG_HEAD (4 + 4 + 2)
 enum { NETW_MIGRATE_VOTE = 1, NETW_MIGRATE_CLAIM, NETW_MIGRATE_ACK, NETW_MIGRATE_HANDOFF };
+/* VOTE from a console joining mid-game whose first frame is still to come:
+ * after the head, that frame (4 bytes). */
 /* HANDOFF (Best connection hosts): from the host, after the head, the
  * port that is to be the host and, for each port, the merged frames that
  * one has (the host's ack of it). */
@@ -164,10 +167,11 @@ int netw_bars(int ping_ms, int loss_pct);
 #define NETW_PING_CLEAN_US 3000u
 #define NETW_PING_HELD_MAX_US 100000u
 uint32_t netw_ping_sample(uint64_t rtt_us, uint64_t held_us, int *clean);
-/* T_REJECT's reasons. PLAYING: the host is mid-game (a rejoin waits for its
- * lobby, docs/netplay.md "Rejoining"). */
+/* T_REJECT's reasons. PLAYING: the host is mid-game and can't take a player
+ * now (docs/netplay.md "Rejoining"). KEPT: it could, but the only place is
+ * kept for a player who lost the connection; the minutes follow (u8). */
 enum { NETW_REJECT_BUILD = 1, NETW_REJECT_FULL = 2, NETW_REJECT_PROTO = 3, NETW_REJECT_PLAYING = 4,
-       NETW_REJECT_REMOVED = 5, NETW_REJECT_SETTING = 6, NETW_REJECT_LOCKED = 7 };
+       NETW_REJECT_REMOVED = 5, NETW_REJECT_SETTING = 6, NETW_REJECT_LOCKED = 7, NETW_REJECT_KEPT = 8 };
 /* The room's settings at the end of T_ROSTER (include/gdl_net.h's
  * GdlNetRoom): a serial that changes with every change, the flags (1
  * listed, 2 locked), the most players, the difficulty, the multiplayer mode

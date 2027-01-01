@@ -1,0 +1,23 @@
+# Pad script for feature_check.py's stats run (format: docs/xapi.md): the
+# title, A (Start), DOWN to Load, A, A on the first slot, A: loaded, and the
+# class chooser is up with the save's class (from frame 663). RIGHT to the next
+# class, never played, A: it is taken. A on Done, and the Tower (from 951).
+0 0 NONE
+200 0 START
+260 0 NONE
+300 0 A
+306 0 NONE
+400 0 DOWN
+406 0 NONE
+440 0 A
+446 0 NONE
+520 0 A
+526 0 NONE
+600 0 A
+606 0 NONE
+720 0 RIGHT
+726 0 NONE
+800 0 A
+806 0 NONE
+940 0 A
+946 0 NONE

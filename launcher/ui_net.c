@@ -3,6 +3,7 @@
  * far and what the console is doing. */
 #include "ui_net.h"
 
+#include "gdl_report.h"
 #include "ui_font.h"
 #include "ui_notes.h"
 #include "ui_scene.h"
@@ -26,7 +27,8 @@
 #define EYEBROW UI_RGB(243, 226, 184)
 
 #define HERO 250.0f /* the scene's height */
-#define HERO_NOTES 110.0f /* the update page's, to leave the notes room */
+#define HERO_NOTES 110.0f /* the update page's and the Controls page's, to leave their lines room */
+#define HERO_MENU 222.0f  /* the menu's, for its nine items */
 #define X0 56.0f
 
 /* include/gdl_net.h's lobby stages. */
@@ -42,6 +44,15 @@ static float pad_button(UiCanvas *c, float x, float y, const char *letter, const
     ui_ring(c, x + 11, y - 5, 11, 1, UI_RGB(90, 93, 108));
     ui_center_text(c, UI_BOLD, 12, x, y - 16, 22, 22, TEXT, letter);
     return ui_text(c, UI_REGULAR, 13, x + 30, y, TEXT2, label) + 26;
+}
+
+/* A shoulder button: a rounded bar with its name in. */
+static float pill_button(UiCanvas *c, float x, float y, const char *name, const char *label)
+{
+    ui_round_rect(c, x, y - 15, 30, 20, 6, UI_RGB(52, 54, 62));
+    ui_round_frame(c, x, y - 15, 30, 20, 6, 1, UI_RGB(90, 93, 108));
+    ui_center_text(c, UI_BOLD, 12, x, y - 16, 30, 22, TEXT, name);
+    return ui_text(c, UI_REGULAR, 13, x + 38, y, TEXT2, label) + 26;
 }
 
 /* The scene and the title over it, hero units tall. */
@@ -70,10 +81,10 @@ static void menu(UiCanvas *c, const UiNet *s)
 {
     static const char *const names[UI_NET_ITEMS] = {"Play",        "Host a LAN game", "Join a LAN game",
                                                     "Host online", "Join online",     "Find a game",
-                                                    "Saves"};
+                                                    "Saves",       "Game files",      "Controls"};
     char join_help[160];
     const char *help[UI_NET_ITEMS];
-    float y = HERO + 12, h = 30;
+    float y = HERO_MENU + 12, h = 26;
     int i, have_server = s->server && *s->server;
 
     help[UI_NET_PLAY] = "One console, up to four players on its own pads.";
@@ -90,18 +101,102 @@ static void menu(UiCanvas *c, const UiNet *s)
     help[UI_NET_FIND_ONLINE] = have_server ? "Join a public game: hosts who chose Anyone in their room settings."
                                            : "Needs the online server's address ([net] server in gdl.ini).";
     help[UI_NET_SAVES] = "Move saves to another device with a code, sync or a file; restore a backup.";
-    title(c, "PLAY", s->t);
+    help[UI_NET_DISC] = "Play from another disc image, or a folder of the files extracted from your disc.";
+    help[UI_NET_SHOW_CONTROLS] = "What each button does in the game.";
+    title_h(c, "PLAY", s->t, HERO_MENU);
     for (i = 0; i < UI_NET_ITEMS; i++) {
         int on = s->sel == i, off = i >= UI_NET_HOST_ONLINE && i <= UI_NET_FIND_ONLINE && !have_server;
         char fit[200];
         float hx = X0 + 220;
         ui_round_rect(c, X0, y, UI_NET_W - 2 * X0, h, 10, on ? SEL : CARD);
         ui_round_frame(c, X0, y, UI_NET_W - 2 * X0, h, 10, on ? 2.5f : 1, on ? ACCENT : LINE);
-        ui_text(c, UI_BOLD, 17, X0 + 20, y + 21, off ? DIM : on ? TITLE : TEXT, names[i]);
-        ui_text(c, UI_REGULAR, 13, hx, y + 20, MUTED,
+        ui_text(c, UI_BOLD, 17, X0 + 20, y + 19, off ? DIM : on ? TITLE : TEXT, names[i]);
+        ui_text(c, UI_REGULAR, 13, hx, y + 18, MUTED,
                 ui_fit_end(c, UI_REGULAR, 13, UI_NET_W - X0 - hx - 16, help[i], fit, sizeof fit));
         y += h + 3;
     }
+}
+
+/* No controller yet, where the menu and the game need one (Android): over
+ * the scene, under the update banner, until one is connected. */
+static void no_pad_box(UiCanvas *c)
+{
+    static const char *const line = "Connect a controller, or use the device's own buttons.";
+    float w = ui_text_width(c, UI_REGULAR, 15, line) + 36, h = 62, x = UI_NET_W - X0 - w, y = 84;
+
+    ui_round_rect(c, x, y, w, h, 10, UI_RGBA(18, 19, 28, 235));
+    ui_round_frame(c, x, y, w, h, 10, 2, ACCENT);
+    ui_text(c, UI_BOLD, 17, x + 18, y + 26, TITLE, "No controller found");
+    ui_text(c, UI_REGULAR, 15, x + 18, y + 48, TEXT, line);
+}
+
+/* A button or key by its name, as a key's cap; the x it ends at. */
+static float key_cap(UiCanvas *c, float x, float y, float size, const char *name)
+{
+    float w = ui_text_width(c, UI_BOLD, size, name) + 14;
+
+    ui_round_rect(c, x, y, w, 19, 5, UI_RGB(52, 54, 62));
+    ui_round_frame(c, x, y, w, 19, 5, 1, UI_RGB(90, 93, 108));
+    ui_center_text(c, UI_BOLD, size, x, y, w, 19, TEXT, name);
+    return x + w;
+}
+
+/* A line's buttons or keys: smaller when long names don't fit w, past w
+ * when that isn't enough, and cut only where they would pass most. Returns
+ * the x they end at. */
+static float key_caps(UiCanvas *c, float x, float y, float w, float most, const GdlControlsHelp *h)
+{
+    int i, word = *h->between != 0;
+    float size = 14, sep = word ? ui_text_width(c, UI_REGULAR, 13, h->between) + 12 : 5;
+    float seps = sep * (float)(h->n - 1), total, share;
+    char fit[GDL_CONTROLS_HELP_NAME_MAX + 4];
+
+    for (;; size -= 1) {
+        for (total = seps, i = 0; i < h->n; i++)
+            total += ui_text_width(c, UI_BOLD, size, h->name[i]) + 14;
+        if (total <= w || size <= 12)
+            break;
+    }
+    share = (most - seps) / (float)(h->n > 0 ? h->n : 1) - 14;
+    for (i = 0; i < h->n; i++) {
+        const char *name = total <= most ? h->name[i] : ui_fit_end(c, UI_BOLD, size, share, h->name[i], fit, sizeof fit);
+        if (i && word)
+            ui_text(c, UI_REGULAR, 13, x + 6, y + 14, MUTED, h->between);
+        x = key_cap(c, i ? x + sep : x, y, size, name);
+    }
+    return x;
+}
+
+/* What each control does in the game, by the player's own buttons or keys. */
+static void controls_page(UiCanvas *c, const UiNet *s, const char *ok, const char *back)
+{
+    float x = X0, y = HERO_NOTES + 12, h = 25, w = UI_NET_W - 2 * X0, col = 290;
+    int i;
+
+    title_h(c, "CONTROLS", s->t, HERO_NOTES);
+    for (i = 0; i < s->controls_n; i++) {
+        const GdlControlsHelp *line = &s->controls[i];
+        float most = w - 24 - 16 - ui_text_width(c, UI_REGULAR, 15, line->what), end;
+        ui_round_rect(c, X0, y, w, h, 8, CARD);
+        end = key_caps(c, X0 + 12, y + 3, col - 28, most, line) + 16;
+        ui_text(c, UI_REGULAR, 15, end > X0 + col ? end : X0 + col, y + 18, TEXT, line->what);
+        y += h + 2;
+    }
+    ui_text(c, UI_REGULAR, 13, X0, HERO_NOTES + 12 + (h + 2) * GDL_CONTROLS_HELP_ROWS + 16, MUTED,
+            s->controls_play ? "Choose Controls on the start screen to see this again. To change the buttons in the game: "
+                               "Options, Controls, Buttons."
+                             : "This is the game's default control style. To change the buttons in the game: Options, "
+                               "Controls, Buttons.");
+    y = UI_NET_H - 26;
+    if (s->key_ok && s->key_back) {
+        if (s->controls_play)
+            x = ui_text(c, UI_REGULAR, 13, key_cap(c, x, y - 14, 13, s->key_ok) + 8, y, TEXT2, "Play") + 26;
+        ui_text(c, UI_REGULAR, 13, key_cap(c, x, y - 14, 13, s->key_back) + 8, y, TEXT2, "Back");
+        return;
+    }
+    if (s->controls_play)
+        x = pad_button(c, x, y, ok, "Play");
+    pad_button(c, x, y, back, "Back");
 }
 
 /* A link's signal: four bars rising left to right, `n` of them lit
@@ -182,6 +277,23 @@ static void room_summary(const UiNet *s, char *out, size_t n)
         snprintf(out + strlen(out), n - strlen(out), "  \xC2\xB7  code only");
 }
 
+void ui_net_invite(UiNet *s, const char *link)
+{
+    static unsigned char m[GDL_REPORT_QR_MAX * GDL_REPORT_QR_MAX];
+
+    if (s->qr_size && !strcmp(s->invite_link, link))
+        return;
+    snprintf(s->invite_link, sizeof s->invite_link, "%s", link);
+    s->qr_size = 0;
+    if (*link) {
+        int n = gdl_report_qr(link, m);
+        if (n > 0 && n <= UI_NET_QR_MAX) {
+            memcpy(s->qr, m, (size_t)n * n);
+            s->qr_size = n;
+        }
+    }
+}
+
 /* What the host's or a joiner's lobby says to do next. */
 static const char *lobby_what(const UiNet *s, const char *otherwise)
 {
@@ -237,7 +349,8 @@ static void lobby(UiCanvas *c, const UiNet *s)
         else
             snprintf(line, sizeof line, "Room %s on the online server.", s->where && *s->where ? s->where : "?");
         what = s->stage == STARTING ? "Getting the host's saves." :
-               s->stage == WAITING ? "Waiting for the host to start." : "";
+               s->stage == WAITING ? "Waiting for the host to start." :
+               s->again ? "The host left. Joining the game again." : "";
     } else if (s->mode == 1) {
         head = s->stage == STARTING ? "Starting" : "Waiting for players";
         snprintf(line, sizeof line, "This console is at %s. On the others, choose Join a LAN game.",
@@ -255,10 +368,13 @@ static void lobby(UiCanvas *c, const UiNet *s)
         else if (s->you)
             snprintf(line, sizeof line, "You are player %d. The host is at %s.", s->you,
                      s->where && *s->where ? s->where : "?");
+        else if (s->again)
+            snprintf(line, sizeof line, "Asking the other players who hosts the game now.");
         else
             snprintf(line, sizeof line, "The host is at %s.", s->where && *s->where ? s->where : "?");
         what = s->stage == STARTING ? "Getting the host's saves." :
-               s->stage == WAITING ? "Waiting for the host to start." : "";
+               s->stage == WAITING ? "Waiting for the host to start." :
+               s->again ? "The host left. Joining the game again." : "";
     }
     if (s->online && s->mode == 1 && s->stage != LOOKING && s->where && *s->where) {
         /* The room code, large, on the right: what the others type. */
@@ -267,6 +383,10 @@ static void lobby(UiCanvas *c, const UiNet *s)
         float rx = UI_NET_W - X0 - (cw > lw ? cw : lw);
         ui_text_tracked(c, UI_BOLD, 12, 3, rx, y - 10, EYEBROW, "ROOM CODE");
         ui_text_tracked(c, UI_BOLD, 40, 6, rx, y + 32, ACCENT, s->where);
+        if (s->copy_hint) {
+            const char *t = s->copy_link ? "Ctrl+C copies an invite link" : "Ctrl+C copies the code";
+            ui_text(c, UI_REGULAR, 13, UI_NET_W - X0 - ui_text_width(c, UI_REGULAR, 13, t), y + 54, MUTED, t);
+        }
     }
     x = ui_text(c, UI_BOLD, 24, X0, y, TITLE, head);
     if (s->stage != WAITING || s->mode == 1)
@@ -282,6 +402,8 @@ static void lobby(UiCanvas *c, const UiNet *s)
     y += 26;
     for (i = 0; i < 4; i++) {
         float bx = X0 + i * 214.0f, bw = 200, bh = 70;
+        /* The name's and the status's lines: closer in Details, for two more under them. */
+        float ny = y + (s->details ? 24 : 30), sy = y + (s->details ? 38 : 50);
         int in = s->in_mask ? (s->in_mask >> i) & 1
                  : s->mode == 1 ? i < s->players : (s->you && (i == 0 || i == s->you - 1));
         int me = s->mode == 1 ? i == 0 : i == s->you - 1;
@@ -290,11 +412,11 @@ static void lobby(UiCanvas *c, const UiNet *s)
         ui_round_frame(c, bx, y, bw, bh, 10, picked ? 2.5f : 1, picked ? ACCENT : in ? player_color[i] : LINE);
         ui_circle(c, bx + 26, y + 35, 9, in ? player_color[i] : LINE);
         snprintf(line, sizeof line, "Player %d", i + 1);
-        ui_text(c, UI_BOLD, 16, bx + 46, y + 30, in ? TEXT : DIM, line);
+        ui_text(c, UI_BOLD, 16, bx + 46, ny, in ? TEXT : DIM, line);
         if (in && i > 0 && s->bars[i] > 0)
             signal_bars(c, bx + bw - 34, y + 14, s->bars[i]);
         if (!in) {
-            ui_text(c, UI_REGULAR, 12, bx + 46, y + 50, DIM, "open");
+            ui_text(c, UI_REGULAR, 12, bx + 46, sy, DIM, "open");
             continue;
         }
         {
@@ -302,7 +424,8 @@ static void lobby(UiCanvas *c, const UiNet *s)
              * link's kind (online: direct or relayed through the server;
              * the host's cards show its link to each joiner, a joiner's
              * the host's to each), and in Details its raw round trip and
-             * loss. */
+             * loss, on the line below. A kind too long for the rest of the
+             * line goes below as well. */
             static const char *const paths[4] = {"connecting", "Direct", "Relayed", "LAN"};
             int p = s->path[i] >= 0 && s->path[i] <= 3 ? s->path[i] : 0;
             int ready = (s->ready_mask >> i) & 1;
@@ -323,16 +446,23 @@ static void lobby(UiCanvas *c, const UiNet *s)
             else
                 snprintf(line, sizeof line, "%s", ready ? "Ready" : "Not ready");
             {
-                float tx = ui_text(c, UI_REGULAR, 12, bx + 46, y + 50, i == 0 || ready ? GOOD : ACCENT, line);
+                static const char dot[] = "  \xC2\xB7  ";
+                float tx = ui_text(c, UI_REGULAR, 12, bx + 46, sy, i == 0 || ready ? GOOD : ACCENT, line), ty = sy;
+                float w = ui_text_width(c, UI_REGULAR, 12, dot) + ui_text_width(c, UI_REGULAR, 12, tag);
                 if (*tag) {
-                    tx = ui_text(c, UI_REGULAR, 12, tx, y + 50, MUTED, "  \xC2\xB7  ");
-                    ui_text(c, UI_REGULAR, 12, tx, y + 50, p == 1 && s->online && !s->details ? GOOD : MUTED, tag);
+                    if (s->details || tx + w > bx + bw - 4) {
+                        tx = bx + 46;
+                        ty = sy + 13;
+                    } else {
+                        tx = ui_text(c, UI_REGULAR, 12, tx, ty, MUTED, dot);
+                    }
+                    ui_text(c, UI_REGULAR, 12, tx, ty, p == 1 && s->online && !s->details ? GOOD : MUTED, tag);
                 }
             }
             if (i > 0 && s->details && s->mesh) {
                 /* The mesh: this joiner's own links to the other joiners,
-                 * "P3 14 ms" (online "P3 Direct 14 ms", or "P3 via host"
-                 * where no direct path could be made). */
+                 * "P3 14 ms" (online "P3 via host" where no direct path
+                 * could be made). */
                 char links[96] = "";
                 for (int k = 1; k < 4; k++) {
                     int ms = s->mesh_ping[i][k];
@@ -340,8 +470,7 @@ static void lobby(UiCanvas *c, const UiNet *s)
                     if (k == i || !((s->in_mask >> k) & 1))
                         continue;
                     if (ms >= 0)
-                        snprintf(links + at, sizeof links - at, "%sP%d %s%d ms", at ? "  " : "", k + 1,
-                                 s->online ? "Direct " : "", ms);
+                        snprintf(links + at, sizeof links - at, "%sP%d %d ms", at ? "  " : "", k + 1, ms);
                     else
                         snprintf(links + at, sizeof links - at, "%sP%d %s", at ? "  " : "", k + 1,
                                  ms == -2 ? "via host" : "\xE2\x80\xA6");
@@ -355,7 +484,7 @@ static void lobby(UiCanvas *c, const UiNet *s)
         /* The game everyone agrees to: the room's settings. */
         char fit[260];
         room_summary(s, line, sizeof line);
-        ui_text(c, UI_REGULAR, 13, X0, y + 90, s->room_changed && !s->ready ? ACCENT : TEXT2,
+        ui_text(c, UI_REGULAR, 13, X0, y + 86, s->room_changed && !s->ready ? ACCENT : TEXT2,
                 ui_fit_end(c, UI_REGULAR, 13, UI_NET_W - 2 * X0, line, fit, sizeof fit));
     }
     if (s->delay > 0 && (s->mode == 2 || s->players > 1)) {
@@ -363,11 +492,11 @@ static void lobby(UiCanvas *c, const UiNet *s)
          * slowest player's) unless gdl.ini sets one. */
         snprintf(line, sizeof line, "Input delay %d frames (%d ms)%s", s->delay, s->delay * 34,
                  s->delay_auto ? s->stage == STARTING ? ", from the pings" : " for these pings" : ", as set in gdl.ini");
-        ui_text(c, UI_REGULAR, 13, X0, y + 110, MUTED, line);
+        ui_text(c, UI_REGULAR, 13, X0, y + 102, MUTED, line);
     }
     if (s->note && *s->note) {
         char fit[200];
-        ui_text(c, UI_REGULAR, 12, X0, y + 128, DIM,
+        ui_text(c, UI_REGULAR, 12, X0, y + 118, DIM,
                 ui_fit_end(c, UI_REGULAR, 12, UI_NET_W - 2 * X0, s->note, fit, sizeof fit));
     }
 }
@@ -412,6 +541,74 @@ static void settings_panel(UiCanvas *c, const UiNet *s, const char *ok, const ch
     (void)xb;
 }
 
+/* The invite panel over the online host's lobby (the right shoulder button
+ * opens it): the code, the link as a QR code for a phone's camera, and what
+ * this device can do with the link. */
+static void invite_panel(UiCanvas *c, const UiNet *s, const char *ok, const char *back, const char *yb)
+{
+    float pw = 760, ph = 356, px = (UI_NET_W - pw) / 2, py = (UI_NET_H - ph) / 2, x = px + 28, y = py + 44;
+    float w = pw - 56, by = py + ph - 24;
+    const char *say;
+    char line[64];
+
+    ui_rect(c, 0, 0, UI_NET_W, UI_NET_H, UI_RGBA(6, 7, 12, 170));
+    ui_round_rect(c, px, py, pw, ph, 12, CARD);
+    ui_round_frame(c, px, py, pw, ph, 12, 2, ACCENT);
+    if (s->qr_size > 0) {
+        /* Black on white, the quiet zone of four modules around it, each
+         * module whole pixels so that they come out even. */
+        int n = s->qr_size, dots = (int)(300.0f * c->scale) / (n + 8);
+        float cell = (float)(dots > 2 ? dots : 2) / c->scale, side = cell * (float)(n + 8);
+        float qx = (float)(int)((px + pw - 28 - side) * c->scale) / c->scale;
+        float qy = (float)(int)((py + (ph - side) / 2) * c->scale) / c->scale;
+        ui_rect(c, qx, qy, side, side, UI_RGB(255, 255, 255));
+        for (int my = 0; my < n; my++)
+            for (int mx = 0, run; mx < n; mx += run + 1) {
+                for (run = 0; mx + run < n && s->qr[my * n + mx + run];)
+                    run++;
+                if (run)
+                    ui_rect(c, qx + (float)(mx + 4) * cell, qy + (float)(my + 4) * cell, (float)run * cell, cell,
+                            UI_RGB(0, 0, 0));
+            }
+        w = qx - 28 - x;
+    }
+    ui_text(c, UI_BOLD, 24, x, y, TITLE, "Invite friends");
+    ui_text_tracked(c, UI_BOLD, 12, 3, x, y + 36, EYEBROW, "ROOM CODE");
+    ui_text_tracked(c, UI_BOLD, 40, 6, x, y + 78, ACCENT, s->where ? s->where : "");
+    y += 112;
+    if (!s->qr_size)
+        say = "Friends choose Join online and enter this code.";
+    else if (s->invite_how == UI_NET_INVITE_SHOW)
+        say = "Scan this with your phone, then send the page's link to your friends. A friend beside you can scan it too.";
+    else if (s->invite_how == UI_NET_INVITE_SHARE)
+        say = "Share the link with your friends, or let them scan this.";
+    else
+        say = "Copy the link and send it to your friends, or scan this with your phone to send it from there.";
+    y += ui_text_wrap(c, UI_REGULAR, 15, x, y, w, 22, TEXT2, say) + 6;
+    if (s->qr_size) {
+        const char *link = s->invite_link;
+        char fit[96];
+        if (!strncmp(link, "https://", 8))
+            link += 8;
+        ui_text(c, UI_REGULAR, 13, x, y, MUTED, ui_fit_mid(c, UI_REGULAR, 13, w, link, fit, sizeof fit));
+        y += 24;
+    }
+    if (s->invite_how == UI_NET_INVITE_SHARE)
+        /* The game stops while another app shows, and the server lets a
+         * silent room go after two minutes (docs/online.md). */
+        ui_text_wrap(c, UI_REGULAR, 13, x, y, w, 18, TEXT2,
+                     "Come back soon: the room closes after two minutes away.");
+    snprintf(line, sizeof line, "%d of %d players in", s->players, s->room_max);
+    ui_text(c, UI_BOLD, 14, x, by - 34, s->players > 1 ? GOOD : TEXT, line);
+    if (s->invite_how == UI_NET_INVITE_SHARE) {
+        x = pad_button(c, x, by, ok, s->qr_size ? "Share link" : "Share code");
+        x = pad_button(c, x, by, yb, s->qr_size ? "Copy link" : "Copy code");
+    } else if (s->invite_how == UI_NET_INVITE_COPY) {
+        x = pad_button(c, x, by, ok, s->qr_size ? "Copy link" : "Copy code");
+    }
+    pad_button(c, x, by, back, "Done");
+}
+
 static const char *const find_diff[3] = {"Easy", "Medium", "Hard"};
 static const char *const find_shots[3] = {"Shots pass through", "Shots stun", "Shots hurt"};
 
@@ -440,7 +637,9 @@ static void find_page(UiCanvas *c, const UiNet *s)
     if (s->find_n == 0) {
         ui_text(c, UI_BOLD, 24, X0, y, TITLE, "No public games right now");
         ui_text(c, UI_REGULAR, 15, X0, y + 30, TEXT2,
-                "Host online and choose Anyone under Who can join in the room settings (X), or try again soon.");
+                s->switch_buttons
+                    ? "Host online and choose Anyone under Who can join in the room settings (Y), or try again soon."
+                    : "Host online and choose Anyone under Who can join in the room settings (X), or try again soon.");
         return;
     }
     snprintf(line, sizeof line, s->find_total == 1 ? "1 public game" : "%d public games", s->find_total);
@@ -620,8 +819,8 @@ static void update_page(UiCanvas *c, const UiNet *s, const char *ok, const char 
         ui_text(c, UI_BOLD, 24, X0, ty, TITLE, "The update didn't finish");
         ui_text(c, UI_REGULAR, 15, X0, ty + 30, TEXT2, "Nothing was changed: this version stays.");
         if (s->update_note && *s->update_note)
-            ui_text(c, UI_REGULAR, 13, X0, ty + 60, MUTED,
-                    ui_fit_end(c, UI_REGULAR, 13, UI_NET_W - 2 * X0, s->update_note, fit, sizeof fit));
+            ui_text(c, UI_REGULAR, 13, X0, ty + 60, MUTED, /* the reason is at its end, after an address */
+                    ui_fit_mid(c, UI_REGULAR, 13, UI_NET_W - 2 * X0, s->update_note, fit, sizeof fit));
         pad_button(c, x, y, back, "Back");
         break;
     default:
@@ -723,18 +922,24 @@ void ui_net_draw(UiCanvas *c, const UiNet *s)
     if (s->page == UI_NET_CODE) {
         code_page(c, s);
         x = pad_button(c, x, y, ok, "Join");
+        if (s->paste_hint)
+            x = pad_button(c, x, y, s->switch_buttons ? "X" : "Y", "Paste");
         pad_button(c, x, y, back, "Back");
         return;
     }
     if (s->page == UI_NET_FIND) {
         const char *xb = s->switch_buttons ? "Y" : "X", *yb = s->switch_buttons ? "X" : "Y";
         find_page(c, s);
-        if (s->find_state == 1 && s->find_n > 0)
+        if (s->find_state == 1 && s->find_n > 0) {
             x = pad_button(c, x, y, ok, "Join");
-        if (s->find_state == 1)
             x = pad_button(c, x, y, yb, "Quick join");
+        }
         x = pad_button(c, x, y, xb, "Refresh");
         pad_button(c, x, y, back, "Back");
+        return;
+    }
+    if (s->page == UI_NET_CONTROLS) {
+        controls_page(c, s, ok, back);
         return;
     }
     if (s->page == UI_NET_LOBBY)
@@ -743,6 +948,8 @@ void ui_net_draw(UiCanvas *c, const UiNet *s)
         menu(c, s);
     if (s->page == UI_NET_MENU && s->update_version)
         update_banner(c, s);
+    if (s->page == UI_NET_MENU && s->no_pad)
+        no_pad_box(c);
     if (s->page == UI_NET_MENU && s->sync_note && *s->sync_note) {
         /* Cross-save's sync at start, bottom right over the scene. */
         char fit[300];
@@ -760,6 +967,8 @@ void ui_net_draw(UiCanvas *c, const UiNet *s)
             pad_button(c, x, y, s->switch_buttons ? "Y" : "X", "Report a problem");
     } else if (s->settings_open) {
         settings_panel(c, s, ok, back, s->switch_buttons ? "Y" : "X");
+    } else if (s->invite_open) {
+        invite_panel(c, s, ok, back, s->switch_buttons ? "X" : "Y");
     } else if (s->kick_confirm) {
         /* Remove a player: asked first, over the lobby. */
         char head[64];
@@ -793,9 +1002,8 @@ void ui_net_draw(UiCanvas *c, const UiNet *s)
         else if (s->stage == WAITING)
             x = pad_button(c, x, y, xb, s->details ? "Hide details" : "Details");
         x = pad_button(c, x, y, back, "Leave");
-        if (s->copy_hint && s->online && s->mode == 1 && s->stage != LOOKING)
-            ui_text(c, UI_REGULAR, 13, ui_text(c, UI_BOLD, 13, x, y, TEXT, "Ctrl+C") + 8, y, TEXT2,
-                    s->copy_link ? "Copy an invite link" : "Copy the code");
+        if (s->invite_hint && s->online && s->mode == 1 && s->stage == WAITING)
+            pill_button(c, x, y, s->switch_buttons ? "R" : "RB", "Invite friends");
     }
     if (s->page == UI_NET_LOBBY && s->toast && *s->toast) {
         float tw = ui_text_width(c, UI_BOLD, 14, s->toast) + 40, tx = UI_NET_W - X0 - tw, ty = UI_NET_H - 64;

@@ -9,7 +9,17 @@ disc needed.
 The debug APK stands in for release 1.2.3 ([update] version in gdl.ini,
 debug builds only) and tools/update_mock_server.py, through adb reverse,
 offers it again as 1.2.4. The app may not install apps (appops
-REQUEST_INSTALL_PACKAGES default). Then, tapping as a player does:
+REQUEST_INSTALL_PACKAGES default). First Android's Back on the app's own
+boxes (Boxes.java):
+
+  - "Update available": Back is its Later, and goes on to the game, or to
+    "Your game files" without any; there a second Back from the same press
+    (many handhelds send one with the pad's B) doesn't answer that box too.
+  - "One more step": Back is its Later.
+  - "Your game files", as when the ones there can't be used: Back is its
+    Quit, and leaves the app.
+
+Then, tapping as a player does:
 
   1. "Update available": Update. The download is checked and "One more
      step" asks for the permission: Settings.
@@ -143,8 +153,7 @@ def main():
     ini = (old_ini or b"").decode("utf-8", "replace")
     ini = re.sub(r"(?ms)^\[update\].*?(?=^\[|\Z)", "", ini)
     ini += "\n[update]\nurl = http://127.0.0.1:%d/good/releases/latest\nversion = 1.2.3\n" % port
-    run_as("mkdir -p files && cat > files/gdl.ini", ini.encode())
-    run_as("rm -f shared_prefs/update.xml cache/update/legacy-unbound-android-arm64.apk")
+    run_as("mkdir -p files")
     sh("appops", "set", PACKAGE, OP, "default")
     sh("input", "keyevent", "KEYCODE_WAKEUP")
     sh("wm", "dismiss-keyguard")
@@ -162,7 +171,61 @@ def main():
         return check(front() not in ("", PACKAGE) and alive(),
                      "%s: Android's screen for it is in front (%s), the app still running" % (why, front()))
 
+    def back(times=1):
+        sh("input", "keyevent", *["KEYCODE_BACK"] * times)
+
+    def offered_again():
+        """Stopped, with the day's update check still to come. gdl.ini again
+        each time: a game that has started writes its own, without version."""
+        android.adb("shell", "am", "force-stop", PACKAGE)
+        run_as("cat > files/gdl.ini", ini.encode())
+        run_as("rm -f shared_prefs/update.xml cache/update/legacy-unbound-android-arm64.apk")
+
+    def went_on(what, files):
+        """Past an update box: the game with its files, else their box."""
+        if files:
+            t0 = time.time()
+            while "GameActivity" not in sh("dumpsys", "window", "displays") and time.time() - t0 < 20:
+                time.sleep(1)
+            check("GameActivity" in sh("dumpsys", "window", "displays") and alive(), what + ": the game starts")
+        else:
+            t, s = wait_text(["Your game files"], 20)
+            time.sleep(1)
+            check(t is not None and front() == PACKAGE, what + ": the game files box")
+
+    def back_on_boxes():
+        files = sh("ls", "/sdcard/Android/data/%s/files" % PACKAGE).split()
+        files = "disc" in files or any(f.lower().endswith((".iso", ".xiso")) for f in files)
+        offered_again()
+        launch()
+        t, s = wait_text(["Update available"], 60)
+        if check(t is not None, "Back: the update is offered"):
+            time.sleep(1)
+            back(1 if files else 2)
+            went_on("Back on the offer goes on", files)
+        offered_again()
+        launch()
+        t, s = wait_text(["Update available"], 60)
+        if t is not None:
+            tap(s, "Update")
+        t, s = wait_text(["One more step"], 120)
+        if check(t is not None, "Back: the app asks to be allowed to install apps"):
+            time.sleep(1)
+            back()
+            went_on("Back on it goes on without the update", files)
+        android.adb("shell", "am", "force-stop", PACKAGE)
+        # The start screen's word for files that aren't the game's.
+        sh("am", "start", "-n", PACKAGE + "/org.legacyunbound.game.DiscActivity", "--esa", "envv", "GDL_PICK_DISC=bad")
+        t, s = wait_text(["Your game files"], 20)
+        if check(t is not None, "the game files box"):
+            time.sleep(1)
+            back()
+            time.sleep(2)
+            check(front() != PACKAGE, "Back on it leaves the app (%s in front)" % front())
+
     try:
+        back_on_boxes()
+        offered_again()
         launch()
         t, s = wait_text(["Update available"], 60)
         if check(t is not None, "the update is offered"):

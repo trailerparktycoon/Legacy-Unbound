@@ -1,5 +1,5 @@
 /* The game's textures, read from the player's disc (texpack_disc.c): a
- * folder of the files extracted from it, or its image (gdl.iso). For the
+ * folder of the files extracted from it, or its image (.iso). For the
  * launcher's pack builder. */
 #ifndef GDL_TEXPACK_DISC_H
 #define GDL_TEXPACK_DISC_H

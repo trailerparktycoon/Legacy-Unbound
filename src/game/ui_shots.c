@@ -1,30 +1,44 @@
-/* gdl_ui_shots: the start screen's netplay pages (launcher/ui_net.c) drawn
- * headless to PPM files, at the PC's 1920 x 1080 (A and B on the buttons)
- * and the Switch's 1280 x 720 (its own button names), for checking a page
- * without a window or a console. No game, no GL, no network: each page is
- * a UiNet filled in as net_screen.c fills it.
+/* gdl_ui_shots: the start screen's menu, Controls and netplay pages
+ * (launcher/ui_net.c) drawn headless to PPM files, at the PC's 1920 x 1080
+ * (A and B on the buttons) and the Switch's 1280 x 720 (its own button
+ * names), for checking a page without a window or a console. No game, no GL,
+ * no network: each page is a UiNet filled in as net_screen.c fills it.
  *
  *     gdl_ui_shots <out folder>
  *
- * writes <page>-pc.ppm and <page>-switch.ppm for every page below. */
+ * writes <page>-pc.ppm and <page>-switch.ppm for every page below, and
+ * <page>-android.ppm where Android's differs. The Controls page has the names
+ * of the buttons and keys gdl.ini's defaults bind, or GDL_KEY_<CONTROL> and
+ * GDL_BUTTON_<CONTROL> do. */
+#include "gdl_pad_layout.h"
 #include "ui_font.h"
 #include "ui_net.h"
 #include "net_wire.h"
+#include "gdl_invite.h"
 #include "gdl_update.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+/* GDL_SHOT_WIDTH=<pixels> draws every page that wide instead, 16:9: 2560
+ * for a 1440p screen, 3840 for 4K. */
 static int save(const char *dir, const char *name, const char *suffix, const UiNet *s, int w, int h)
 {
+    const char *wide = getenv("GDL_SHOT_WIDTH");
     char path[1024];
-    uint32_t *px = (uint32_t *)malloc((size_t)w * h * 4);
+    uint32_t *px;
     UiCanvas c;
     FILE *f;
 
+    if (wide && atoi(wide) > 0) {
+        w = atoi(wide);
+        h = w * 9 / 16;
+    }
+    px = (uint32_t *)malloc((size_t)w * h * 4);
     if (!px)
         return -1;
+    ui_font_flush();
     ui_canvas_init(&c, px, w, h, (float)w / UI_NET_W);
     ui_net_draw(&c, s);
     snprintf(path, sizeof path, "%s/%s-%s.ppm", dir, name, suffix);
@@ -44,20 +58,54 @@ static int save(const char *dir, const char *name, const char *suffix, const UiN
     return 0;
 }
 
+static int android;
+
 static int both(const char *dir, const char *name, UiNet s)
 {
     s.t = 31.0;
     for (int i = 0; i < 4; i++) /* as net_screen.c */
         s.bars[i] = netw_bars(s.ping[i], s.loss[i]);
     s.all_ready = ((s.ready_mask | 1u) & s.in_mask) == s.in_mask;
-    if (s.mode == 2)
+    if (s.mode == 2 && s.you)
         s.ready = (s.ready_mask >> (s.you - 1)) & 1;
     s.switch_buttons = 0;
     if (save(dir, name, "pc", &s, 1920, 1080) != 0)
         return -1;
+    s.copy_hint = 0; /* the keyboard's hint */
+    s.invite_how = UI_NET_INVITE_SHARE;
+    if (android && save(dir, name, "android", &s, 1920, 1080) != 0)
+        return -1;
     s.switch_buttons = 1;
-    s.copy_hint = 0; /* no clipboard on the Switch */
+    s.invite_how = UI_NET_INVITE_SHOW; /* no clipboard on the Switch */
+    s.paste_hint = 0;
     return save(dir, name, "switch", &s, 1280, 720);
+}
+
+/* The Controls page: with the Xbox's names on the PC's picture and the
+ * Switch's on the other, or with the keyboard's keys (keys, on both). */
+static int controls(const char *dir, const char *name, int play, int keys)
+{
+    static GdlControlsHelp lines[GDL_CONTROLS_HELP_ROWS];
+    char ok[GDL_CONTROLS_HELP_NAME_MAX], back[GDL_CONTROLS_HELP_NAME_MAX];
+    UiNet s;
+    int i, bad = 0;
+
+    memset(&s, 0, sizeof s);
+    s.page = UI_NET_CONTROLS;
+    s.t = 31.0;
+    s.controls = lines;
+    s.controls_play = play;
+    gdl_controls_help_key(GDL_CONTROLS_HELP_START, ok, sizeof ok);
+    gdl_controls_help_key(GDL_CONTROLS_HELP_BACK, back, sizeof back);
+    s.key_ok = keys ? ok : NULL;
+    s.key_back = keys ? back : NULL;
+    for (i = 0; i < 2; i++) {
+        s.switch_buttons = i;
+        gdl_glyphs_choose(i ? "switch" : "xbox");
+        s.controls_n = gdl_controls_help(keys, lines, GDL_CONTROLS_HELP_ROWS);
+        bad |= save(dir, name, i ? "switch" : "pc", &s, i ? 1280 : 1920, i ? 720 : 1080);
+    }
+    return bad;
 }
 
 /* A lobby with the host and joiners in: ping ms and loss %, -1 unknown. */
@@ -72,7 +120,8 @@ static UiNet lobby(int mode, int online, int players, int you)
     s.you = you;
     s.online = online;
     s.where = online ? "K7QX2M" : "192.0.2.20";
-    s.note = "";
+    s.note = mode == 1 && online ? "hosting online: room code K7QX2M (protocol 7); press START to begin once the "
+                                   "others are in" : "";
     for (int i = 0; i < 4; i++) {
         s.ping[i] = -1;
         s.loss[i] = -1;
@@ -115,6 +164,25 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* The menu, with everything it can show at once; without a controller
+     * (Android); and the Controls page. */
+    memset(&s, 0, sizeof s);
+    s.page = UI_NET_MENU;
+    s.server = "legacy-unbound.example";
+    s.report_hint = 1;
+    bad |= both(dir, "menu", s);
+    s.sel = UI_NET_SHOW_CONTROLS;
+    s.update_version = "1.2.0";
+    s.sync_note = "Saves synced: your other device's newer saves are here now.";
+    bad |= both(dir, "menu-controls", s);
+    s.no_pad = 1;
+    s.sel = UI_NET_PLAY;
+    bad |= both(dir, "menu-no-pad", s);
+    bad |= controls(dir, "controls", 0, 0);
+    bad |= controls(dir, "controls-first", 1, 0);
+    bad |= controls(dir, "controls-keys", 0, 1);
+    bad |= controls(dir, "controls-first-keys", 1, 1);
+
     /* The pages a session's end shows (back to the start screen). */
     memset(&s, 0, sizeof s);
     s.page = UI_NET_ENDED;
@@ -156,8 +224,12 @@ int main(int argc, char **argv)
     s.page = UI_NET_CODE;
     memcpy(s.code, "K7QX2M", 7);
     s.code_pos = 5;
-    s.note = "The last room's code is filled in: press A to join it again.";
+    s.paste_hint = 1;
+    s.note = "The last room's code is filled in.";
     bad |= both(dir, "code-prefilled", s);
+    /* An invite link opened on Android. */
+    s.note = "This is the room from your invite. Choose Join to go in.";
+    bad |= both(dir, "code-invite", s);
 
     /* The host's lobby: one joiner ready, one not; Start waits. */
     s = lobby(1, 1, 3, 1);
@@ -169,6 +241,8 @@ int main(int argc, char **argv)
     s.path[2] = 2;
     s.copy_hint = 1;
     s.copy_link = 1; /* the build's own server: an invite link */
+    s.invite_hint = 1;
+    s.invite_how = UI_NET_INVITE_COPY;
     bad |= both(dir, "host-lobby-not-ready", s);
     s.ready_mask = (1u << 1) | (1u << 2);
     bad |= both(dir, "host-lobby-all-ready", s);
@@ -182,6 +256,26 @@ int main(int argc, char **argv)
     bad |= both(dir, "host-lobby-select", s);
     s.kick_confirm = 3;
     bad |= both(dir, "host-lobby-kick-confirm", s);
+
+    /* The invite panel, alone and with friends in, and on another server
+     * (the code alone; the Switch has no such panel). */
+    s = lobby(1, 1, 1, 1);
+    s.copy_hint = s.copy_link = 1;
+    s.invite_hint = 1;
+    s.invite_how = UI_NET_INVITE_COPY;
+    bad |= both(dir, "host-lobby-alone", s);
+    s.invite_open = 1;
+    ui_net_invite(&s, GDL_INVITE_WEB "K7QX2M");
+    android = 1;
+    bad |= both(dir, "host-invite", s);
+    s.toast = "Invite link copied";
+    s.players = 3;
+    s.in_mask = 7;
+    bad |= both(dir, "host-invite-copied", s);
+    s.toast = NULL;
+    ui_net_invite(&s, "");
+    bad |= both(dir, "host-invite-code-only", s);
+    android = 0;
 
     /* A LAN host with four players, every signal strength. */
     s = lobby(1, 0, 4, 1);
@@ -229,6 +323,14 @@ int main(int argc, char **argv)
     bad |= both(dir, "join-lobby-not-ready", s);
     s.ready_mask |= 1u << 1;
     bad |= both(dir, "join-lobby-ready", s);
+
+    /* The host left while this console was joining: it asks again. */
+    s = lobby(2, 1, 0, 0);
+    s.stage = 2; /* GDL_NET_JOINING */
+    s.again = 1;
+    bad |= both(dir, "join-again", s);
+    s.online = 0;
+    bad |= both(dir, "join-again-lan", s);
 
     /* The host's room settings: the summary line, then the panel on each
      * row; listed online, so the name row shows. */

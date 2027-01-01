@@ -9,6 +9,10 @@
 #include "../savestore.h"
 
 #include <stddef.h>
+#if !defined(_WIN32) && !defined(__SWITCH__) /* the Switch has no limit to set */
+#include <signal.h>
+#include <sys/resource.h>
+#endif
 
 #include "check.h"
 #include "testfs.h"
@@ -24,6 +28,7 @@ static void body(unsigned char *s, const char *name, int cls, int32_t exp)
     s[0x10 + cls * 0x18] = (unsigned char)exp;
     s[0x10 + cls * 0x18 + 1] = (unsigned char)(exp >> 8);
     s[0x10 + cls * 0x18 + 2] = (unsigned char)(exp >> 16);
+    s[0x10 + cls * 0x18 + 3] = (unsigned char)(exp >> 24);
 }
 
 /* A save put in the user folder as the game leaves one. */
@@ -95,7 +100,7 @@ static void round_trip(void)
 
     body(s0, "ALICE", 2, 50000);
     body(s2, "BOB", 9, 0); /* the Falconess, still locked: clamped to the Valkyrie */
-    body(s7, "LONGNAME", 7, 1000000);
+    body(s7, "LONGNAME", 7, 1000000); /* one letter too many for the game */
     disk_put(0, s0);
     disk_put(2, s2);
     disk_put(7, s7);
@@ -108,7 +113,7 @@ static void round_trip(void)
     gdl_lus_slot_info(&a, 2, &info);
     CHECK(!strcmp(info.class_name, "Valkyrie"));
     gdl_lus_slot_info(&a, 7, &info);
-    CHECK(!strcmp(info.name, "LONGNAME") && !strcmp(info.class_name, "Jester"));
+    CHECK(!strcmp(info.name, "LONGNAM") && !strcmp(info.class_name, "Jester"));
     gdl_lus_slot_info(&a, 1, &info);
     CHECK(!info.present);
 
@@ -253,6 +258,8 @@ static void clamped(void)
 static int fail_slot = -1;
 static int busy_now;
 
+static int io_writes;
+
 static int test_busy(void *ctx)
 {
     (void)ctx;
@@ -264,6 +271,7 @@ static int io_write(void *ctx, const char *u, int slot, const unsigned char *met
 {
     (void)ctx;
     (void)u;
+    io_writes++;
     if (slot == fail_slot) {
         fail_slot = -1; /* the putting back goes through */
         return -1;
@@ -331,7 +339,7 @@ static void import(void)
     CHECK_EQ(game_list(), 0x0A); /* the game's kept list saw it at once */
     CHECK_EQ(gdl_lus_read(user, &c), 2);
     CHECK(!gdl_lus_slot_differs(&b, &c, 1) && !gdl_lus_slot_differs(&b, &c, 3));
-    CHECK_EQ(count_files(backups), 2);
+    CHECK_EQ(count_files(backups), 1); /* the one of the try before holds the same */
     CHECK_EQ(gdl_lus_load(backup, &c), GDL_LUS_OK);
     for (int s = 0; s < 8; s++)
         CHECK(!gdl_lus_slot_differs(&a, &c, s));
@@ -355,11 +363,19 @@ static void import(void)
     CHECK_EQ(gdl_lus_apply(user, &c, NULL, backup, sizeof backup, err, sizeof err), 0);
     gdl_xapi_saves_changed(); /* the C library's writer: the game wasn't told */
     CHECK_EQ(game_list(), 0x85);
+    CHECK_EQ(count_files(backups), 2);
+
+    /* The same again: nothing to write, no slot and no backup but one of
+     * these saves. */
+    io_writes = 0;
+    for (int i = 0; i < 12; i++)
+        CHECK_EQ(gdl_lus_apply(user, &c, &test_io, backup, sizeof backup, err, sizeof err), 0);
+    CHECK_EQ(io_writes, 0);
     CHECK_EQ(count_files(backups), 3);
 
-    /* Twelve more: the newest ten are kept. */
+    /* Twelve that differ: the newest ten are kept. */
     for (int i = 0; i < 12; i++)
-        CHECK_EQ(gdl_lus_apply(user, &c, gdl_xapi_save_io(), backup, sizeof backup, err, sizeof err), 0);
+        CHECK_EQ(gdl_lus_apply(user, i & 1 ? &c : &b, gdl_xapi_save_io(), backup, sizeof backup, err, sizeof err), 0);
     CHECK_EQ(count_files(backups), GDL_LUS_KEEP);
     CHECK(strstr(backup, "/backups/saves-") != NULL);
     {
@@ -374,6 +390,140 @@ static void import(void)
     for (int s = 0; s < 8; s++)
         CHECK(!gdl_lus_slot_differs(&a, &c, s));
 }
+
+/* The cases after this in <name>, so the shared folder stays as it was. */
+static void use_user(const char *name)
+{
+    void gdl_xapi_user_dir_reset(void);
+
+    snprintf(user, sizeof user, "%s/%s", test_root, name);
+    gdl_host_mkdirs(user);
+    test_setenv("GDL_USER_DIR", user);
+    gdl_xapi_user_dir_reset();
+    gdl_xapi_saves_changed();
+}
+
+/* Backups dated after now (the clock was set back): the one just written
+ * is kept all the same. */
+static void clock_back(void)
+{
+    char u[GDL_PATH_MAX], dir[GDL_PATH_MAX + 16], p[GDL_LUS_PATH], err[300];
+
+    snprintf(u, sizeof u, "%s/clock", test_root);
+    gdl_lus_backup_dir(u, dir, sizeof dir);
+    gdl_host_mkdirs(dir);
+    for (int i = 0; i < 10; i++) {
+        snprintf(p, sizeof p, "%s/saves-209912%02d-120000.lus", dir, 1 + i);
+        test_write(p, "x", 1);
+    }
+    CHECK_EQ(gdl_lus_apply(u, &a, NULL, p, sizeof p, err, sizeof err), 0);
+    CHECK(gdl_host_is_file(p));
+    CHECK_EQ(gdl_lus_apply(u, &b, NULL, p, sizeof p, err, sizeof err), 0);
+    CHECK_EQ(gdl_lus_load(p, &c), GDL_LUS_OK);
+    CHECK_EQ(mask_of(&c), mask_of(&a));
+    CHECK_EQ(count_files(dir), 10);
+}
+
+/* A slot an import emptied stays empty, also when a new character's first
+ * save there is cut off; and a save changed outside the game's limits is
+ * put back byte for byte when an import fails. */
+static void emptied_and_put_back(void)
+{
+    static unsigned char odd[GDL_CHAR_SIZE], before[20 + GDL_CHAR_SIZE], after[20 + GDL_CHAR_SIZE];
+    const GdlSaveIo failing = {NULL, NULL, io_write, test_remove};
+    char p[GDL_PATH_MAX + 64], err[300];
+    FILE *f;
+
+    memset(&c, 0, sizeof c);
+    CHECK_EQ(gdl_lus_apply(user, &c, gdl_xapi_save_io(), NULL, 0, err, sizeof err), 0);
+    CHECK_EQ(game_list(), 0);
+    snprintf(p, sizeof p, "%s/U/000000000030", user);
+    CHECK(!gdl_host_is_dir(p));
+    gdl_host_mkdirs(p);
+    gdl_xapi_saves_changed();
+    CHECK_EQ(gdl_lus_read(user, &c), 0);
+
+    body(odd, "ODD", 2, 50000);
+    memset(odd + 0x400, 0xEE, 64);
+    disk_put(0, odd);
+    snprintf(p, sizeof p, "%s/U/000000000030/Game.xsv", user);
+    f = fopen(p, "rb");
+    CHECK(f && fread(before, 1, sizeof before, f) == sizeof before);
+    if (f)
+        fclose(f);
+    memset(&c, 0, sizeof c);
+    body(c.body[0], "NEW", 1, 9);
+    c.present[0] = 1;
+    c.present[4] = 1;
+    body(c.body[4], "NEW", 1, 9);
+    fail_slot = 4;
+    CHECK_EQ(gdl_lus_apply(user, &c, &failing, NULL, 0, err, sizeof err), -1);
+    f = fopen(p, "rb");
+    CHECK(f && fread(after, 1, sizeof after, f) == sizeof after);
+    if (f)
+        fclose(f);
+    CHECK(memcmp(before, after, sizeof before) == 0);
+    CHECK_EQ(gdl_lus_read(user, &c), 1);
+}
+
+/* A slot whose Game.xsv is damaged, its character still whole in the .bak:
+ * taking the same character again writes the file anew. */
+static void damaged_made_whole(void)
+{
+    static unsigned char xsv[GDL_XSV_SIZE + 1];
+    char p[GDL_PATH_MAX + 64], bak[GDL_PATH_MAX + 72], from[GDL_PATH_MAX + 80], err[300];
+    FILE *f;
+
+    memset(&c, 0, sizeof c);
+    body(c.body[6], "WHOLE", 3, 77);
+    c.present[6] = 1;
+    CHECK_EQ(gdl_lus_apply(user, &c, gdl_xapi_save_io(), NULL, 0, err, sizeof err), 0);
+    snprintf(p, sizeof p, "%s/U/000000000036/Game.xsv", user);
+    snprintf(bak, sizeof bak, "%s.bak", p);
+    remove(bak);
+    CHECK_EQ(rename(p, bak), 0);
+    f = fopen(p, "wb");
+    CHECK(f && fwrite("cut short", 1, 9, f) == 9);
+    if (f)
+        fclose(f);
+    gdl_xapi_saves_changed();
+    CHECK_EQ(gdl_save_newest(p, from, sizeof from, xsv), GDL_SAVE_BAK);
+    CHECK_EQ(gdl_lus_apply(user, &c, gdl_xapi_save_io(), NULL, 0, err, sizeof err), 0);
+    CHECK_EQ(gdl_save_newest(p, from, sizeof from, xsv), GDL_SAVE_FILE);
+    CHECK(memcmp(xsv + 20, c.body[6], GDL_CHAR_SIZE) == 0);
+}
+
+#if !defined(_WIN32) && !defined(__SWITCH__) /* the Switch has no limit to set */
+/* No room for the new saves (no file may pass a size): nothing changes,
+ * and the words say what to do. */
+static void no_room(void)
+{
+    char u[GDL_PATH_MAX], p[GDL_LUS_PATH], err[300];
+    struct rlimit r;
+    rlim_t was;
+
+    signal(SIGXFSZ, SIG_IGN);
+    snprintf(u, sizeof u, "%s/room", test_root);
+    CHECK_EQ(gdl_lus_apply(u, &a, NULL, p, sizeof p, err, sizeof err), 0);
+    CHECK_EQ(gdl_lus_write_saves(u, u, "mine", p, sizeof p), 0);
+    /* Its backup is there already, so the first thing to fail is the room. */
+    CHECK_EQ(gdl_lus_backup(u, &a, NULL, 0), 0);
+    getrlimit(RLIMIT_FSIZE, &r);
+    was = r.rlim_cur;
+    r.rlim_cur = 12000; /* one save fits, all of them don't */
+    setrlimit(RLIMIT_FSIZE, &r);
+    CHECK_EQ(gdl_lus_apply(u, &b, NULL, NULL, 0, err, sizeof err), -1);
+    CHECK(strstr(err, "Free some space") != NULL);
+    /* An export over a file of the same name leaves that one alone. */
+    CHECK_EQ(gdl_lus_save_file(&a, p), -1);
+    r.rlim_cur = was;
+    setrlimit(RLIMIT_FSIZE, &r);
+    CHECK_EQ(gdl_lus_load(p, &c), GDL_LUS_OK);
+    gdl_lus_read(u, &c);
+    for (int s = 0; s < 8; s++)
+        CHECK(!gdl_lus_slot_differs(&a, &c, s));
+}
+#endif
 
 static void prune(void)
 {
@@ -406,6 +556,80 @@ static void prune(void)
     }
 }
 
+/* A character with everything 0.9.8 cut: 250 crystals in all nine of a
+ * class's counts, vibration on High, counts and an amount past its limits,
+ * and the mark of a first save. An export, an import and the backup before
+ * an import all keep them. */
+static void far_on(void)
+{
+    static unsigned char s[GDL_CHAR_SIZE];
+    const float amount = 2000.0f;
+    const int32_t kills = 250000000;
+    char other[GDL_PATH_MAX], backup[GDL_LUS_PATH], path[GDL_LUS_PATH], err[300];
+
+    body(s, "FAR", 6, 250000000);
+    s[0xB] = 0xFF;
+    memcpy(s + 0x190 + 6 * 0x1C, &kills, 4);
+    for (int w = 0; w < 9; w++)
+        s[0x350 + 6 * 0x254 + 0x1E + 2 * w] = 250;
+    s[0x350 + 6 * 0x254 + 0x34 + 4] = 7; /* powerup 0: speed */
+    memcpy(s + 0x350 + 6 * 0x254 + 0x34 + 8, &amount, 4);
+    s[0x2971] = 3;
+    disk_put(5, s);
+    snprintf(other, sizeof other, "%s/other", test_root);
+    gdl_host_mkdirs(other);
+
+    CHECK_EQ(gdl_lus_write_saves(user, user, "far", path, sizeof path), 0);
+    CHECK_EQ(gdl_lus_load(path, &b), GDL_LUS_OK);
+    CHECK(memcmp(b.body[5], s, sizeof s) == 0);
+    CHECK_EQ(gdl_lus_apply(other, &b, NULL, backup, sizeof backup, err, sizeof err), 0);
+    CHECK_EQ(gdl_lus_read(other, &c), 4);
+    CHECK(memcmp(c.body[5], s, sizeof s) == 0);
+    memset(&c, 0, sizeof c);
+    CHECK_EQ(gdl_lus_apply(other, &c, NULL, backup, sizeof backup, err, sizeof err), 0);
+    CHECK_EQ(gdl_lus_load(backup, &c), GDL_LUS_OK);
+    CHECK(memcmp(c.body[5], s, sizeof s) == 0);
+
+    /* The hash 0.9.6, 0.9.7 and 0.9.8 gave this save, which they cut (made
+     * with each one's own code); for saves they left alone it is today's. */
+    memset(&b, 0, sizeof b);
+    memcpy(b.body[5], s, sizeof s);
+    b.present[5] = 1;
+    CHECK_EQ(gdl_lus_hash_098(&b), 0xB67C18A7ul);
+    CHECK(gdl_lus_hash(&b) != gdl_lus_hash_098(&b));
+    CHECK_EQ(gdl_lus_hash_098(&a), gdl_lus_hash(&a));
+    memset(&c, 0, sizeof c);
+    CHECK_EQ(gdl_lus_hash_098(&c), 0);
+}
+
+/* Linux names the Downloads folder in the player's language
+ * (gdl_xdg_folder.h). */
+static void downloads(void)
+{
+#ifdef __linux__
+    static const char french[] = "XDG_DESKTOP_DIR=\"$HOME/Bureau\"\nXDG_DOWNLOAD_DIR=\"$HOME/T\xc3\xa9l\xc3\xa9s\"\n";
+    static const char none[] = "XDG_DOWNLOAD_DIR=\"$HOME/\"\n";
+    char home[GDL_PATH_MAX - 64], path[GDL_PATH_MAX], want[GDL_PATH_MAX];
+
+    snprintf(home, sizeof home, "%.900s/player", user);
+    snprintf(path, sizeof path, "%s/.config", home);
+    CHECK_EQ(gdl_host_mkdirs(path), 0);
+    test_setenv("HOME", home);
+    unsetenv("XDG_CONFIG_HOME");
+    CHECK(strcmp(gdl_lus_downloads(), "") == 0);
+    snprintf(want, sizeof want, "%s/Downloads", home);
+    CHECK_EQ(gdl_host_mkdirs(want), 0);
+    CHECK(strcmp(gdl_lus_downloads(), want) == 0);
+    snprintf(path, sizeof path, "%s/.config/user-dirs.dirs", home);
+    test_write(path, none, sizeof none - 1);
+    CHECK(strcmp(gdl_lus_downloads(), want) == 0);
+    test_write(path, french, sizeof french - 1);
+    snprintf(want, sizeof want, "%s/T\xc3\xa9l\xc3\xa9s", home);
+    CHECK_EQ(gdl_host_mkdirs(want), 0);
+    CHECK(strcmp(gdl_lus_downloads(), want) == 0);
+#endif
+}
+
 int main(void)
 {
     test_make_root("xapi-savebundle");
@@ -420,7 +644,18 @@ int main(void)
     refused();
     clamped();
     import();
+    use_user("more");
+    round_trip();
+    clock_back();
+#if !defined(_WIN32) && !defined(__SWITCH__) /* the Switch has no limit to set */
+    no_room();
+#endif
+    emptied_and_put_back();
+    damaged_made_whole();
+    use_user("user");
     prune();
+    far_on();
+    downloads();
     gdl_host_remove_tree(test_root);
     return check_result("savebundle");
 }

@@ -1,13 +1,16 @@
 // gdl-report: the problem report service for Legacy Unbound. The game and
 // the launcher send a report bundle (bundle.go) here over HTTPS (Caddy in
-// front, server/deploy/Caddyfile); it is checked, stored privately for 9
-// days (store.go; with the VM's 3 weeks of backups, 30 days in all) and
-// the maintainer gets a mail (alert.go). Separate from the relay. Logs
-// carry report codes and counts, never addresses.
+// front, server/deploy/Caddyfile); it is checked, stored privately for 8
+// days (store.go's KeepDays; within 30 days it is gone from the VM's
+// backups too) and the maintainer gets a mail (alert.go). Separate from the
+// relay. Logs carry report codes and counts, never addresses.
 //
 //	gdl-report                          serve on 127.0.0.1:8475
 //	gdl-report -prune                   delete reports older than -keep-days, then exit
 //	gdl-report -prune-sync              delete cross-save items past their life, then exit
+//	gdl-report -clean-stored            clean the reports already stored (clean.go), then exit;
+//	                                    with -dry-run only count them. Run it as the service's
+//	                                    user; the service can stay up
 //
 // The config file (-config) is re-read on SIGHUP and every minute:
 //
@@ -23,10 +26,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -78,7 +83,9 @@ func main() {
 	cfgPath := flag.String("config", "/etc/gdl-report/config.json", "the config file (missing: the defaults)")
 	capGB := flag.Float64("cap-gb", 2, "GB of reports stored at most; past it new ones are refused (0: no cap)")
 	prune := flag.Bool("prune", false, "delete reports older than -keep-days, then exit")
-	keepDays := flag.Int("keep-days", 9, "days a report is kept (plus 21 in the VM's backups: 30 in all)")
+	cleanStored := flag.Bool("clean-stored", false, "blank sync keys and save codes in the reports already stored, then exit")
+	dryRun := flag.Bool("dry-run", false, "with -clean-stored: change nothing, only count")
+	keepDays := flag.Int("keep-days", KeepDays, "days a report is kept (and up to 21 more in the VM's backups)")
 	ghAPI := flag.String("github-api", "https://api.github.com", "GitHub's API")
 	ghRepo := flag.String("github-repo", "trailerparktycoon/Legacy-Unbound", "the repo whose new issues alert")
 	ghEvery := flag.Duration("github-every", 10*time.Minute, "how often to ask GitHub for new issues")
@@ -127,6 +134,25 @@ func main() {
 			log.Fatalf("gdl-report: prune: %v", err)
 		}
 		fmt.Printf("gdl-report: deleted %d reports older than %d days\n", n, *keepDays)
+		return
+	}
+
+	if *cleanStored {
+		if os.Geteuid() == 0 {
+			log.Fatal("gdl-report: clean-stored: run it as the service's user (sudo -u gdl-report), or the service can't read what it writes")
+		}
+		n, err := CleanStored(*dir, *dryRun)
+		if err != nil {
+			log.Fatalf("gdl-report: clean-stored: %v", err)
+		}
+		did := "cleaned"
+		if *dryRun {
+			did = "would clean"
+		}
+		fmt.Printf("gdl-report: looked at %d stored reports, %s %d, couldn't check %d\n", n.Seen, did, n.Cleaned, n.Failed)
+		if n.Failed > 0 {
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -206,11 +232,19 @@ func main() {
 		}
 	}()
 
-	hs := &http.Server{Addr: *listen, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second,
+	// The unit's MemoryMax is 128M: near it, collect garbage harder.
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(100 << 20)
+	}
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		log.Fatal(err)
+	}
+	hs := &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second,
 		WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10,
 		ErrorLog: log.New(io.Discard, "", 0)} // net/http's own lines can name addresses
 	log.Printf("gdl-report: serving on %s; enabled %v; %.1f MB of %.1f GB stored; limits: %d bits, %d reports an hour "+
 		"and %d a day an address, %d a day in all, %d uploads at once", *listen, cfg.Enabled, float64(st.Used())/1e6, *capGB,
 		lim.Bits, lim.ReportsHour, lim.ReportsDay, lim.GlobalDay, lim.Uploads)
-	log.Fatal(hs.ListenAndServe())
+	log.Fatal(hs.Serve(capListener(ln, MaxConns)))
 }

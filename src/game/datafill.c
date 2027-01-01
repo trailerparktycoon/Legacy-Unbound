@@ -298,6 +298,20 @@ static void check_strings(const GdlXbe *x)
     }
 }
 
+/* 1 when the game files in use hold the default.xbe the game needs: the
+ * check gdl_game_data_fill makes, for the start screen to ask first. */
+int gdl_game_data_ok(void)
+{
+    GdlXbe x;
+    int ok;
+
+    if (gdl_xbe_open(&x, getenv("GDL_XBE")) != 0)
+        return 0;
+    ok = !gdl_data_sha1[0] || sha1_matches(&x);
+    gdl_xbe_close(&x);
+    return ok;
+}
+
 int gdl_game_data_fill(void)
 {
     GdlXbe x;
@@ -307,7 +321,7 @@ int gdl_game_data_fill(void)
     int unknown = 0, logged = 0;
 
     if (rc != 0) {
-        printf("gdl: data: no default.xbe (%s): put your disc in disc/ or as gdl.iso next to the game\n",
+        printf("gdl: data: no default.xbe (%s): choose your disc image under Game files\n",
                rc == -1 ? "not found" : "not an XBE");
         return -1;
     }

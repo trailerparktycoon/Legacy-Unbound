@@ -32,6 +32,10 @@ void gdl_nx_screen_size(int *w, int *h);
  * on the SD card instead (nx_init.c). */
 void gdl_nx_log_after_wake(void);
 
+/* The CPU clock (nx_cpu.c), once the game is back in front: raised again
+ * if the system lowered it. 0 if a call failed (logged). */
+int gdl_nx_cpu_check(void);
+
 /* The heap (nx_heap.c): what start-up skipped because an earlier NRO in
  * this process left it locked, and at exit what this run leaves locked,
  * in heap-exit.txt (and the log too when log_to_stdout). */
@@ -58,6 +62,9 @@ void gdl_nx_rumble_mix(float *low, float *high);
 int gdl_nx_vsync_start(void);
 void gdl_nx_vsync_stop(void);
 void gdl_nx_vsync_mode_changed(void);
+/* After a swap: whether more than one picture is waiting to be shown (the
+ * window's own word for it), and the window's swap interval. */
+int gdl_nx_two_waiting(int *interval);
 
 #ifdef __cplusplus
 }

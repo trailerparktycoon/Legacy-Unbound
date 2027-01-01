@@ -156,10 +156,67 @@ if(NOT NINTENDO_SWITCH)
   endif()
   add_test(NAME gamemath COMMAND test_gamemath)
   # The game's own options saved as they change (prefs_save.c).
-  add_executable(test_prefs_save tests/test_prefs_save.c prefs_save.c)
+  add_executable(test_prefs_save tests/test_prefs_save.c prefs_save.c
+    "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi/charrec.c")
   gdl_target_defaults(test_prefs_save)
   target_include_directories(test_prefs_save PRIVATE "${PROJECT_SOURCE_DIR}/include")
   add_test(NAME prefs_save COMMAND test_prefs_save)
+  # Bought stats kept when another class starts: the generated player.13b.c
+  # and player.8b.c, as the game builds them.
+  add_executable(test_class_upgrades tests/test_class_upgrades.c)
+  gdl_target_defaults(test_class_upgrades)
+  add_dependencies(test_class_upgrades gdl_gen)
+  target_include_directories(test_class_upgrades PRIVATE "${GDL_GEN_DIR}" "${GDL_GEN_DIR}/include")
+  if(MSVC)
+    target_compile_options(test_class_upgrades PRIVATE /w)
+    target_compile_definitions(test_class_upgrades PRIVATE _CRT_SECURE_NO_WARNINGS)
+  else()
+    target_compile_options(test_class_upgrades PRIVATE -w -fpermissive)
+  endif()
+  add_test(NAME class_upgrades COMMAND test_class_upgrades)
+  # The Graphics page's Restart now line (gfx_restart.c).
+  add_executable(test_gfx_restart tests/test_gfx_restart.c gfx_restart.c)
+  gdl_target_defaults(test_gfx_restart)
+  target_include_directories(test_gfx_restart PRIVATE "${PROJECT_SOURCE_DIR}/include")
+  add_test(NAME gfx_restart COMMAND test_gfx_restart)
+  # The page with it (gfx_menu.c), over a stub font and settings.
+  add_executable(test_gfx_restart_menu tests/test_gfx_restart_menu.c gfx_menu.c gfx_restart.c menu_fit.c)
+  gdl_target_defaults(test_gfx_restart_menu)
+  target_include_directories(test_gfx_restart_menu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${GDL_GEN_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/include")
+  if(NOT MSVC)
+    target_compile_options(test_gfx_restart_menu PRIVATE -fpermissive)
+  endif()
+  add_dependencies(test_gfx_restart_menu gdl_gen)
+  add_test(NAME gfx_restart_menu COMMAND test_gfx_restart_menu)
+  # The game started again, for real: the test starts itself again
+  # (net_title.c's gdl_game_restart), where a process can replace itself.
+  if(UNIX AND NOT GDL_ANDROID)
+    add_executable(test_game_restart tests/test_game_restart.c net_title.c)
+    gdl_target_defaults(test_game_restart)
+    target_include_directories(test_game_restart PRIVATE "${PROJECT_SOURCE_DIR}/include")
+    add_test(NAME game_restart COMMAND test_game_restart one "two words")
+  endif()
+  # What a live copy takes from another console (canon.c, docs/livecopy.md),
+  # over two made-up consoles: canon.c is part of the test (canon_world.h).
+  # Not in the 32-bit reference build, which has no live copy: an image's
+  # references are 8-byte words.
+  if(NOT GDL_PTR32)
+    add_executable(test_canon tests/test_canon.c)
+    gdl_target_defaults(test_canon)
+    target_compile_definitions(test_canon PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_include_directories(test_canon PRIVATE "${PROJECT_SOURCE_DIR}/include")
+    if(GDL_LINUX OR GDL_ANDROID)
+      target_compile_definitions(test_canon PRIVATE _GNU_SOURCE) # dl_iterate_phdr
+      target_link_libraries(test_canon PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    add_test(NAME canon COMMAND test_canon)
+  endif()
+  # The settings the Switch's next run gets as arguments (net_title.c).
+  add_executable(test_switch_args tests/test_switch_args.c)
+  gdl_target_defaults(test_switch_args)
+  target_include_directories(test_switch_args PRIVATE "${PROJECT_SOURCE_DIR}/include")
+  add_test(NAME switch_args COMMAND test_switch_args)
 endif()
 # Rollback's write tracking (netstate_track.c, docs/netstate.md): every
 # store in the game's own code calls a hook that marks the page it writes,
@@ -240,10 +297,9 @@ endif()
 
 # The functions fakelib.h folds the PS2 SDK calls onto, with the bodies it
 # documents (fakelib_folded.c). The port defines them, so they get no stub.
-# fatal_log.c is the fatal-error screen (bulletproof_printf) as a log line;
-# fatal_version.c holds the version it writes, an object of its own so
-# entry.c setting it doesn't pull fatal_log.o into gdl (on macOS that
-# clashed with gdl_game's bulletproof_printf and EmergencyMessageBox).
+# fatal_log.c is the fatal-error screen as a log line and a new start
+# (gdl_fatal_text; no name of gdl_game's own in it, which would clash on
+# macOS); fatal_version.c holds the version it writes.
 add_library(gdl_game_fakelib STATIC fakelib_folded.c fakelib_files.c fatal_log.c fatal_version.c)
 gdl_target_defaults(gdl_game_fakelib)
 # fatal_log.c's fatal.txt goes with the run files (gdl_run.h).
@@ -259,6 +315,18 @@ gdl_target_defaults(gdl_game_rundir)
 target_include_directories(gdl_game_rundir PRIVATE "${PROJECT_SOURCE_DIR}/include")
 if(MSVC)
   target_compile_definitions(gdl_game_rundir PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# A fatal error's text is kept and the game started again (fatal_log.c).
+if(NOT NINTENDO_SWITCH AND NOT ANDROID)
+  add_executable(test_fatal_text tests/test_fatal_text.c)
+  gdl_target_defaults(test_fatal_text)
+  target_include_directories(test_fatal_text PRIVATE "${PROJECT_SOURCE_DIR}/include")
+  target_link_libraries(test_fatal_text PRIVATE gdl_game_fakelib gdl_game_rundir)
+  add_test(NAME fatal_text COMMAND test_fatal_text)
+  set_tests_properties(fatal_text PROPERTIES
+    ENVIRONMENT "GDL_USER_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_fatal_text_work"
+    PASS_REGULAR_EXPRESSION "fatal_text: ok, code 71")
 endif()
 # Port definitions over the platform's pads (g3d_pads.c), for the NRO only:
 # gdl_game_link keeps every section, where pad.c would drag SDL and Mesa's
@@ -300,9 +368,9 @@ add_custom_command(
 # The node-tree trace wraps two game functions with GNU ld's --wrap, which
 # the MSVC linker has no form of, so it is GCC only.
 if(MSVC)
-  add_library(gdl_game_models STATIC model_expand.c netstate_mark.c player_watch.c gfx_menu.c buttons_menu.c prefs_save.c menu_fit.c quick_chat.c game_wide.c wide_hold.c "${GDL_LAYOUTS_C}" "${GDL_MENU_LIST_C}")
+  add_library(gdl_game_models STATIC model_expand.c netstate_mark.c player_watch.c gfx_menu.c gfx_restart.c buttons_menu.c prefs_save.c menu_fit.c quick_chat.c game_wide.c wide_hold.c "${GDL_LAYOUTS_C}" "${GDL_MENU_LIST_C}")
 else()
-  add_library(gdl_game_models STATIC model_expand.c netstate_mark.c mbtree_trace.c player_watch.c gfx_menu.c buttons_menu.c prefs_save.c menu_fit.c quick_chat.c game_wide.c wide_hold.c
+  add_library(gdl_game_models STATIC model_expand.c netstate_mark.c mbtree_trace.c player_watch.c gfx_menu.c gfx_restart.c buttons_menu.c prefs_save.c menu_fit.c quick_chat.c game_wide.c wide_hold.c
     "${GDL_LAYOUTS_C}" "${GDL_MENU_LIST_C}")
 endif()
 gdl_target_defaults(gdl_game_models)
@@ -312,13 +380,38 @@ if(NOT MSVC)
   target_compile_options(gdl_game_models PRIVATE -fpermissive)
 endif()
 add_dependencies(gdl_game_models gdl_gen)
+if(NOT NINTENDO_SWITCH AND NOT ANDROID)
+  # The lines over the game: quick chat, and who left or came (quick_chat.c).
+  add_executable(test_who_lines tests/test_who_lines.c
+    "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi/net_who.c")
+  gdl_target_defaults(test_who_lines)
+  target_include_directories(test_who_lines PRIVATE "${GDL_GEN_DIR}/include" "${PROJECT_SOURCE_DIR}/include")
+  target_compile_definitions(test_who_lines PRIVATE _CRT_SECURE_NO_WARNINGS)
+  add_dependencies(test_who_lines gdl_gen)
+  add_test(NAME who_lines COMMAND test_who_lines)
+  # Whose the draws are, for the 60 fps pictures (draw_owner.c, included).
+  add_executable(test_draw_owner tests/test_draw_owner.c)
+  gdl_target_defaults(test_draw_owner)
+  target_include_directories(test_draw_owner PRIVATE $<TARGET_PROPERTY:gdl_game,INCLUDE_DIRECTORIES> "${PROJECT_SOURCE_DIR}/include")
+  target_compile_definitions(test_draw_owner PRIVATE $<TARGET_PROPERTY:gdl_game,COMPILE_DEFINITIONS> _CRT_SECURE_NO_WARNINGS)
+  add_dependencies(test_draw_owner gdl_gen)
+  add_test(NAME draw_owner COMMAND test_draw_owner)
+  # The order see-through things are drawn in (blend_order.c, included).
+  add_executable(test_blend_order tests/test_blend_order.c)
+  gdl_target_defaults(test_blend_order)
+  target_include_directories(test_blend_order PRIVATE $<TARGET_PROPERTY:gdl_game,INCLUDE_DIRECTORIES> "${PROJECT_SOURCE_DIR}/include")
+  target_compile_definitions(test_blend_order PRIVATE $<TARGET_PROPERTY:gdl_game,COMPILE_DEFINITIONS> _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(test_blend_order PRIVATE gdl_functional_crtstr)
+  add_dependencies(test_blend_order gdl_gen)
+  add_test(NAME blend_order COMMAND test_blend_order)
+endif()
 
 # The state hash for cross-build determinism checks (statehash.c,
 # GDL_STATEHASH, docs/statehash.md): reads the players, enemies and items
 # through the decomp's headers, so it needs the generated include tree. The
 # bot (trailer_bot.c, GDL_BOT) and CI's game rules report (gamecheck.c,
 # GDL_GAMECHECK) read the same state.
-add_library(gdl_game_statehash STATIC statehash.c canon.c alpha_dump.c gamecheck.c screenlog.c trailer_bot.c netstate.c netstate_track.c netstate_wp.c rollback.c rollback_smooth.c)
+add_library(gdl_game_statehash STATIC statehash.c canon.c alpha_dump.c gamecheck.c screenlog.c trailer_bot.c netstate.c netstate_track.c netstate_wp.c rollback.c rollback_smooth.c exit_light.c draw_owner.c blend_order.c)
 # The tracker also needs the port's code that writes the game's memory for
 # it: the pads and files it fills in (fakelib, g3d_pads, xapi), the model
 # setup.
@@ -362,11 +455,11 @@ add_custom_command(OUTPUT "${GDL_UI_FONTS_C}"
   DEPENDS "${PROJECT_SOURCE_DIR}/tools/scripts/embed_files.py"
   COMMENT "Embedding the start screen's fonts"
   VERBATIM)
-add_library(gdl_game_netscreen STATIC net_screen.c net_title.c netcheck.c
+add_library(gdl_game_netscreen STATIC net_screen.c net_title.c netcheck.c controls_help.c
   "${PROJECT_SOURCE_DIR}/launcher/ui_draw.c" "${PROJECT_SOURCE_DIR}/launcher/ui_font.c"
   "${PROJECT_SOURCE_DIR}/launcher/ui_scene.c" "${PROJECT_SOURCE_DIR}/launcher/ui_net.c"
   "${PROJECT_SOURCE_DIR}/launcher/ui_notes.c" "${PROJECT_SOURCE_DIR}/launcher/ui_report.c"
-  "${PROJECT_SOURCE_DIR}/launcher/ui_saves.c" "${PROJECT_SOURCE_DIR}/launcher/saves_sync.c" "${GDL_UI_FONTS_C}")
+  "${PROJECT_SOURCE_DIR}/launcher/ui_disc.c" "${PROJECT_SOURCE_DIR}/launcher/ui_saves.c" "${PROJECT_SOURCE_DIR}/launcher/saves_sync.c" "${GDL_UI_FONTS_C}")
 target_include_directories(gdl_game_netscreen PRIVATE "${PROJECT_SOURCE_DIR}/launcher"
   "${PROJECT_SOURCE_DIR}/src/platform/gl" "${PROJECT_SOURCE_DIR}/include")
 # The Switch's update offer (docs/updater.md) uses the updater's core.
@@ -377,21 +470,50 @@ if(MSVC)
 else()
   target_link_libraries(gdl_game_netscreen PRIVATE m)
 endif()
-# The start screen's netplay pages drawn to PPM files at the PC's and the
-# Switch's sizes, without a window (ui_shots.c). Not on the Switch.
+# The start screen's menu, Controls and netplay pages drawn to PPM files at
+# the PC's and the Switch's sizes, without a window (ui_shots.c). Not on the
+# Switch. gdl_xdk_xapi: the Controls page's own button names (bindings.c).
 if(NOT NINTENDO_SWITCH)
-  add_executable(gdl_ui_shots ui_shots.c "${PROJECT_SOURCE_DIR}/launcher/ui_draw.c"
+  add_executable(gdl_ui_shots ui_shots.c controls_help.c "${PROJECT_SOURCE_DIR}/launcher/ui_draw.c"
     "${PROJECT_SOURCE_DIR}/launcher/ui_font.c" "${PROJECT_SOURCE_DIR}/launcher/ui_scene.c"
     "${PROJECT_SOURCE_DIR}/launcher/ui_net.c" "${PROJECT_SOURCE_DIR}/launcher/ui_notes.c"
-    "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi/net_wire.c" "${PROJECT_SOURCE_DIR}/src/update/update_notes.c"
-    "${GDL_UI_FONTS_C}")
+    "${PROJECT_SOURCE_DIR}/src/update/update_notes.c" "${PROJECT_SOURCE_DIR}/src/report/report_qr.c"
+    "${PROJECT_SOURCE_DIR}/src/report/third_party/qrcodegen.c" "${GDL_UI_FONTS_C}")
   target_include_directories(gdl_ui_shots PRIVATE "${PROJECT_SOURCE_DIR}/launcher"
-    "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi" "${PROJECT_SOURCE_DIR}/include")
+    "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi" "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/src/report/third_party")
+  target_link_libraries(gdl_ui_shots PRIVATE gdl_xdk_xapi)
+  target_compile_definitions(gdl_ui_shots PRIVATE SDL_MAIN_HANDLED)
   if(MSVC)
     target_compile_definitions(gdl_ui_shots PRIVATE _CRT_SECURE_NO_WARNINGS)
   else()
     target_link_libraries(gdl_ui_shots PRIVATE m)
   endif()
+endif()
+# The Controls page (controls_help.c): each action beside the button the
+# bindings give for it, in every naming; shown once, by gdl.ini; and nothing
+# on the page cut off.
+if(NOT NINTENDO_SWITCH AND NOT ANDROID)
+  add_executable(test_controls_help tests/test_controls_help.c controls_help.c
+    "${PROJECT_SOURCE_DIR}/launcher/ui_draw.c" "${PROJECT_SOURCE_DIR}/launcher/ui_font.c"
+    "${PROJECT_SOURCE_DIR}/launcher/ui_scene.c" "${PROJECT_SOURCE_DIR}/launcher/ui_net.c"
+    "${PROJECT_SOURCE_DIR}/launcher/ui_notes.c" "${PROJECT_SOURCE_DIR}/src/report/report_qr.c"
+    "${PROJECT_SOURCE_DIR}/src/report/third_party/qrcodegen.c" "${GDL_UI_FONTS_C}")
+  # One build of the embedded fonts, not two at once.
+  add_dependencies(test_controls_help gdl_ui_shots)
+  target_include_directories(test_controls_help PRIVATE "${PROJECT_SOURCE_DIR}/launcher"
+    "${PROJECT_SOURCE_DIR}/src/platform/xdk/xapi" "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/src/report/third_party")
+  target_compile_definitions(test_controls_help PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(test_controls_help PRIVATE gdl_xdk_xapi)
+  if(NOT MSVC)
+    target_link_libraries(test_controls_help PRIVATE m)
+  endif()
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test_controls_help_work")
+  add_test(NAME controls_help COMMAND test_controls_help "${CMAKE_CURRENT_BINARY_DIR}/test_controls_help_work")
+  set_tests_properties(controls_help PROPERTIES
+    ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;GDL_UI_TEXTLOG=${CMAKE_CURRENT_BINARY_DIR}/test_controls_help_work/text.txt"
+    PASS_REGULAR_EXPRESSION "controls_help: ok" FAIL_REGULAR_EXPRESSION "CHECK failed")
 endif()
 
 # The worklist and the stubs, from the archives' symbols. Every library
@@ -538,7 +660,7 @@ elseif(GDL_MACOS)
   # and a real definition wins. It keeps every section without
   # -dead_strip.
   target_link_libraries(gdl_game_link PRIVATE gdl_game gdl_game_fakelib gdl_game_models
-    gdl_game_stubs gdl_game_forward_check gdl_functional_crtstr gdl_functional_x87math)
+    gdl_game_stubs gdl_game_forward_check gdl_functional_crtstr gdl_functional_x87math gdl_game_rundir)
   target_link_options(gdl_game_link PRIVATE "LINKER:-force_load,$<TARGET_FILE:gdl_game>")
 else()
   # The toolchain has no WHOLE_ARCHIVE feature, so the GNU linker's flags.
@@ -616,6 +738,11 @@ if(TARGET gdl)
       set_source_files_properties(netstate_wp.c PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE)
       set_source_files_properties(canon.c PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE) # dl_iterate_phdr
       target_link_libraries(gdl PRIVATE ${CMAKE_DL_LIBS} pthread)
+      # The game's own rand, sprintf, inflate and the like, kept out of the
+      # program's dynamic symbols: exported, the GL driver, libpulse and
+      # every other shared library call them instead of the C library's.
+      # By name only: hiding more renames functions in gdl.canon.
+      target_link_options(gdl PRIVATE "LINKER:--version-script=${PROJECT_SOURCE_DIR}/src/game/linux_exports.map")
     endif()
     set_source_files_properties("${GDL_STUBS_DIR}/datafill_table.c" PROPERTIES
       GENERATED TRUE COMPILE_OPTIONS "-w;-fno-builtin")
@@ -632,7 +759,7 @@ if(TARGET gdl)
         # The C library's other writes into the game's memory.
         "LINKER:--wrap=sprintf" "LINKER:--wrap=vsprintf" "LINKER:--wrap=snprintf" "LINKER:--wrap=vsnprintf"
         "LINKER:--wrap=strcpy" "LINKER:--wrap=strncpy" "LINKER:--wrap=strcat" "LINKER:--wrap=strncat"
-        "LINKER:--wrap=stpcpy" "LINKER:--wrap=qsort" "LINKER:--wrap=modf")
+        "LINKER:--wrap=stpcpy" "LINKER:--wrap=gdl_qsort" "LINKER:--wrap=modf")
       target_compile_definitions(gdl_game_statehash PRIVATE GDL_WRITE_TRACK=1)
     endif()
   endif()

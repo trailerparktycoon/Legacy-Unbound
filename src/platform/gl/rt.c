@@ -81,6 +81,7 @@ static struct {
     int frames_posted;
     uint64_t t_wait_frame, t_wait_space, t_sync, n_sync, t_call; /* the main thread's waits (ticks) */
     uint64_t t_busy; /* the render thread's time in commands (ticks) */
+    uint64_t t_command; /* when its command began */
     int exit_check;             /* GDL_RT_EXIT_CHECK=1 */
     volatile int exit_began;    /* its exit handler ran */
 } R;
@@ -176,7 +177,8 @@ static void wake_consumer(void);
 static void publish(void)
 {
     if (R.ph != R.pub) {
-        SDL_AtomicSet(&R.head, (int)R.ph); /* a full barrier: the messages first */
+        SDL_MemoryBarrierRelease(); /* the messages first: GCC's SDL_AtomicSet (the Switch) is only an acquire */
+        SDL_AtomicSet(&R.head, (int)R.ph);
         R.pub = R.ph;
         wake_consumer();
     }
@@ -300,6 +302,7 @@ static int render_main(void *arg)
             int timed = FS.on > 0 && m->fn != fs_skip;
             if (timed)
                 c0 = cpu_us();
+            R.t_command = t0;
             m->fn(R.ring + at + HDR);
             dt = SDL_GetPerformanceCounter() - t0;
             R.t_busy += dt;
@@ -314,6 +317,7 @@ static int render_main(void *arg)
                 }
             }
         }
+        SDL_MemoryBarrierRelease(); /* what the command did, before the word that it is done */
         if (m->wait)
             SDL_AtomicSet((SDL_atomic_t *)m->wait, 0);
         SDL_AtomicSet(&R.busy, 0);
@@ -601,6 +605,21 @@ void gdl_rt_frame(GdlRtFn fn, const void *arg, uint32_t n)
 uint64_t gdl_rt_wait_us(void)
 {
     uint64_t t = R.t_wait_frame + R.t_wait_space + R.t_sync + R.t_call;
+    return (uint64_t)((double)t * 1e6 / (double)SDL_GetPerformanceFrequency());
+}
+
+uint64_t gdl_rt_frame_wait_us(void)
+{
+    return (uint64_t)((double)R.t_wait_frame * 1e6 / (double)SDL_GetPerformanceFrequency());
+}
+
+uint64_t gdl_rt_busy_us(void)
+{
+    uint64_t cpu = cpu_us(), t;
+
+    if (cpu)
+        return cpu;
+    t = R.t_busy + (SDL_GetPerformanceCounter() - R.t_command);
     return (uint64_t)((double)t * 1e6 / (double)SDL_GetPerformanceFrequency());
 }
 

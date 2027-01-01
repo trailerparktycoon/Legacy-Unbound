@@ -63,9 +63,17 @@ static void pf(unsigned char *p, float f)
 #define ATT(s, i) ((s) + 0x10 + (i) * 0x18)
 #define STAT(s, i) ((s) + 0x190 + (i) * 0x1C)
 #define STUFF(s, i) ((s) + 0x350 + (i) * 0x254)
+/* World w's crystals: nine counts, the ninth just past P_SAVE's short[8]. */
+#define CRYSTALS(s, i, w) (STUFF(s, i) + 0x1E + 2 * (w))
+/* Powerup j: time left, type, amount and flags. */
+#define POWERUP(s, i, j) (STUFF(s, i) + 0x34 + 16 * (j))
+#define SAVED 0xB
+#define RUMBLE 0x2971
 
 /* A character the game could have written: a level 40 warrior in class 3,
- * class 9 unlocked, with a powerup and the help flags. */
+ * class 9 unlocked, with a powerup, the help flags, one world's crystals
+ * handed in and up to 250 of the others', and vibration on Medium, as a new
+ * character has it. */
 static void sample(unsigned char *s)
 {
     memset(s, 0, GDL_CHAR_SIZE);
@@ -88,7 +96,8 @@ static void sample(unsigned char *s)
         p16(STUFF(s, i) + 8, 0xFFFF);
         p16(STUFF(s, i) + 0xA, 1);
         p16(STUFF(s, i) + 0x18, -1);
-        p16(STUFF(s, i) + 0x1E, 4);
+        for (int w = 1; w < 9; w++)
+            p16(CRYSTALS(s, i, w), w == 1 ? -1 : 250 - 10 * i);
         p32(STUFF(s, i) + 0x30, 99999);
         pf(STUFF(s, i) + 0x34, -1.0f);
         p32(STUFF(s, i) + 0x38, 9);
@@ -97,7 +106,7 @@ static void sample(unsigned char *s)
     }
     memset(s + 0x2890, 0xFF, 16 * 14);
     s[0x2970] = 2;
-    s[0x2971] = 1;
+    s[RUMBLE] = 2;
     memset(s + 0x2974, 0x11, 256);
 }
 
@@ -105,6 +114,7 @@ static void game_values_pass(void)
 {
     unsigned char s[GDL_CHAR_SIZE], c[GDL_CHAR_SIZE];
     char name[9];
+    int cut = 0;
 
     sample(s);
     memcpy(c, s, sizeof(c));
@@ -112,10 +122,47 @@ static void game_values_pass(void)
     CHECK(memcmp(c, s, sizeof(c)) == 0);
     gdl_char_name(s, name);
     CHECK(strcmp(name, "HERO") == 0);
+    /* Seven letters, the longest; a short name over a longer one. */
+    memcpy(s, "SEVENTH", 8);
+    CHECK_EQ(gdl_char_clamp(s), 0);
+    memcpy(s, "AB\0ENTH", 8);
+    CHECK_EQ(gdl_char_clamp(s), 0);
 
     /* The second eight classes with their unlock bit. */
     p16(s + 0x8, 9);
     CHECK_EQ(gdl_char_clamp(s), 0);
+    /* saved: -1 in a new character's first save, then 0 or 1. */
+    for (int v = -1; v < 2; v++) {
+        s[SAVED] = (unsigned char)v;
+        CHECK_EQ(gdl_char_clamp(s), 0);
+    }
+    /* Counts the game never clamps, and an amount that added up. */
+    p32(ATT(s, 5), 250000000);
+    for (int j = 0; j < 6; j++)
+        p32(STAT(s, 5) + 4 * j, 250000000);
+    pf(POWERUP(s, 5, 2) + 8, 2000.0f);
+    CHECK_EQ(gdl_char_clamp(s), 0);
+    /* An attack powerup's element, 0 to 4, beside its other flags; the
+     * low flags of the other types are no element. */
+    for (int t = 5; t <= 9; t++)
+        for (int low = 0; low < (t == 5 ? 5 : 16); low++) {
+            p32(POWERUP(s, 5, 3) + 4, (uint32_t)t);
+            p32(POWERUP(s, 5, 3) + 0xC, 0x10480000u | (uint32_t)low);
+            CHECK_EQ(gdl_char_clamp(s), 0);
+        }
+    /* Vibration: Off, Low, Medium and High. */
+    for (int v = 0; v < 4; v++) {
+        s[RUMBLE] = (unsigned char)v;
+        CHECK_EQ(gdl_char_clamp(s), 0);
+        CHECK_EQ(s[RUMBLE], v);
+    }
+    /* Crystals: -1 handed in, or 0 to 250, the most a world asks for. */
+    for (int w = 0; w < 9; w++)
+        for (int n = -1; n <= 250; n++) {
+            p16(CRYSTALS(s, 5, w), n);
+            cut += gdl_char_clamp(s) != 0 || g16(CRYSTALS(s, 5, w)) != n;
+        }
+    CHECK_EQ(cut, 0);
     CHECK_EQ(gdl_char_level(0), 1);
     CHECK_EQ(gdl_char_level(85800), 40);
     CHECK_EQ(gdl_char_level(0x54218), 99);
@@ -143,9 +190,17 @@ static void out_of_range(void)
     p32(STUFF(s, 3) + 0x30, 0x7FFFFFFF);
     p32(STUFF(s, 3) + 0x38, 0x41414141u); /* powerup type */
     STUFF(s, 3)[0x234] = 200;       /* powerup state */
+    for (int w = 0; w < 9; w++)     /* crystals below -1, or past the 250 */
+        p16(CRYSTALS(s, 3, w), w & 1 ? 251 + 1000 * w : -2 - 1000 * w);
+    for (int j = 5; j < 16; j++) {  /* attack powerups with no such element */
+        p32(POWERUP(s, 4, j) + 4, 5);
+        p32(POWERUP(s, 4, j) + 0xC, 0x10480000u | (uint32_t)j);
+    }
+    s[SAVED] = 2;
     s[0x2970] = 0xFF;               /* control scheme */
+    s[RUMBLE] = 4;                  /* vibration past High */
 
-    CHECK(gdl_char_clamp(s) >= 16);
+    CHECK_EQ(gdl_char_clamp(s), 39);
     CHECK_EQ(s[2], '_');
     CHECK_EQ(s[6], '_');
     CHECK_EQ(g16(s + 0x8), 7);      /* 15, locked: its base class */
@@ -161,8 +216,20 @@ static void out_of_range(void)
     CHECK_EQ((int32_t)g32(STUFF(s, 3) + 0x30), 99999);
     CHECK_EQ((int32_t)g32(STUFF(s, 3) + 0x38), 31);
     CHECK_EQ(STUFF(s, 3)[0x234], 3);
+    for (int w = 0; w < 9; w++)
+        CHECK_EQ(g16(CRYSTALS(s, 3, w)), w & 1 ? 250 : -1);
+    for (int j = 5; j < 16; j++)
+        CHECK_EQ(g32(POWERUP(s, 4, j) + 0xC), 0x10480000u);
+    CHECK_EQ(s[SAVED], 1);
     CHECK_EQ(s[0x2970], 3);
+    CHECK_EQ(s[RUMBLE], 3);
     CHECK_EQ(gdl_char_clamp(s), 0);
+
+    /* A name with no 0 would run on into the class. */
+    sample(s);
+    memcpy(s, "EIGHTLET", 8);
+    CHECK_EQ(gdl_char_clamp(s), 1);
+    CHECK(memcmp(s, "EIGHTLE", 8) == 0);
 }
 
 /* Everything the game reads as an index, count or float is in range. */
@@ -172,6 +239,7 @@ static int within_limits(const unsigned char *s)
 
     for (int i = 0; i < 8; i++)
         ok &= s[i] == 0 || (s[i] >= 0x20 && s[i] <= 0x7E);
+    ok &= memchr(s, 0, 8) != NULL && (s[SAVED] <= 1 || s[SAVED] == 0xFF);
     ok &= alt >= 0 && alt < 16 && s[0xA] <= 3;
     if (alt >= 8)
         ok &= (g16(s + 0xC) >> (alt - 8) & 1) != 0;
@@ -185,12 +253,15 @@ static int within_limits(const unsigned char *s)
         ok &= g16(STUFF(s, i)) >= 0 && g16(STUFF(s, i)) <= 9;
         ok &= g16(STUFF(s, i) + 0xA) >= 0 && g16(STUFF(s, i) + 0xA) <= 32;
         for (int j = 0; j < 32; j++) {
-            ok &= isfinite(gf(STUFF(s, i) + 0x34 + 16 * j));
-            ok &= g32(STUFF(s, i) + 0x38 + 16 * j) < 32;
+            const unsigned char *pu = POWERUP(s, i, j);
+            ok &= isfinite(gf(pu)) && isfinite(gf(pu + 8)) && g32(pu + 4) < 32;
+            ok &= g32(pu + 4) != 5 || (pu[0xC] & 0xF) <= 4;
             ok &= STUFF(s, i)[0x234 + j] <= 3;
         }
+        for (int w = 0; w < 9; w++)
+            ok &= g16(CRYSTALS(s, i, w)) >= -1 && g16(CRYSTALS(s, i, w)) <= 250;
     }
-    ok &= s[0x2970] <= 3;
+    ok &= s[0x2970] <= 3 && s[RUMBLE] <= 3;
     return ok;
 }
 
@@ -209,6 +280,11 @@ static void fuzz(void)
             sample(s);
             for (int k = 0; k < 300; k++)
                 s[next() % GDL_CHAR_SIZE] = (unsigned char)next();
+            for (int k = 0; k < 32; k++) { /* attacks with any flags */
+                unsigned char *pu = POWERUP(s, k % 16, next() % 32);
+                p32(pu + 4, 5);
+                p32(pu + 0xC, next());
+            }
         }
         gdl_char_clamp(s);
         bad += !within_limits(s);

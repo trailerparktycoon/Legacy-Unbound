@@ -113,6 +113,9 @@ int main(int argc, char **argv)
     XInitDevices(0, NULL);
     pad = XInputOpen(XDEVICE_TYPE_GAMEPAD, 0, XDEVICE_NO_SLOT, NULL);
     CHECK(pad != NULL);
+    /* The start screen's "Connect a controller" and Controls page follow
+     * what is plugged in. */
+    CHECK_EQ(gdl_pad_has_controller(0), 0);
     index = attach(is_switch);
     CHECK(index >= 0);
     if (!pad || index < 0)
@@ -125,8 +128,14 @@ int main(int argc, char **argv)
     press("top", is_switch ? PRO_TOP : SDL_CONTROLLER_BUTTON_Y, XINPUT_GAMEPAD_Y);
     /* glyphs = auto still shows the pictures for the letters on the pad. */
     CHECK_EQ(gdl_glyphs_switch(), is_switch);
+    CHECK_EQ(gdl_pad_has_controller(0), 1);
+    CHECK_EQ(gdl_pad_has_controller(1), 0);
+    CHECK_EQ(gdl_pad_has_controller(4), 0);
     XInputClose(pad);
     SDL_JoystickClose(joy);
+    CHECK_EQ(SDL_JoystickDetachVirtual(index), 0);
+    CHECK(gdl_platform_poll());
+    CHECK_EQ(gdl_pad_has_controller(0), 0);
     gdl_platform_shutdown();
     return check_result(is_switch ? "xapi_pad_position switch" : "xapi_pad_position xbox");
 }

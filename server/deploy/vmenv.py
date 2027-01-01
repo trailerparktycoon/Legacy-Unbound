@@ -4,11 +4,41 @@ straight or through the Oracle Bastion (bastion.py) once the env file names
 one. Nothing here prints the address."""
 import os
 import re
+import subprocess
 import sys
 
 HOME = os.path.expanduser("~")
 DEFAULT_ENV = os.path.join(HOME, ".oci", "gdl-online.env")
 DEFAULT_KEY = os.path.join(HOME, ".ssh", "gdl-online")
+
+# Go fixes security holes in its two newest releases only (go.dev/doc/devel/release).
+# On 2026-12-23 those are 1.27 and 1.26, here with their newest patch
+# releases. Bring this up to date when a new Go comes out (February, August).
+GO_FIXED = {(1, 26): 12, (1, 27): 5}
+
+
+def go_version(folder):
+    """The Go that builds folder's module ("go1.27.5"), or "" without one."""
+    try:
+        r = subprocess.run(["go", "env", "GOVERSION"], cwd=folder, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip().split(" ")[0] if r.returncode == 0 else ""
+
+
+def go_warning(version):
+    """What to say about building a server with that Go, or None."""
+    m = re.match(r"go(\d+)\.(\d+)(?:\.(\d+))?", version)
+    if not m:
+        return "can't tell which Go this is (%r); use a current one from go.dev/dl" % version
+    release, patch = (int(m.group(1)), int(m.group(2))), int(m.group(3) or 0)
+    if release < min(GO_FIXED):
+        return "Go %d.%d gets no security fixes any more; build with %d.%d or later (go.dev/dl)" % (
+            release + min(GO_FIXED))
+    if patch < GO_FIXED.get(release, 0):
+        return "%s lacks security fixes that are in go%d.%d.%d; update it (go.dev/dl)" % (
+            (version,) + release + (GO_FIXED[release],))
+    return None
 
 
 def add_args(ap):
@@ -87,6 +117,10 @@ class VM:
         return ["scp", "-q"] + self.opts() + list(files) + [self.target() + ":" + dest]
 
     def redact(self, text):
+        """Text from the VM as it may be shown: no address or OCID, and no
+        control characters (a terminal would act on them) but line ends and
+        tabs."""
+        text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "?", text)
         for v, name in ((self.host, "<the VM>"), (self.private, "<the VM's private address>")):
             if v:
                 text = text.replace(v, name)

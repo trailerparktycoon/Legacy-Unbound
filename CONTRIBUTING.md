@@ -13,9 +13,10 @@ Thanks for wanting to help. The project takes issues and pull requests.
 Either way you type what happened, see exactly which files will be sent,
 and pick **Send and open the issue form** (you get a code and the bug form
 on GitHub, filled in) or **Send without GitHub** (only the maintainers see
-it). Nothing is sent unless you choose to send it. The README's "Reporting
-a problem" says what a report holds and where the files are if you'd rather
-attach them yourself.
+it). Nothing is sent unless you choose to send it.
+[docs/privacy.md](docs/privacy.md) says what a report holds. The README's
+"Reporting a problem" says where the files are if you'd rather attach them
+yourself.
 
 Played together and it went wrong? Use the **LAN or online game** form and
 ask every player for their report code.
@@ -67,7 +68,11 @@ rebase it.
 - **Enable the hooks** once per clone (`sh tools/hooks/install.sh`). They
   run the same guard as the CI on your commits.
 - **Build and test** on what you have, and say which platforms you tried
-  in the pull request.
+  in the pull request. On Windows or a Mac, run `python tools/ci.py`. It
+  fails when it can't find your disc's files, Go or another tool it checks
+  with; `python tools/ci.py --allow-missing` goes on without them. Say in
+  the pull request what it left out, and I run those checks myself
+  ([docs/build.md](docs/build.md), "Contributing").
 - **Keep the names of AI tools out** of code, comments and commit
   messages: the guard refuses them. Using such tools is fine; the README
   says the project was built with them.

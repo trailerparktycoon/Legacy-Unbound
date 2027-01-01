@@ -37,6 +37,10 @@ FROM, FRAMES = 850, 1100
 # Half the game's frame is 17 ms; either gap's median outside this fails.
 # Before the fix: 5 and 29 ms (the S23), 2 and 32 (a Mac, vsync off).
 LOW, HIGH = 11000, 23000
+# Windows: the game at normal priority even under a CI runner's below normal
+# run (ci_runner.py's RUN). It sleeps between frames and is timed: below
+# normal on a busy PC it woke late (90% of the gaps up to 50 ms, not 18).
+NORMAL_PRIORITY_CLASS = 0x00000020 if os.name == "nt" else 0
 
 
 def gaps(path, start=FROM):
@@ -87,7 +91,7 @@ def run(exe, disc, work):
              "GDL_NO_DAMAGE": "1", "GDL_FRAME_STATS": "2"}
     if sys.platform == "darwin":
         extra["SDL_VIDEODRIVER"] = "cocoa"  # GL needs a window: GDL_HEADLESS's hidden one
-    rc = gamecheck.run_here(exe, disc, work, PAD, FRAMES, extra)
+    rc = gamecheck.run_here(exe, disc, work, PAD, FRAMES, extra, flags=NORMAL_PRIORITY_CLASS)
     if rc is None:
         return "the run hung"
     if rc != 0:

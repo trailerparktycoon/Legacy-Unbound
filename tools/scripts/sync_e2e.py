@@ -10,15 +10,18 @@ raised), or with --mock runs tools/scripts/mock_report_server.py instead
 (no Go: the Mac; the same steps against both keep the mock honest), and
 plays three devices with their own user folders through
 `gdl-launcher --cli saves`: a one-off code (upload, download, delete),
-then a sync key (turn on, pair, push, pull, both sides changed with each
-choice, a key typed by hand, turn off). Each time saves are replaced the
-set they replace must be in <user>/backups first: the backup the run
-names holds exactly the saves the device had, and with no way to write a
-backup the device's saves stay as they were. Made-up characters only: no game
+then a sync key (turn on, pair, push, pull, devices updated from 0.9.8,
+both sides changed with each choice, a key typed by hand, turn off). The
+characters have as many crystals as a world asks for (250) and Medium
+vibration, and arrive byte for byte. Each time saves are replaced the set
+they replace must be in <user>/backups first: the backup the run names
+holds exactly the saves the device had, and with no way to write a backup
+the device's saves stay as they were. Made-up characters only: no game
 files. Prints PASS or the first step that failed. Needs no network
 beyond 127.0.0.1.
 """
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -44,17 +47,37 @@ def body(name, cls, exp, gold=100):
     b = bytearray(SIZE)
     b[0:len(name)] = name.encode()
     struct.pack_into("<h", b, 8, cls)
+    b[0xB] = 0xFF  # its first save
     struct.pack_into("<i", b, 0x10 + cls * 0x18, exp)
+    struct.pack_into("<9h", b, 0x350 + cls * 0x254 + 0x1E, *[250] * 9)
     struct.pack_into("<i", b, 0x350 + cls * 0x254 + 0x30, gold)
+    b[0x2971] = 2
     return bytes(b)
 
 
+def cut(b):
+    """A record as 0.9.6 to 0.9.8 sent and took it: eight of each class's
+    nine crystal counts at most 99, vibration at most Low, no first save."""
+    b = bytearray(b)
+    b[0xB] = min(b[0xB], 1)
+    for cls in range(16):
+        at = 0x350 + cls * 0x254 + 0x1E
+        struct.pack_into("<8h", b, at, *[min(n, 99) for n in struct.unpack_from("<8h", b, at)])
+    b[0x2971] = min(b[0x2971], 1)
+    return bytes(b)
+
+
+def record(c):
+    """A character as (name, class, exp), or its record as it is."""
+    return c if isinstance(c, bytes) else body(*c)
+
+
 def lus(path, chars):
-    """chars: {slot: (name, class, exp)}."""
+    """chars: {slot: character}."""
     times = [0] * 8
     recs = b""
     for slot in sorted(chars):
-        bd = body(*chars[slot])
+        bd = record(chars[slot])
         times[slot] = 1797000000 + slot
         recs += b"GDLC" + struct.pack("<HBBII", 1, 0, slot, SIZE, fnv(bd)) + bd
     rest = bytes(32) + struct.pack("<8Q", *times) + recs
@@ -176,6 +199,16 @@ def run(launcher, tmp, url):
         if hashof(x) != hashof(y):
             raise Fail("%s: %s and %s hold different saves" % (what, x, y))
 
+    def xsv(d, slot):
+        return os.path.join(dev[d], "U", "0000000000%02X" % (0x30 + slot), "Game.xsv")
+
+    def holds(d, chars, what):
+        """d's save files hold these characters, byte for byte."""
+        for slot, c in chars.items():
+            with open(xsv(d, slot), "rb") as f:
+                if f.read()[20:] != record(c):
+                    raise Fail("%s: %s's slot %d isn't the save that was sent" % (what, d, slot))
+
     def backed_up(d, out, want, what):
         """The backup the run names is in d's backups and holds the saves
         hashed want: read into an empty device z."""
@@ -191,7 +224,9 @@ def run(launcher, tmp, url):
 
     SAME, PUSHED, TOOK, ASK, LATER, GONE = 0, 1, 2, 3, 4, 5
 
-    imp("a", {0: ("ARWEN", 1, 40000), 1: ("BRUNO", 2, 90000)})
+    first = {0: ("ARWEN", 1, 40000), 1: ("BRUNO", 2, 90000)}
+    imp("a", first)
+    holds("a", first, "import")
     imp("b", {2: ("CASS", 4, 1000)})
     if hashof("a") == hashof("b"):
         raise Fail("two different sets hash the same")
@@ -202,6 +237,7 @@ def run(launcher, tmp, url):
         raise Fail("code %r" % code)
     cli("b", "download", code.lower())
     same("a", "b", "download")
+    holds("b", first, "download")
     cli("a", "delete", code)
     cli("b", "download", code, want=3)
     print("sync_e2e: one-off code: upload, download, delete ok")
@@ -218,7 +254,8 @@ def run(launcher, tmp, url):
     print("sync_e2e: turn on, pair: ok")
 
     # Only A changed: A pushes at exit, B takes at start.
-    imp("a", {0: ("ARWEN", 1, 80000), 1: ("BRUNO", 2, 90000), 5: ("ELFIE", 6, 5)})
+    second = {0: ("ARWEN", 1, 80000), 1: ("BRUNO", 2, 90000), 5: ("ELFIE", 6, 5)}
+    imp("a", second)
     if result(cli("a", "push")) != PUSHED:
         raise Fail("push")
     hb = hashof("b")
@@ -227,9 +264,55 @@ def run(launcher, tmp, url):
         raise Fail("pull")
     backed_up("b", out, hb, "pull")
     same("a", "b", "pull")
+    holds("b", second, "pull")
     if result(cli("b", "sync")) != SAME:
         raise Fail("a second sync")
     print("sync_e2e: push, pull: ok")
+
+    # Both devices updated from 0.9.8, which cut the saves A sent: the server
+    # and B hold a cut copy, A's own files are still whole. That is no change
+    # on either: A sends the whole ones up once, and B, which synced once
+    # more before its update and cut them again, takes them.
+    def left_by_098(chars):
+        few = {s: cut(record(c)) for s, c in chars.items()}
+        imp("a", few)
+        if result(cli("a", "push")) != PUSHED or result(cli("b", "sync")) != TOOK:
+            raise Fail("from 0.9.8: the cut copy")
+        for slot, c in chars.items():
+            with open(xsv("a", slot), "wb") as f:
+                f.write(hashlib.sha1(record(c)).digest() + record(c))
+
+    whole = {0: ("ARWEN", 1, 85000), 5: ("ELFIE", 6, 5000)}
+    left_by_098(whole)
+    if result(cli("a", "sync")) != PUSHED:
+        raise Fail("from 0.9.8: A didn't send its whole saves up")
+    states = [os.path.join(dev[d], "sync-state.txt") for d in "ab"]
+    with open(states[0]) as f:
+        rev = re.search(r"^revision .*$", f.read(), re.M).group(0)
+    with open(states[1]) as f:
+        old = f.read()
+    with open(states[1], "w") as f:
+        f.write(re.sub(r"^revision .*$", rev, old, flags=re.M))
+    hb = hashof("b")
+    out = cli("b", "sync")
+    if result(out) != TOOK:
+        raise Fail("from 0.9.8: B kept its cut copy: %s" % out)
+    backed_up("b", out, hb, "from 0.9.8")
+    holds("b", whole, "from 0.9.8")
+    if result(cli("a", "sync")) != SAME or result(cli("b", "sync")) != SAME:
+        raise Fail("from 0.9.8: not settled")
+    # B played on before A's update: A takes B's saves, and isn't asked.
+    left_by_098({0: ("ARWEN", 1, 86000), 5: ("ELFIE", 6, 5000)})
+    imp("b", {0: ("ARWEN", 1, 87000), 5: ("ELFIE", 6, 5000)})
+    if result(cli("b", "push")) != PUSHED:
+        raise Fail("from 0.9.8: B's push")
+    ha = hashof("a")
+    out = cli("a", "sync")
+    if result(out) != TOOK:
+        raise Fail("from 0.9.8: A didn't take B's saves: %s" % out)
+    backed_up("a", out, ha, "from 0.9.8")
+    same("a", "b", "from 0.9.8")
+    print("sync_e2e: devices updated from 0.9.8: ok")
 
     # Both changed: B's exit push waits, B's start asks; B takes the server's.
     imp("a", {0: ("ARWEN", 1, 99999)})
@@ -254,7 +337,7 @@ def run(launcher, tmp, url):
     backed_up("b", out, hb, "keep the server's")
     same("a", "b", "keep the server's")
     # ... and this time keeps its own, which A then takes.
-    imp("a", {1: ("BRUNO", 2, 12345)})
+    imp("a", {0: ("ARWEN", 1, 100001), 1: ("BRUNO", 2, 12345)})
     imp("b", {4: ("FINN", 5, 6789)})
     cli("a", "push")
     ha = hashof("a")
@@ -282,6 +365,20 @@ def run(launcher, tmp, url):
         raise Fail("join with the key")
     same("a", "c", "join with the key")
     print("sync_e2e: key by hand: ok")
+
+    # Its folder lost and a new game begun: that never replaces the ones on
+    # the server without a question.
+    imp("c", {6: ("NEWBIE", 1, 5)})
+    if result(cli("c", "push")) != LATER:
+        raise Fail("new characters pushed over all the others")
+    if "none of the characters" not in cli("c", "sync", want=3):
+        raise Fail("the question doesn't say why")
+    if result(cli("a", "sync")) != SAME:
+        raise Fail("the server's saves changed without a choice")
+    if result(cli("c", "sync", "--keep", "server")) != TOOK:
+        raise Fail("the lost ones back")
+    same("a", "c", "the lost ones back")
+    print("sync_e2e: a new game after a lost folder: ok")
 
     # B turns sync off: the server's copy goes, A finds it gone.
     if result(cli("b", "sync-off")) != SAME:

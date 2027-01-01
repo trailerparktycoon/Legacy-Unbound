@@ -1,13 +1,7 @@
 # Release checklist
 
-What no machine checks for a release (docs/release.md has the rest:
-building, staging, then `tools/rc_check.py` on the PC and the Mac). Every
-release goes through all of it, hotfixes included.
-
-Some checks run lighter on every PR and in full only in the gate: CI on a
-PR starts the Android app cold 5 times; `rc_check.py` on the Mac starts the
-staged release APK 25 times (step h), for the rare start-up crash. Run the
-gate on the Mac with `--disc` so that part runs.
+What no machine checks for a release. Every release goes through all of it, hotfixes included.
+[release.md](release.md) has the rest: building, staging and `tools/rc_check.py`.
 
 ## Before the export: the docs
 
@@ -15,9 +9,11 @@ Every release reviews and updates the docs for everything it changes,
 before the public export, so the public tree carries them. Go through
 `git log --oneline v<previous>..HEAD` and for each change:
 
-- [ ] **README.md**: the version in the beta note, the feature and platform
-  sections, Known issues (limits this release removed go out) and
-  Troubleshooting.
+- [ ] **README.md**: the version in the beta note and Known issues, the
+  feature and platform sections, and Known issues (limits this release
+  removed go out).
+- [ ] **The player guides**: docs/multiplayer.md, docs/saves.md,
+  docs/troubleshooting.md (it names the version too), docs/privacy.md.
 - [ ] **The platform pages**: docs/android.md, docs/switch.md,
   docs/linux.md, docs/macos.md.
 - [ ] **The feature pages**: docs/pc-settings.md, docs/netplay.md,
@@ -71,10 +67,15 @@ online and on LAN with the previous one.>
 ## The device checks
 
 Tick each one on the staged release before publishing the draft. One
-device each is enough.
+device each is enough, except on Android, where the AYN Odin 2 is always one
+of them.
 
-- [ ] **Android handheld (the RG552):** install over the last release
-  through the in-app updater, not adb; Home and back, and the power button
+- [ ] **AYN Odin 2 (`odin2`), required:** `rc_check.py --device odin2`, then every
+  Android line below. Also Home, then reopen from the icon: the picture, sound
+  and disc are still there; an invite link opens the room; a level at 60 fps
+  runs steadily with no flicker or black gaps.
+- [ ] **Android (the Odin 2, and the RG552 when it's awake):** install over the
+  last release through the in-app updater, not adb; Home and back, and the power button
   off and on: the picture comes back; a level plays with enemies attacking
   and hurting the player; Report a problem sends and shows its code;
   Android's Back goes back a page on the start screen's pages.
@@ -89,34 +90,27 @@ device each is enough.
 - [ ] **A lid or cover sleep (an Ayn-style handheld or a laptop), if one is
   at hand:** close it while playing, open it: the picture and sound come
   back.
-- [ ] **Optional, a glance at the contact sheet:** `rc_check.py --disc`
-  writes `build/rc-check/sheet-<version>-<machine>/index.html` on each
-  machine, with every screen of the short and long screen tours side by
-  side per platform (this machine, the Android APK on the Mac, and each
-  `--device`). Under each picture are the cells that differ from the first
-  column, in red. Look for a screen that is blank, black or missing its
-  words. It holds the game's pictures, so it stays on the machine: never
-  commit it, attach it or upload it.
+- [ ] **Optional, a glance at the contact sheet:**
+  `build/rc-check/sheet-<version>-<machine>/index.html` on each machine shows every screen on every
+  platform. Look for one that is blank, black or missing its words. It holds the game's pictures, so
+  never commit, attach or upload it.
 
 ## After publishing
 
-Every public Legacy-Unbound issue this release fixes and every outside pull
-request it brought in gets a reply, and is then closed. release.py's
-staging lists them, from the commit messages since the previous release
-(docs/release.md, "Issues and pull requests"), and drafts each reply in
-`build/release-replies/<version>/` (`issue-N.md`, `pr-N.md`;
-`tools/release_issues.py`, read-only: it never posts or closes anything).
+Every public issue this release fixes, and every outside pull request it brought in, gets a reply and is
+then closed. Staging drafts the replies in `build/release-replies/<version>/`
+([release.md](release.md), "Issues and pull requests"). It never posts or closes anything.
 
-- [ ] **Every point answered.** The draft starts with one line for each
-  point of the issue's body and of every comment (for a pull request, its
-  description, review comments and reviews too), each ending "TODO what I
-  did / why not". Replace each TODO with what was done to fix it, or why
-  not: explained, deferred with the reason, or moved to its own issue
-  (link it). The maintainer's own earlier comments aren't points; the
-  full thread is in the draft's collapsed reference section, which isn't
-  posted. release.py flags every draft that still has a TODO.
+- [ ] **Every point answered.** The draft has a line for each point of the issue and its comments, ending
+  "TODO what I did / why not". Replace each with what was done, or why not. release.py flags a draft that
+  still has a TODO.
 - [ ] **First person, the maintainer's voice:** "I", never "we" or "us".
 - [ ] **Links:** the release page (in the draft already) and the fixing
   commit on the public repository (the export commit that carries it).
 - [ ] **Post, then close:** post the part above the reference section on
   the issue or pull request, then close it.
+
+Every later version must load this one's saves and settings:
+
+- [ ] **Its saves for the check:** `python3 tools/scripts/old_saves.py make v<version>` on the Mac, and
+  land the file it writes ([old-saves.md](old-saves.md)).

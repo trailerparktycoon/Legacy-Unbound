@@ -24,14 +24,14 @@ never used (canon.c, load_table): a PE's CodeView PDB GUID (16 bytes, as
 stored) and age (4 bytes, little-endian); an ELF's GNU build-id note, which
 on the Switch elf2nro copies into gdl.nro's header.
 
-class: D the game's .data (gdld, gdl_data), B its .bss (gdlb, gdl_bss),
-F a function, R any other named data (read-only tables, the platform's
-globals), each with its link-time address (an RVA on PE). Keys are the
-symbol's name; a file-local symbol is "unit:name" (the unit is the object's
-base name without extension) and a function's static "unit:name@n", n
-counting that name's function statics in the unit in address order... as
-far as two compilers agree; the table's users report what they can't map.
-Lines are sorted by class, then key.
+class: D the game's .data (gdld, gdl_data), B its .bss (gdlb, gdl_bss) and
+the sound queue (SOUND_QUEUE), F a function, R any other named data
+(read-only tables, the platform's globals), each with its link-time address
+(an RVA on PE). Keys are the symbol's name; a file-local symbol is
+"unit:name" (the unit is the object's base name without extension) and a
+function's static "unit:name@n", n counting that name's function statics in
+the unit in address order... as far as two compilers agree; the table's users
+report what they can't map. Lines are sorted by class, then key.
 
   canon_syms.py pe <exe> <pdb> -o <table> [-n <names>]   MSVC (a /Zi build's PDB)
   canon_syms.py elf <elf> -o <table> [-n <names>]         gcc or clang, ELF
@@ -79,6 +79,12 @@ NOT_GAME = re.compile(r"^(?:"
                       r"|g_3dhal|view_flag|skiped_nodes|sort_objects|sort_object_count|MboxCounts|pbColorClamp"  # the renderer's: HAL, draw tree culling, draw sort, blit stats, the GS colour clamp (written, never read)
                       r"|AudioArgs|tbuf|lbl_00BED374"  # the sound driver's request words, sounds.c's name buffer, the stream part playing
                       r")$")
+
+# The other way round: the game's queue of sounds to play one after another.
+# Its unit is the sound side's (gamedata_sections.py), whose data an image
+# leaves out, but a level ends only once the queue has drained, so an image
+# carries it (netstate.c's audio_queue_state does the same for a snapshot).
+SOUND_QUEUE = ("audioQue", "audQuePos", "audQueEndtime")
 
 
 def plain_cpp(name):
@@ -551,6 +557,7 @@ def main():
     if not build:
         raise SystemExit("canon_syms: %s has no build id (link with --build-id)" % a.files[0])
     rows = [("R" if r[0] in "DB" and NOT_GAME.match(r[3]) else r[0],) + tuple(r[1:]) for r in rows]
+    rows = [("B" if r[0] == "R" and r[3] in SOUND_QUEUE else r[0],) + tuple(r[1:]) for r in rows]
     anchor = [r for r in rows if r[0] == "F" and r[3] == ANCHOR]
     if not anchor:
         raise SystemExit("canon_syms: %s not found" % ANCHOR)

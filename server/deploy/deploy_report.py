@@ -9,12 +9,14 @@ to the relay, with Caddy in front for HTTPS, and checks that it answers.
 It follows deploy_relay.py's rules for a live server: it refuses while the
 relay has rooms open (players would notice the VM busy), it rolls the report
 service back to the binary and units it replaced when the new one fails its
-health check, and it never restarts, stops or changes gdl-relay.
+health check, it puts Caddy's previous configuration back when Caddy doesn't
+answer with the new one, and it never restarts, stops or changes gdl-relay.
 
 Run deploy_relay.py first: this uses the venv it makes for the alerts. It
 builds server/report for linux/arm64 (--arch amd64 for an E2.1.Micro),
-looks up the topic gdl-relay-alerts with this machine's OCI config (the
-VM gets its OCID in /etc/gdl-report/topic, so it needs no permission to
+warns when this machine's Go is too old for security fixes
+(vmenv.GO_FIXED), looks up the topic gdl-relay-alerts with this machine's
+OCI config (the VM gets its OCID in /etc/gdl-report/topic, so it needs no permission to
 list topics), copies the binary, the units and timers, report_notify.py
 and the Caddyfile over SSH (vmenv.py), and the install step there:
 
@@ -22,10 +24,14 @@ and the Caddyfile over SSH (vmenv.py), and the install step there:
   script under /opt/gdl-online and the units under /etc/systemd;
 - writes /etc/gdl-report/config.json if there is none (it never replaces
   one: that file is the kill switch);
-- installs Caddy from its own apt repository (free, Apache 2.0) once, puts
-  the Caddyfile in /etc/caddy, opens TCP 80 and 443 in the VM's iptables;
-- (re)starts gdl-report and Caddy and starts the prune, cross-save prune and
-  notify timers. An existing config.json without "sync_enabled" means it
+- installs Caddy from its own apt repository (free, Apache 2.0), or upgrades
+  the one there, lets unattended-upgrades keep it up to date between deploys
+  (apt-gdl-online-caddy.conf), puts the Caddyfile in /etc/caddy and Caddy's
+  memory cap and sandbox (caddy-gdl-online.conf) over its unit, opens TCP 80
+  and 443 in the VM's iptables;
+- restarts gdl-report and Caddy (its admin API is off, so it takes a new
+  Caddyfile by a restart) and starts the prune, cross-save prune and notify
+  timers. An existing config.json without "sync_enabled" means it
   is on.
 
 Oracle's security list must let TCP 80 and 443 in too (README, "The report
@@ -46,7 +52,7 @@ import vmenv  # noqa: E402
 
 FILES = ["gdl-report.service", "gdl-report-prune.service", "gdl-report-prune.timer", "gdl-report-notify.service",
          "gdl-report-notify.timer", "gdl-report-sync-prune.service", "gdl-report-sync-prune.timer", "report_notify.py",
-         "Caddyfile"]
+         "Caddyfile", "caddy-gdl-online.conf", "apt-gdl-online-caddy.conf"]
 NAME = "legacy-unbound.duckdns.org"
 TOPIC = "gdl-relay-alerts"
 
@@ -68,12 +74,15 @@ echo "$out" | grep -o '[0-9][0-9]* rooms' | head -1 | cut -d' ' -f1
 # Runs on the VM with sudo, from the copy folder. Idempotent. The units and
 # binary it replaces are kept in $B until the new service passes its health
 # check; on a failure they go back (or, on a first install, the service is
-# stopped and disabled), and the script exits non-zero.
+# stopped and disabled), and the script exits non-zero. Caddy's part is the
+# same: its new Caddyfile must pass "caddy validate" before it replaces the
+# old one, and the old one goes back if Caddy doesn't answer with the new.
 INSTALL = r"""#!/bin/sh
 set -eu
 D=/tmp/gdl-report-deploy
 O=/opt/gdl-online
 B=/var/backups/gdl-report-deploy
+CD=/etc/systemd/system/caddy.service.d
 UNITS="gdl-report.service gdl-report-prune.service gdl-report-prune.timer gdl-report-notify.service gdl-report-notify.timer gdl-report-sync-prune.service gdl-report-sync-prune.timer"
 
 if [ ! -x "$O/oci-venv/bin/python" ]; then
@@ -98,6 +107,7 @@ rollback() {
         [ ! -e "$B/report_notify.py" ] || cp -p "$B/report_notify.py" "$O/report_notify.py"
         for u in $UNITS; do [ ! -e "$B/$u" ] || cp -p "$B/$u" "/etc/systemd/system/$u"; done
         systemctl daemon-reload
+        systemctl reset-failed gdl-report 2>/dev/null || true
         systemctl start gdl-report gdl-report-prune.timer gdl-report-notify.timer gdl-report-sync-prune.timer || true
         echo "report_install: the previous gdl-report is back" >&2
     else
@@ -105,6 +115,23 @@ rollback() {
         echo "report_install: first install: gdl-report is stopped and disabled" >&2
     fi
     exit 1
+}
+
+# Restarts Caddy and says if it serves: active, and any HTTP answer on port
+# 80 (the redirect to HTTPS), within 10 s. A restart, not a reload: a reload
+# goes through the admin API, which the Caddyfile turns off.
+caddy_up() {
+    # systemd refuses a sixth start in 10 seconds; count from here.
+    systemctl reset-failed caddy 2>/dev/null || true
+    systemctl restart caddy || return 1
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1/ || true)
+        if systemctl is-active -q caddy && [ "$code" != 000 ]; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
 }
 
 install -m 755 "$D/gdl-report" "$O/gdl-report.new"
@@ -134,20 +161,43 @@ done
 [ "$ok" = 1 ] || rollback
 
 if [ "${1:-}" != "--no-caddy" ]; then
+    export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
     if ! command -v caddy >/dev/null 2>&1; then
         echo "report_install: installing Caddy from its apt repository"
-        export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
         apt-get -qq update
-        apt-get -qq install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg >/dev/null
-        curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key |
-            gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-        curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt \
-            > /etc/apt/sources.list.d/caddy-stable.list
+        apt-get -qq install -y -o DPkg::Lock::Timeout=120 debian-keyring debian-archive-keyring \
+            apt-transport-https curl gnupg >/dev/null
+        # One step at a time (sh doesn't see a failure inside a pipe): a
+        # download that fails or is cut short, or a file that isn't a key or
+        # a source, stops here with nothing installed.
+        curl -1sSfL --retry 3 -o "$D/caddy.asc" https://dl.cloudsmith.io/public/caddy/stable/gpg.key
+        gpg --batch --yes --dearmor -o "$D/caddy.gpg" "$D/caddy.asc"
+        gpg --batch --show-keys --with-colons "$D/caddy.gpg" >"$D/caddy.keys"
+        grep -q '^pub:' "$D/caddy.keys"
+        curl -1sSfL --retry 3 -o "$D/caddy.list" https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt
+        grep -q '^deb .*signed-by=.*https://dl.cloudsmith.io/public/caddy/stable/' "$D/caddy.list"
+        install -m 644 "$D/caddy.gpg" /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+        install -m 644 "$D/caddy.list" /etc/apt/sources.list.d/caddy-stable.list
         apt-get -qq update
-        apt-get -qq install -y caddy >/dev/null
+        apt-get -qq install -y -o DPkg::Lock::Timeout=120 caddy >/dev/null
+    else
+        # The newest Caddy on every deploy; the VM installs its updates
+        # between deploys too (52gdl-online-caddy). Our Caddyfile stays. No
+        # network, or a failed upgrade, leaves the Caddy there is.
+        { apt-get -qq update && apt-get -qq install -y --only-upgrade -o DPkg::Lock::Timeout=120 \
+            -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold caddy >/dev/null; } ||
+            echo "report_install: Caddy was not upgraded (above); going on with the one there is" >&2
     fi
-    install -m 644 "$D/Caddyfile" /etc/caddy/Caddyfile
-    caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+    echo "report_install: Caddy $(caddy version | cut -d' ' -f1)"
+    install -m 644 "$D/apt-gdl-online-caddy.conf" /etc/apt/apt.conf.d/52gdl-online-caddy
+    # The new Caddyfile is tried where it was copied; the one in use stays
+    # until it passes.
+    if ! XDG_DATA_HOME="$D/caddy" XDG_CONFIG_HOME="$D/caddy" caddy validate \
+        --config "$D/Caddyfile" --adapter caddyfile >"$D/validate.log" 2>&1; then
+        tail -n 1 "$D/validate.log" >&2
+        echo "report_install: the new Caddyfile is not valid; Caddy goes on with the one it has" >&2
+        exit 1
+    fi
     # The image's own firewall rejects what it doesn't know: 80 and 443 go
     # in before its REJECT, once.
     for p in 80 443; do
@@ -158,9 +208,33 @@ if [ "${1:-}" != "--no-caddy" ]; then
     done
     netfilter-persistent save >/dev/null 2>&1 || true
     systemctl enable -q caddy
-    systemctl reload-or-restart caddy
+    [ ! -e /etc/caddy/Caddyfile ] || cp -p /etc/caddy/Caddyfile "$B/"
+    [ ! -e "$CD/60-gdl-online.conf" ] || cp -p "$CD/60-gdl-online.conf" "$B/"
+    install -m 644 "$D/Caddyfile" /etc/caddy/Caddyfile
+    install -d -m 755 "$CD"
+    install -m 644 "$D/caddy-gdl-online.conf" "$CD/60-gdl-online.conf"
+    systemctl daemon-reload
+    if ! caddy_up; then
+        echo "report_install: Caddy doesn't answer with the new configuration; putting the old one back" >&2
+        journalctl -u caddy -n 5 --no-pager -o cat >&2 || true
+        [ ! -e "$B/Caddyfile" ] || cp -p "$B/Caddyfile" /etc/caddy/Caddyfile
+        if [ -e "$B/60-gdl-online.conf" ]; then
+            cp -p "$B/60-gdl-online.conf" "$CD/60-gdl-online.conf"
+        else
+            rm -f "$CD/60-gdl-online.conf"
+        fi
+        systemctl daemon-reload
+        if caddy_up; then
+            echo "report_install: Caddy is back with the previous configuration" >&2
+        else
+            echo "report_install: Caddy doesn't answer with the previous configuration either" >&2
+        fi
+        exit 1
+    fi
 fi
 rm -rf "$D"
+[ ! -e /run/reboot-required ] ||
+    echo "report_install: the VM's updates need a restart (sudo reboot, when no one is playing)"
 sleep 1
 systemctl is-active gdl-report
 """
@@ -220,8 +294,11 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         exe = os.path.join(tmp, "gdl-report")
         env = dict(os.environ, GOOS="linux", GOARCH=a.arch, CGO_ENABLED="0")
-        run(["go", "build", "-trimpath", "-o", exe, "."], "building gdl-report for linux/%s" % a.arch,
-            cwd=REPORT, env=env)
+        go = vmenv.go_version(REPORT)
+        if vmenv.go_warning(go):
+            print("deploy_report: WARNING: " + vmenv.go_warning(go), flush=True)
+        run(["go", "build", "-trimpath", "-o", exe, "."],
+            "building gdl-report for linux/%s with %s" % (a.arch, go or "go"), cwd=REPORT, env=env)
         extra = []
         for name, text in (("config.json", CONFIG), ("topic", (tid or "") + "\n"),
                            ("report_install.sh", INSTALL)):

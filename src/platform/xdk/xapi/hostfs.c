@@ -320,35 +320,11 @@ int gdl_host_copy(const char *from, const char *to)
     if (ferror(in))
         bad = 1;
     fclose(in);
-    gdl_host_sync(out);
     if (fclose(out) != 0)
         bad = 1;
     if (bad)
         remove(to);
     return bad ? -1 : 0;
-}
-
-void gdl_host_sync(FILE *f)
-{
-    if (!f || fflush(f) != 0)
-        return;
-#ifdef _WIN32
-    _commit(_fileno(f));
-#else
-    fsync(fileno(f));
-#endif
-}
-
-int gdl_host_commit(const char *tmp, const char *path, const char *bak)
-{
-    /* The Switch's SD card refuses a rename over an existing file
-     * (EEXIST), so each target is removed first. While path is missing
-     * between the two renames, bak holds the last whole save, and the
-     * file module takes it back on the next open. */
-    remove(bak);
-    if (gdl_host_is_file(path) && rename(path, bak) != 0)
-        return -1;
-    return rename(tmp, path);
 }
 
 int gdl_host_seek(FILE *f, int64_t pos)

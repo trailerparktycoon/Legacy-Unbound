@@ -25,7 +25,8 @@ void gdl_video_option_each_word(int i, void (*fn)(const char *word, void *ctx), 
 /* 1 if option i only takes effect when the game starts again. */
 int gdl_video_option_restart(int i);
 /* 1 if option i's choice differs from what the running game uses (a
- * restart-only option changed this run). */
+ * restart-only option changed this run, or HD Textures on with a pack
+ * imported since the game looked for one): a restart would apply it. */
 int gdl_video_option_pending(int i);
 /* The next (dir > 0) or previous choice for option i, wrapping, applied
  * at once where it can be. Resolution and Anti Aliasing skip choices above
@@ -38,13 +39,19 @@ void gdl_video_option_step(int i, int dir);
  * if there is no settings file to save them in. */
 void gdl_video_options_open(void);
 int gdl_video_options_close(void);
+/* Before the page starts the game again (src/game/gfx_restart.c): calls fn
+ * with the variable and the value of each choice made on it in this run
+ * that gdl.ini alone wouldn't give the next one, because the variable is
+ * set and wins, or because the file couldn't be written. */
+void gdl_video_options_next_run(void (*fn)(const char *env, const char *value));
 /* The renderer's back buffer, for the Resolution line's pixels: its width
  * at 1x (640, wider with widescreen on) and its scale; 0 before there is
  * one (src/platform/gl/gl_d3d.c sets them each frame). */
 extern int gdl_video_view_w, gdl_video_view_scale;
-/* 1 if there is an HD texture pack to turn on (gl_d3d.c sets it); NULL
- * is taken as yes. Without one HD Textures shows "No pack" and doesn't
- * step. */
+/* 1 if there is an HD texture pack to turn on (gl_d3d.c sets it), 2 if it
+ * came after the running game looked for one (Android's import), so only
+ * the next start uses it; NULL is taken as 1. Without one HD Textures shows
+ * "No pack" and doesn't step. */
 extern int (*gdl_video_hd_pack)(void);
 
 #ifdef __cplusplus

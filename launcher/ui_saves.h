@@ -57,6 +57,7 @@ enum { UI_SAVES_KEEP, UI_SAVES_CLOSE };
 
 typedef struct UiSaves {
     int step;
+    int drawn;          /* the step last drawn, -1 none: only a page that shows takes presses */
     int sel;            /* the menu's item */
     int restoring;      /* the pick: backups, not files to import */
     int switch_buttons;
@@ -104,7 +105,8 @@ void ui_saves_close(UiSaves *s);
 /* Opens on the ask page for a sync the start screen ran that found both
  * devices changed (r->result SAVES_SYNC_ASK); r's saves move into s. */
 void ui_saves_open_ask(UiSaves *s, const char *user, const GdlSaveIo *io, SavesSync *r);
-/* Presses since the last call. */
+/* Presses since the last call. Until the page is drawn they are for the one
+ * before it and do nothing, but Back stops a request or closes the menu. */
 int ui_saves_input(UiSaves *s, unsigned buttons);
 /* A key typed (a letter or digit, '\b' to rub out): the entry page's. */
 void ui_saves_type(UiSaves *s, int c);

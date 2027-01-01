@@ -32,6 +32,7 @@
 #include "gdl_net.h"
 #include "gdl_pad_layout.h"
 #include "menu_fit.h"
+#include "prefs_save.h"
 
 #define GDL_BTN_ARG 80  /* the Buttons entry; its lines are 81 on */
 #define GDL_BTN_MODE 41 /* the Buttons page's mode */
@@ -265,6 +266,31 @@ void gdl_btn_menu_install(void)
     }
 }
 
+/* Rollback (netstate.c): the page's cursor, closing and scroll, as the
+ * Graphics page's (gdl_gfx_menu_sim_state), and where the list stands. */
+size_t gdl_btn_menu_sim_state(void *buf, size_t cap, int restore)
+{
+    char *live = (char *)&gdl_btn_options + offsetof(OPTMENU, active), *p = (char *)buf;
+    size_t len = sizeof(OPTMENU) - offsetof(OPTMENU, active);
+    int list[5] = {player, top, last_choice, note, note_frames};
+
+    if (cap < len + sizeof list)
+        return 0;
+    if (restore) {
+        memcpy(live, p, len);
+        memcpy(list, p + len, sizeof list);
+        player = list[0];
+        top = list[1];
+        last_choice = list[2];
+        note = list[3];
+        note_frames = list[4];
+    } else {
+        memcpy(p, live, len);
+        memcpy(p + len, list, sizeof list);
+    }
+    return len + sizeof list;
+}
+
 /* DoOptions, before it starts the page for the player whose Controls menu
  * it came from: a keyboard column needs the page a little smaller and
  * further left to fit the scroll, and long key names smaller again. */
@@ -353,9 +379,12 @@ void gdl_btn_menu_do(OPTMENU *menu, int res)
         scroll(menu);
         compose();
     } else if (res > GDL_BTN_ARG && res <= GDL_BTN_ARG + VISIBLE && line == rows) {
-        /* Only what this console shows: fine in a LAN game too. */
-        pictures_step();
-        AudioCursorH();
+        /* Only what a console shows: fine in a LAN game too, on the
+         * console of the player whose menu it is. */
+        if (gdl_prefs_mine(menu->pidx)) {
+            pictures_step();
+            AudioCursorH();
+        }
         compose();
     } else if (res > GDL_BTN_ARG && res <= GDL_BTN_ARG + VISIBLE) {
         if (gdl_net_active()) {

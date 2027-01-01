@@ -51,6 +51,7 @@ typedef struct GdlReport {
      * when not known). Filled by gdl_report_init from the environment. */
     char home[512];
     char user[128];
+    char home8[1024], user8[256]; /* Windows: the same in UTF-8, "" when no different */
 } GdlReport;
 
 /* ---- what goes in ---- */
@@ -88,7 +89,8 @@ int gdl_report_collect(GdlReport *r, const char *const *dirs);
 
 /* The description the player typed: at most GDL_REPORT_DESC_MAX
  * characters, cut at a character; control characters other than new lines
- * and tabs dropped, and not redacted (the player wrote it). */
+ * and tabs dropped, and secrets hidden (gdl_report_hide). The home folder
+ * and the name stay: the player wrote it. */
 void gdl_report_set_description(GdlReport *r, const char *text);
 
 /* Each file's name and size, for the confirm screen. */
@@ -97,6 +99,14 @@ const char *gdl_report_file_name(const GdlReport *r, int i);
 size_t gdl_report_file_size(const GdlReport *r, int i);
 
 /* ---- redaction ---- */
+
+/* s with every secret replaced by <hidden>, and no zero bytes, malloc'd:
+ * the sync key (gdl.ini's [sync] key wherever it stands, GDL_SYNC_KEY, 20
+ * symbols on their own or in fives), a pairing or download code (XXXX-XXXX,
+ * and in an address, .../v1/key|pair|sync/...), a name and password in an
+ * address, and a GitHub token. Whoever has a sync key can read and replace
+ * the player's saves. NULL when out of memory. */
+char *gdl_report_hide(const char *s, size_t n, size_t *out_n);
 
 /* s with every home (either slash, any case on Windows and macOS) and
  * every whole-word user (not inside a longer word, number or address)

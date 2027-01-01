@@ -37,6 +37,9 @@ static const uint64_t partition_bases[] = {
 };
 
 #define MAX_DIR_BYTES (64u << 20)
+/* gdl_xiso_whole's bounds: the game's disc has 2,479 files. */
+#define MAX_DIRS 4096
+#define MAX_ENTRIES 65536
 
 static uint32_t rd32(const uint8_t *p)
 {
@@ -46,6 +49,26 @@ static uint32_t rd32(const uint8_t *p)
 static uint16_t rd16(const uint8_t *p)
 {
     return (uint16_t)(p[0] | p[1] << 8);
+}
+
+/* The image's length, or UINT64_MAX where the system can't say. */
+static uint64_t image_size(FILE *f)
+{
+#ifdef _MSC_VER
+    int64_t n = _fseeki64(f, 0, SEEK_END) == 0 ? _ftelli64(f) : -1;
+#else
+    int64_t n = fseeko(f, 0, SEEK_END) == 0 ? (int64_t)ftello(f) : -1;
+#endif
+    return n < 0 ? UINT64_MAX : (uint64_t)n;
+}
+
+/* 1 when size bytes from sector on are in the image. Not in an image that
+ * is cut short, or with an entry that is damaged. */
+static int inside(const GdlXiso *iso, uint32_t sector, uint32_t size)
+{
+    uint64_t at = iso->base + (uint64_t)sector * GDL_XISO_SECTOR;
+
+    return at <= iso->size && size <= iso->size - at;
 }
 
 static int read_at(GdlXiso *iso, uint64_t pos, void *buf, size_t n)
@@ -121,6 +144,7 @@ int gdl_xiso_open(GdlXiso *iso, const char *path)
     iso->fp = gdl_xiso_fopen(path);
     if (!iso->fp)
         return -1;
+    iso->size = image_size(iso->fp);
     for (size_t i = 0; i < sizeof(partition_bases) / sizeof(partition_bases[0]); i++) {
         iso->base = partition_bases[i];
         if (read_at(iso, iso->base + 32u * GDL_XISO_SECTOR, vd, sizeof(vd)) != 0)
@@ -242,7 +266,7 @@ int gdl_xiso_lookup(GdlXiso *iso, const char *path, GdlXisoEntry *out)
             continue;
         }
         if (!(cur.attributes & GDL_XISO_ATTR_DIRECTORY) || cur.size == 0 ||
-            cur.size > MAX_DIR_BYTES)
+            cur.size > MAX_DIR_BYTES || !inside(iso, cur.sector, cur.size))
             return -1;
         table = malloc(cur.size);
         if (!table)
@@ -264,8 +288,8 @@ int gdl_xiso_lookup(GdlXiso *iso, const char *path, GdlXisoEntry *out)
 int gdl_xiso_list(GdlXiso *iso, const GdlXisoEntry *dir,
                   int (*fn)(const char *name, const GdlXisoEntry *e, void *ctx), void *ctx)
 {
-    uint8_t *table;
-    uint32_t *stack, off, steps = 0, limit;
+    uint8_t *table, *seen;
+    uint32_t *stack, off, limit;
     int top = 0, stop = 0;
     const uint8_t *e;
 
@@ -273,23 +297,28 @@ int gdl_xiso_list(GdlXiso *iso, const GdlXisoEntry *dir,
         return -1;
     if (dir->size == 0)
         return 0;
-    table = malloc(dir->size);
+    if (!inside(iso, dir->sector, dir->size))
+        return -1;
     limit = dir->size / 4 + 1;
+    table = malloc(dir->size);
     stack = malloc(sizeof(uint32_t) * (size_t)limit);
-    if (!table || !stack ||
+    seen = calloc(limit / 8 + 1, 1); /* by entry, so a damaged tree that loops ends */
+    if (!table || !stack || !seen ||
         read_at(iso, iso->base + (uint64_t)dir->sector * GDL_XISO_SECTOR, table, dir->size) != 0) {
         free(table);
         free(stack);
+        free(seen);
         return -1;
     }
     stack[top++] = 0;
-    while (top > 0 && !stop && steps++ < limit) {
+    while (top > 0 && !stop) {
         char name[256];
         GdlXisoEntry ent;
         uint16_t l, r;
         off = stack[--top];
-        if (!(e = entry_at(table, dir->size, off)))
+        if (!(e = entry_at(table, dir->size, off)) || (seen[off / 32] >> (off / 4 % 8) & 1))
             continue;
+        seen[off / 32] |= (uint8_t)(1u << (off / 4 % 8));
         memcpy(name, e + 14, e[13]);
         name[e[13]] = 0;
         ent.sector = rd32(e + 4);
@@ -306,12 +335,76 @@ int gdl_xiso_list(GdlXiso *iso, const GdlXisoEntry *dir,
     }
     free(table);
     free(stack);
+    free(seen);
     return 0;
+}
+
+/* gdl_xiso_whole: the folders still to read, and what was seen. */
+typedef struct Whole {
+    const GdlXiso *iso;
+    GdlXisoEntry *dirs;
+    int ndirs, cap, entries, cut, bad;
+} Whole;
+
+static int whole_visit(const char *name, const GdlXisoEntry *e, void *ctx)
+{
+    Whole *w = ctx;
+    int i;
+
+    (void)name;
+    if (++w->entries > MAX_ENTRIES) {
+        w->bad = 1;
+        return 1;
+    }
+    if (e->size == 0)
+        return 0; /* an empty file's sector can be anything */
+    if (!inside(w->iso, e->sector, e->size)) {
+        w->cut = 1;
+        return 1;
+    }
+    if (!(e->attributes & GDL_XISO_ATTR_DIRECTORY))
+        return 0;
+    for (i = 0; i < w->ndirs; i++)
+        if (w->dirs[i].sector == e->sector)
+            return 0; /* again, or a folder inside itself */
+    if (w->ndirs == w->cap) {
+        int cap = w->cap ? w->cap * 2 : 256;
+        GdlXisoEntry *d = cap <= MAX_DIRS ? realloc(w->dirs, (size_t)cap * sizeof(*d)) : NULL;
+        if (!d) {
+            w->bad = 1;
+            return 1;
+        }
+        w->dirs = d;
+        w->cap = cap;
+    }
+    w->dirs[w->ndirs++] = *e;
+    return 0;
+}
+
+int gdl_xiso_whole(GdlXiso *iso)
+{
+    Whole w;
+    GdlXisoEntry d;
+    int i;
+
+    memset(&w, 0, sizeof(w));
+    w.iso = iso;
+    d.sector = iso->root_sector;
+    d.size = iso->root_size;
+    d.attributes = GDL_XISO_ATTR_DIRECTORY;
+    whole_visit("", &d, &w);
+    for (i = 0; i < w.ndirs && !w.cut && !w.bad; i++) {
+        d = w.dirs[i];
+        if (gdl_xiso_list(iso, &d, whole_visit, &w) != 0)
+            w.bad = 1;
+    }
+    free(w.dirs);
+    return w.cut ? GDL_XISO_CUT : w.bad ? GDL_XISO_DAMAGED : GDL_XISO_WHOLE;
 }
 
 int gdl_xiso_read(GdlXiso *iso, const GdlXisoEntry *file, uint64_t pos, void *buf, size_t n)
 {
-    if (pos > file->size || n > file->size - pos)
+    if (pos > file->size || n > file->size - pos || !inside(iso, file->sector, file->size))
         return -1;
     return read_at(iso, iso->base + (uint64_t)file->sector * GDL_XISO_SECTOR + pos, buf, n);
 }

@@ -1,17 +1,21 @@
 /* The game's start screen (src/game/net_screen.c): Play, or a LAN game to
  * host or join, and the lobby while the consoles gather. Drawn in the
- * launcher's look, in software, on a 960 x 540 canvas. */
+ * launcher's look, in software, on a 960 x 540 layout at any scale. */
 #ifndef UI_NET_HEADER
 #define UI_NET_HEADER
 
+#include "gdl_controls_help.h"
 #include "ui_draw.h"
 
 #define UI_NET_W 960.0f
 #define UI_NET_H 540.0f
 
-enum { UI_NET_MENU, UI_NET_LOBBY, UI_NET_DESYNC, UI_NET_ENDED, UI_NET_UPDATE, UI_NET_CODE, UI_NET_REFUSED, UI_NET_FIND };
+enum { UI_NET_MENU, UI_NET_LOBBY, UI_NET_DESYNC, UI_NET_ENDED, UI_NET_UPDATE, UI_NET_CODE, UI_NET_REFUSED, UI_NET_FIND,
+       UI_NET_CONTROLS };
+/* The menu's items. New ones go last: scripts count the presses down to an
+ * item (tools/scripts/screentour_long_saves_script.txt). */
 enum { UI_NET_PLAY, UI_NET_HOST, UI_NET_JOIN, UI_NET_HOST_ONLINE, UI_NET_JOIN_ONLINE, UI_NET_FIND_ONLINE, UI_NET_SAVES,
-       UI_NET_ITEMS };
+       UI_NET_DISC, UI_NET_SHOW_CONTROLS, UI_NET_ITEMS };
 /* The host's room settings panel's rows (ui_net_room_rows). */
 enum { UI_NET_ROW_WHO, UI_NET_ROW_PLAYERS, UI_NET_ROW_NEW, UI_NET_ROW_DIFFICULTY, UI_NET_ROW_SHOTS, UI_NET_ROW_NAME,
        UI_NET_ROW_DETAILS, UI_NET_ROW_BEST, UI_NET_ROWS };
@@ -24,6 +28,12 @@ typedef struct UiNetGame {
     int players, max_players, in_game, locked, difficulty, mp_mode;
     int ping_ms; /* about the round trip to its host, 0 unknown (GdlNetListed's) */
 } UiNetGame;
+/* What the invite panel's button does with the link here (UiNet.invite_how):
+ * nothing (the Switch: no clipboard, only the QR code), copies it, or opens
+ * Android's share menu (its other button copies). */
+enum { UI_NET_INVITE_SHOW, UI_NET_INVITE_COPY, UI_NET_INVITE_SHARE };
+/* An invite link's QR code: 33 modules a side for the build's own link. */
+#define UI_NET_QR_MAX 57
 /* UI_NET_UPDATE's steps (docs/updater.md). */
 enum { UI_NET_UPD_ASK, UI_NET_UPD_DOWNLOADING, UI_NET_UPD_FAILED, UI_NET_UPD_RESTART, UI_NET_UPD_NOTIFY };
 
@@ -58,10 +68,20 @@ typedef struct UiNet {
      * lists its links to the others. mesh 0: none to show. */
     int mesh;
     int mesh_ping[4][4];
+    int again;           /* a joiner whose host left while it was joining: it asks again by itself */
     int sel_player;      /* the host: the joiner card picked (1-3), -1 none */
     int kick_confirm;    /* the host: asking whether to remove this player number (2-4), 0 not */
-    int copy_hint;       /* the PC's online host: Ctrl+C copies the room code */
+    int copy_hint;       /* the online host with a keyboard: Ctrl+C copies the room code */
     int copy_link;       /* ... as an invite link (the build's own server, include/gdl_invite.h) */
+    /* The online host's invite panel (the right shoulder button): whether
+     * there is one here (the footer's hint), open, what its button does
+     * (UI_NET_INVITE_*), the link ("" on another server: the code alone)
+     * and its QR code, qr_size modules a side (0 none). */
+    int invite_hint, invite_open, invite_how;
+    char invite_link[96];
+    int qr_size;
+    unsigned char qr[UI_NET_QR_MAX * UI_NET_QR_MAX];
+    int paste_hint;      /* Join online: the pad's Y pastes a code or link */
     const char *toast;   /* a short note over the lobby ("Room code copied"), or NULL */
     const char *server;
     char code[8];
@@ -107,11 +127,25 @@ typedef struct UiNet {
     const char *find_note;
     /* The menu: show the X button's "Report a problem" (docs/report.md). */
     int report_hint;
+    /* The menu: no controller yet where the game can't be played without
+     * one (Android), so it asks for one. */
+    int no_pad;
+    /* UI_NET_CONTROLS: the lines (gdl_controls_help). controls_play: the
+     * page came up by itself before the first Play, and OK goes on into the
+     * game. key_ok and key_back: the keyboard's keys for the page itself,
+     * NULL with a controller. */
+    const GdlControlsHelp *controls;
+    int controls_n, controls_play;
+    const char *key_ok, *key_back;
 } UiNet;
 
 /* The settings panel's rows for this lobby, in order: n of them into rows
  * (UI_NET_ROWS at most). The listing and the name are online only. */
 int ui_net_room_rows(const UiNet *s, int *rows);
+
+/* The invite panel's link and QR code for this room: link "" where there is
+ * no invite page (the code alone). Made once a link. */
+void ui_net_invite(UiNet *s, const char *link);
 
 void ui_net_draw(UiCanvas *c, const UiNet *s);
 /* How far the update page's notes scroll (0 when they fit). */

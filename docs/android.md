@@ -1,133 +1,38 @@
 # Android
 
-The game build that `gdl.nro`, pc64's `gdl.exe`, Linux's and the Mac's
-`gdl` are (docs/pc64.md, docs/linux.md, docs/macos.md), for arm64 Android:
-the same decomp C units, stubs, data fill and forwarders, over the SDL2
-platform layer with OpenGL ES 3.2, as `libmain.so` in an APK. Controller
-first; touch controls aren't there yet.
+The Android build is the same game build as the other platforms
+([pc64.md](pc64.md)), for arm64, drawing with OpenGL ES 3.2. It is
+`libmain.so` in an APK. The game is played with a controller.
 
 | | |
 | --- | --- |
 | Package | `org.legacyunbound.game` |
-| ABI | arm64-v8a only |
-| Android | 7.0 (API 24) or newer, OpenGL ES 3.2 (`glEsVersion 0x00030002`) |
-| APK | about 6.4 MB (debug, `libmain.so` 4.8 MB, `libSDL2.so` 1.4 MB) |
-| SDL2 | release-2.32.10, `libSDL2.so`, its own `SDLActivity` Java |
-| Pages | linked for 16 KB pages (`-z max-page-size=16384`), loads on 4 KB ones |
-| Signing | the release key for releases (below), Gradle's debug key otherwise |
+| Needs | arm64, Android 7.0 (API 24) or newer, OpenGL ES 3.2 |
+| SDL2 | release-2.32.10, with its own `SDLActivity` Java |
+| Memory pages | linked for 16 KB, and loads on 4 KB |
+| Signing | the release key for releases, Gradle's debug key otherwise |
 
-Every Android path is behind `GDL_ANDROID` in CMake (set when the NDK's
-toolchain file sets `ANDROID`), `--toolchain android` in
-`switch_stubs.py`, or `__ANDROID__` and `GDL_GLES` in C; the Windows,
-Switch, Linux and Mac builds are unchanged.
+Android-only code is behind `GDL_ANDROID` in CMake, `--toolchain android` in
+`switch_stubs.py`, or `__ANDROID__` and `GDL_GLES` in C.
+
+- [Build](#build), [release builds](#release-builds) and [test runs](#test-runs)
+- [The disc and the files](#the-disc-and-the-files) and
+  [crashes](#run-files-and-crashes)
+- [Invite links](#invite-links)
+- [Phones and handhelds](#phones-and-handhelds) and [controllers](#controllers)
+- [Renderer](#renderer-opengl-es-32) and [the RG552](#on-an-anbernic-rg552)
+- [CI](#ci)
 
 ## Not yet on Android
 
-- Touch controls.
-- Getting exported saves (`.lus`) off the device: they stay in the app's
-  internal folder ([cross-save.md](cross-save.md)). Upload saves and Sync work.
-
-## Release builds
-
-`android.py build --release --version 1.2.3` builds the players' APK,
-`app-release.apk`: `versionName` 1.2.3, `versionCode` 10203 (each release
-installs over the one before), `GDL_VERSION` in `libmain.so`, and signed
-with the release key, or refused. The key is outside every repository:
-`GDL_ANDROID_KEYSTORE` names the keystore and
-`GDL_ANDROID_KEYSTORE_PASSWORD_FILE` a file holding only its password (alias
-`legacy-unbound`, RSA 4096, PKCS12). On the Mac they are
-`~/legacy-unbound-keys/android-release.jks` and `.password` beside it, both
-mode 600. Losing the key means a new app that can't update the old one:
-keep a backup of both files offline. Debug builds use Gradle's debug key.
-
-The APK carries the licence texts in `assets/licences/` (release.py's list,
-and SDL2's); FFmpeg's source goes in the release beside it. release.py
-checks the APK: its name, `libmain.so` of the version, arm64 only, the
-licence texts, no game file, and the data scan of `libmain.so`.
-
-## Updates and changing the disc
-
-The app updates itself from the releases (docs/updater.md, "Android"). Checked
-on the RG552 against `tools/update_mock_server.py` (debug builds 1.2.3 and
-1.2.4, the feed through `adb reverse`; debug builds allow plain HTTP to
-127.0.0.1 only, `src/debug`): the offer, the download through the feed's
-redirect, the SHA256SUMS check and Android's "allow installs from this app"
-prompt. The install itself waits on that setting, which is the player's to
-turn on.
-
-The game's own requests (Report a problem, sync codes: src/report) go
-through `NativeHttp.java`, Java's HttpURLConnection called from
-`update_http.c` over JNI, since the NDK has no HTTP client of its own. One
-call there is one request; the C follows a get's redirects and reads the
-body in pieces, so progress and cancel work as on the other builds.
-
-A long press on the app's icon has **Change game files** (shortcuts.xml),
-which asks again. A picked image then wins over a copied folder; a newly
-copied folder replaces the old one and forgets the image. The same menu has
-**Import HD textures** ([hd-textures.md](hd-textures.md), "Android").
-
-## Movies
-
-`build_ffmpeg.py --target android --ndk <NDK>` (CMake runs it the first
-time, with the NDK it builds with): the pinned LGPL release with the same
-decoders-only configure as the other targets, as shared libraries for API
-24 linked for 16 KB pages. configure's android target names them
-`libavcodec.so` and so on, unversioned, as Android loads them; they go
-beside `libmain.so` and into the APK's `lib/arm64-v8a` (about 1.9 MB). On
-the RG552 the Midway logo played with one picture dropped, 0.8 ms decoding
-and 1.3 ms converting a picture, sound and picture within 32 ms. A build
-tree configured before this has `GDL_FFMPEG=OFF` in its cache: delete
-`android/app/.cxx` once.
-
-## Run files and crashes
-
-In the app's internal files folder, with `gdl.ini` (`adb shell run-as
-org.legacyunbound.game ls files`): `gdl.log` (or `GDL_LOG`),
-`exit-state.txt` ("clean" at a normal exit), `missing.txt`, `fatal.txt`,
-and `crash-<UTC time>.txt` for a fatal signal on any thread
-(android_crash.c): the signal, the address, the registers, the frame
-records and the unwinder's call chain, each address as `gdl+0x<offset>` in
-`libmain.so`. `llvm-addr2line -f -C -e` the unstripped `libmain.so` in
-`android/app/build/intermediates/cxx/` names them (GDL_CRASH_TEST=N
-checked on the RG552: `gdl_platform_end_frame`, `GauntletMain`,
-`gdl_game_main`, `SDL_main`). Android's own handler runs after it, so
-the tombstone and the logcat backtrace are there as for any app.
-
-At exit, libc ran every library's static destructors while Android's own
-UI threads still ran, and one aborted on a mutex they had destroyed
-(`FORTIFY: pthread_mutex_lock called on a destroyed mutex`, SIGABRT in
-`hwuiTask0`), logged as a crash on every Quit. main.c's first exit handler
-now ends the process with `_exit` once the game's own handlers have run
-(its files written); the exit status isn't kept. That still lost about one
-exit in three when starting again after netplay: the destructors of
-libraries loaded after main started ran before it, while the pausing
-activity kept hwui's task threads busy. So every `exit` in libmain.so goes
-to main.c's `__wrap_exit` (`-Wl,--wrap=exit`), which runs only the exit
-handlers libmain.so registered (`__cxa_finalize` on its own DSO), the
-last of them that `_exit`.
-
-## Back to the start screen after netplay
-
-The game can't go back to its first frame in place, so after a netplay
-session it starts again (net_title.c, docs/netplay.md "Leaving"), as the
-PC starts a new gdl.exe. An app's process can't exec itself, so
-`GameActivity.startAgain` (called over JNI with every `GDL_` setting of
-the next run) starts `StartAgain`, an activity in a process of its own
-(`:again`), and the game exits as at a Quit. StartAgain waits for the
-game's process to end (5 s at most, then ends it), starts `DiscActivity`
-with the settings (the `envv` extra, a string array, since the values hold
-`;`), and ends its own process. DiscActivity opens the disc again, skips
-the update check, and starts the game in a new task (`CLEAR_TASK`), which
-sets them before SDL starts: `GDL_NET=off` (or the host's lobby again),
-`GDL_RESTARTED=1` (gdl.log goes on), the player's own user folder. The
-disc image's descriptor (`GDL_DISC_IMAGE=fd:N`) is the old process's, so
-it isn't passed on.
+- Touch controls in the game.
+- Copying exported saves (`.lus`) off the device. Upload saves and Sync work
+  ([cross-save.md](cross-save.md)).
 
 ## Build
 
-The Android SDK with platform-tools, NDK r27 or newer and
-`platforms;android-35`; JDK 17; CMake and Ninja on PATH (the host's, not
-the SDK's); Python with `capstone` for the generators.
+You need the Android SDK, NDK r27 or newer, JDK 17, CMake and Ninja on PATH, and
+Python with `capstone`. On a Mac:
 
 ```sh
 brew install --cask temurin@17 android-commandlinetools
@@ -140,73 +45,71 @@ avdmanager create avd -n gdl35 -k "system-images;android-35;google_apis;arm64-v8
 python3 tools/scripts/android.py build --python <venv>/bin/python3
 ```
 
-`android.py build` writes `android/local.properties`, fetches Gradle
-(pinned, SHA-256 checked) into `build/gradle` unless `gradle` is on PATH,
-and runs `assembleDebug` in `android/`. Gradle clones SDL2's pinned tag
-into `android/build/` once; CMake builds `libSDL2.so` from that checkout
-and Gradle compiles its Java, so the two always match. The APK is
-`android/app/build/outputs/apk/debug/app-debug.apk`.
+The APK is `android/app/build/outputs/apk/debug/app-debug.apk`.
 
-## Renderer: OpenGL ES 3.2 (3.0 and 3.1 where that's all there is)
+`android.py build` fetches a pinned Gradle unless one is on PATH. Gradle fetches
+SDL2's pinned tag, and builds its library and its Java from the same checkout.
 
-`GDL_GLES` (Android only) switches the desktop GL 3.3 core renderer to
-ES 3.2 at compile time. Every function and constant in `gdl_gl.h` exists
-in ES 3.2 with the same number, so the differences are few:
+**FFmpeg** is built the first time (`build_ffmpeg.py --target android`), as
+shared libraries that go in the APK. If an old build tree has no movies, delete
+`android/app/.cxx` once.
 
-- The context: ES 3.2 and 8-bit color (platform.c).
-- `glDepthRange` and `glClearDepth` take floats in ES (`glDepthRangef`,
-  `glClearDepthf`): the loader puts shims taking doubles in the table
-  (glload.c).
-- Shaders: `#version 320 es` and `highp` defaults for floats, ints and
-  samplers (d3d_shader.c); the generated GLSL is otherwise the same.
-- `glReadPixels`: ES only promises RGBA bytes, so the window read and
-  `GDL_SHOT` read RGBA and pack to RGB (gl.c, entry.c).
-- Below ES 3.2 (the emulator: ES 3.0 on a Mac's GPU, 3.1 with SwiftShader)
-  the context falls back to 3.0 and the shaders say `#version 300 es` or
-  `310 es`. `glDrawElementsBaseVertex` comes only from
-  `GL_OES/EXT_draw_elements_base_vertex` there, else the indices are
-  rebased on the CPU: EGL returns a pointer for any name, so the core
-  name "loaded" on ES 3.0 and drew nothing at all (a black screen with no
-  GL error). `GL_CLAMP_TO_BORDER` without the extension clamps to the edge.
-  The manifest still asks for ES 3.2; the fallback is for the emulator.
-- GL errors are logged at frame end, the first 20 (`gdl: GL error`).
-- Already handled at run time: no `GL_ARB_buffer_storage` (ES's is the EXT
-  one), so vertices stream through `glMapBufferRange` as on the Mac; BC7
-  falls back to the CPU decode where `GL_COMPRESSED_RGBA_BPTC_UNORM` is
-  refused; anisotropic filtering only with the extension.
+## Release builds
+
+```sh
+python3 tools/scripts/android.py build --release --version 1.2.3
+```
+
+This builds `app-release.apk` at version 1.2.3 (`versionCode` 10203, so each
+release installs over the one before). It refuses to build without the release
+key:
+
+- `GDL_ANDROID_KEYSTORE` names the keystore (alias `legacy-unbound`).
+- `GDL_ANDROID_KEYSTORE_PASSWORD_FILE` names a file that holds only its
+  password.
+
+On the Mac both are in `~/legacy-unbound-keys/`, outside every repository.
+**Keep an offline backup.** Without the key, no update can install over the app.
+
+The APK carries the licence texts. `release.py` checks its name, version and
+contents, that no game file is inside, and `libmain.so` for the game's data.
 
 ## The disc and the files
 
 | Where | What |
 | --- | --- |
-| `Android/data/org.legacyunbound.game/files/disc` (external) | the player's extracted disc, or `gdl.iso` beside it; adb can write here |
-| the app's internal files folder | `gdl.ini`, saves, generated data (SDL's pref path), the run files (`gdl.log`, `exit-state.txt`, ...): the game's working folder |
+| `Android/data/org.legacyunbound.game/files/disc` (external) | the extracted disc, or an image beside it. adb can write here |
+| the app's internal files folder | `gdl.ini`, saves and run files: the game's working folder |
 
-The app starts in DiscActivity, which looks for the game files there and
-otherwise asks for them with Android's own picker (a pad drives both: the
-D-pad moves, A picks):
+The app starts in `DiscActivity`. It looks for the game files there, or asks for
+them with Android's own picker:
 
-- **Disc image**: an `.iso` anywhere on the device, used where it is. The
-  app keeps Android's permission to it (`takePersistableUriPermission`)
-  and opens it at each start; it must be a file on the device (a cloud
-  folder's stream can't be read at random places) and an Xbox image (the
-  XDVDFS magic, checked before the game starts). The game reads it through
-  the descriptor: `GDL_DISC_IMAGE=fd:N`, each handle a `funopen` FILE of
-  its own reading with `pread` (xiso.c).
-- **Folder**: the extracted disc's folder, copied once into `disc/`
-  (through `disc.part`, so a copy cut short is never taken for the disc);
-  it must hold `default.xbe`.
+- **Disc image:** used where it is. The app keeps Android's permission to it. It
+  must be a file on the device, not in a cloud folder. The game reads it through
+  a descriptor (`GDL_DISC_IMAGE=fd:N`), which stays open until its process ends.
+- **Folder:** copied into `disc/` once. A copy that is cut short is never taken
+  for the disc.
 
-Files read out of an image go through temporary files (file.c's
-`temp_file`): in `TMPDIR`, the app's cache folder, since Android 9's
-`tmpfile()` only tries `/data/local/tmp`. That also fixed the button-word
-copies of the game's text files, which had silently failed.
+Either is checked before it replaces anything (`DiscCheck.java`): `default.xbe`
+must have the SHA-1 the game itself goes by. After a wrong pick, **Keep current**
+goes on with the files before.
 
-Checked on the RG552 with a test image and folder holding only
-`default.xbe`: both picked with the D-pad and A, the data filled from the
-image through its descriptor, the folder copied and found.
+**Choosing again:** **Game files** on the start screen, or a long press on the
+app's icon and **Change game files**. A picked image wins over a copied folder,
+and a newly copied folder replaces both. A game that is running keeps its files;
+new ones count from the next start. An image that can't be opened (its card is
+out) stays the choice, and the app asks or plays from the folder meanwhile. The
+icon's menu also has **Import HD textures** ([hd-textures.md](hd-textures.md),
+"Android").
 
-For development, adb is quicker:
+The start screen sends the app back to this question with `GDL_PICK_DISC`: `1`
+from its **Game files** line, `bad` for files it refused, `none` when it found
+none.
+
+Files read out of an image go through temporary files in the app's cache folder,
+because Android 9's `tmpfile()` doesn't work for an app.
+
+**For development,** adb is quicker:
 
 ```sh
 python3 tools/scripts/android.py install
@@ -214,29 +117,21 @@ python3 tools/scripts/android.py push-disc          # assets/disc, or --disc <fo
 adb shell run-as org.legacyunbound.game cat files/gdl.log
 ```
 
-push-disc sends the disc as one tar stream (gzip over a real device's
-link, none to an emulator) that the device's own tar unpacks, instead of
-some 2,500 adb pushes; it writes the disc's digest beside it
-(`disc.manifest`), and `--sync` skips a device that already has this disc.
-`android.py uninstall` removes the app with its data and disc (the tools
-that replace a build signed another way: rc_check, the CI emulator). An
-emulator takes the whole disc in a few seconds. Moving the disc out of the
-app's folder and back across an uninstall was tried and dropped: on
-Android 11 and later that move is a copy, which stopped half way on the
-emulator and left the game with no disc.
+`push-disc --sync` skips a device that already has this disc. `android.py
+uninstall` removes the app with its data and disc.
 
 ## Test runs
 
-The intent's `env` extra sets the game's settings before it starts, as
-environment variables do on the PC (GameActivity.java):
+The intent's `env` extra sets the game's settings, as environment variables do
+on a computer:
 
 ```sh
 adb shell am start -n org.legacyunbound.game/.GameActivity \
   --es env "GDL_FIXED_CLOCK=1;GDL_FRAMES=600"
 ```
 
-`android.py run` does that, waits for the game to stop and copies its run
-files back. The statehash check of docs/statehash.md:
+`android.py run` does that, waits for the game to stop and copies its files back.
+For example, the state hash check ([statehash.md](statehash.md)):
 
 ```sh
 python3 tools/scripts/android.py run --out build/android-run --push tools/scripts/lockstep_pad.txt \
@@ -246,97 +141,125 @@ python3 tools/scripts/android.py run --out build/android-run --push tools/script
 python3 tools/scripts/statehash_diff.py build/android-run/statehash.txt <pc64 run>/statehash.txt
 ```
 
+## Run files and crashes
+
+They are in the app's internal folder: `gdl.log`, `exit-state.txt`,
+`missing.txt`, `fatal.txt` and `crash-<UTC time>.txt`. List them with
+`adb shell run-as org.legacyunbound.game ls files`.
+
+A crash report (`android_crash.c`) gives each address as `gdl+0x<offset>` in
+`libmain.so`. Name it with the unstripped library in
+`android/app/build/intermediates/cxx/`:
+
+```sh
+llvm-addr2line -f -C -e <libmain.so> 0x<offset>
+```
+
+Android's own crash handler runs after it, so logcat has its report too.
+
+**Exit.** Android's threads still run while libc destroys what they use, which
+used to log a crash on Quit. So every `exit` in `libmain.so` goes to
+`__wrap_exit` in main.c. It runs only the game's own exit handlers, then ends
+the process with `_exit`. The exit status isn't kept.
+
+## Updates and network requests
+
+The app updates itself from the releases ([updater.md](updater.md), "Android").
+
+The NDK has no HTTP client, so the game's own requests (problem reports, save
+codes and sync) go through `NativeHttp.java`, called from `update_http.c`.
+
+## Back to the start screen after netplay
+
+After a netplay session the game starts again ([netplay.md](netplay.md),
+"Leaving"). An Android app can't replace its own process, so:
+
+1. `GameActivity.startAgain` starts `StartAgain`, an activity in a process of its
+   own, with the next run's settings. The game exits.
+2. `StartAgain` waits up to 5 seconds for the game's process to end.
+3. It starts `DiscActivity`, which opens the disc again and starts the game.
+
+**Restart now**, on the title screen's **Options > Graphics**
+([pc-settings.md](pc-settings.md)), starts the game again the same way.
+
+## Invite links
+
+`InviteActivity` opens `legacy-unbound://join/CODE`, the link behind an online
+room's invite page ([online.md](online.md), "Invite links").
+
+**Only the room's six letters go on.** Any web page can start a screen that has
+a `BROWSABLE` filter, with extras of its own. `DiscActivity` and `GameActivity`
+take settings from their extras for [test runs](#test-runs), so neither may ever
+have that filter. `InviteActivity` has it, reads the link's address only
+(`Invite.java`, the same rule as include/gdl_invite.h), and leaves the room with
+`GameActivity.offerInvite`: nothing of a link goes into an intent. The ctest
+`android_invite` checks all of that.
+
+| The app | What the link does |
+| --- | --- |
+| not running, or closed by Android in the background | starts it with `GDL_NET_INVITE=CODE`; the start screen opens **Join online** with the room filled in |
+| at the start screen's menu or **Join online** | the same: the start screen asks `GameActivity.takeInvite` four times a second |
+| in a game, a lobby or another page | nothing changes, and a box says that the game is busy |
+
+The player always chooses **Join**: a link only fills in the code.
+
+**Invite friends** in the host's lobby calls `GameActivity.shareInvite`, which
+opens Android's share menu with the link as text. SDL stops the game while another
+app is in front, so nothing reaches the server meanwhile, and it closes the room
+after two minutes (`RoomIdle` in server/relay.go). A friend who taps the link
+before the host is back waits in the lobby until then.
+
+To try a link:
+
+```sh
+adb shell am start -a android.intent.action.VIEW -c android.intent.category.BROWSABLE \
+  -d legacy-unbound://join/K7QX2M
+```
+
 ## Phones and handhelds
 
-Android handhelds (Anbernic, Retroid, AYN, Ayaneo) are first-class
-targets, not just phones.
-
-- Landscape only, fixed to the device's normal way up (the manifest's
-  `landscape`, `SDL_HINT_ORIENTATIONS` and `GameActivity.setOrientationBis`),
-  and the whole screen, immersive. Phones no longer flip when turned over,
-  on purpose: sensor landscape ignored rotation lock and turned the Ayn
-  Thor upside down.
-- Back is trapped (`SDL_HINT_ANDROID_TRAP_BACK_BUTTON`): many handhelds
-  send it for a pad's B too, and it would close the activity. The game
-  reads it as player 1's Back, the button Escape is on a keyboard (pad.c):
-  on every start-screen page it goes back as B and Escape do (on the top
-  menu, like them, it does nothing), and in the game it is Escape's
-  button. An on-screen keyboard takes the first Back itself. A Back sent
-  with a pad's A or B within 300 ms is that button's press alone
-  (`include/gdl_system_back.h`, shared with the report page).
-- No touchscreen required (`android.hardware.touchscreen`
-  `required=false`); the start screen and the game are driven by a pad.
-- Built-in pads reach the game through SDL's GameController, as on the
-  other builds; each one opened is logged (`gdl: pad: player N's
-  controller is ...`). Anbernic's `joy2touch` (its pad-to-touchscreen
-  mapper) shows up as a second pad that repeats the built-in one and was
-  listed first, taking player 1: it is skipped (pad.c).
-- Face buttons go by position, as on every platform: the bottom one is
-  the Xbox's A, the right B, the left X, the top Y, whatever the letters.
-  Pads that report by letter are put right, and the button pictures follow
-  the letters on the pad: see "Controllers" below.
-- Screen shapes: `[video] aspect = auto` draws at the screen's own shape
-  (up to 32:9) and letterboxes the rest, as in a window on the PC. On the
-  emulator with `adb shell wm size`:
-
-| Screen | Shape | Drawn | Internal |
-| --- | --- | --- | --- |
-| 640x480 | 4:3 | 640x480 | 1x |
-| 1024x768 | 4:3 | 640x480 | 2x |
-| 2160x1440 | 3:2 | 720x480 | 3x |
-| 1920x1152 (RG552) | 5:3 | 800x480 | 3x |
-| 1920x1080 | 16:9 | 852x480 | 3x |
-| 2400x1080 (phone) | 20:9 | 1064x480 | 3x |
-
-The game's own 2D screens (title, menus) stay 4:3 and are pillarboxed;
-3D scenes widen.
+- **Landscape only,** fixed to the device's normal way up, and fullscreen.
+  Sensor landscape turned the AYN Thor upside down, so the picture doesn't flip
+  when the device is turned over.
+- **Back** is the game's Back button, as Escape is on a keyboard. On the start
+  screen it goes back a page, and leaves the app from the top menu. In the app's
+  own boxes (`Boxes.java`) it means Later, Keep current, Use copied files, Quit
+  or OK. Some handhelds send Back along with a pad's A or B; within 300 ms it
+  counts as that button only (`include/gdl_system_back.h`). The Buttons page
+  never takes Back for the new button.
+- **No touchscreen is required.** A pad drives everything.
+- **Anbernic's `joy2touch`** shows up as a second pad that repeats the built-in
+  one, so it is skipped (pad.c).
+- **Screen shape:** `aspect = auto` draws at the screen's own shape, up to 32:9.
+  Menus stay 4:3 in the middle.
 
 ## Controllers
 
-Most Android pads report their face buttons by position: Android's own
-key layouts for Xbox, PlayStation and Switch Pro pads give the bottom
-button `BUTTON_A`, whatever is printed on it. Handhelds with Nintendo-style
-letters (A on the right, B at the bottom) often report by letter instead,
-so the printed A came in as the Xbox's A, and the game's confirm sat on
-the right. Two things put that right (`src/platform/pad_layout.c`,
-`include/gdl_pad_layout.h`):
+Face buttons go by position: the bottom one is the Xbox's A, whatever is printed
+on it. Most Android pads report that way. Many handhelds with Nintendo-style
+letters report by letter instead, so two things put them right
+(`src/platform/pad_layout.c`):
 
-- `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0`, as on every platform
-  (`platform.c`): SDL 2.32's own Android mappings for 8BitDo pads, iBuffalo
-  pads and old-Android Switch Pro Controllers go by position only then.
-- A table of the pads SDL doesn't know. For one that reports by letter,
-  pad.c swaps A and B (and X and Y where needed) in SDL's mapping for the
-  device when it opens (`SDL_GameControllerAddMapping`), so the game, the
-  menus and the button pictures agree. Only a pair still at SDL's Android
-  default (`a:b0,b:b1`, `x:b2,y:b3`) is swapped: a pad SDL's list already
-  maps by position, or one opened a second time, isn't swapped back. The
-  log says what it did (`gdl: pad: <name>: A and B swapped to go by
-  position`).
+- `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0`, as on every platform, for the pads
+  SDL knows.
+- A table of the pads it doesn't, matched by id and name. pad.c swaps A and B,
+  and X and Y where needed, when the pad opens. It only swaps a pair that is
+  still at SDL's Android default, and the log says so.
 
-SDL_GameControllerDB's Android rows can't simply be loaded: SDL 2.32 makes
-an Android pad's GUID from its vendor and product ids plus the buttons and
-axes it reports, and most of the database's rows for handhelds date from
-SDL builds that used the name instead, so they never match. The table
-matches by ids and by name.
+SDL_GameControllerDB's Android rows can't be used: most identify a pad in an
+older way that SDL 2.32 never matches.
 
-The button pictures: `[controller] glyphs` is `auto` on Android (a new
-gdl.ini, and an older one's `xbox`, written out when there was no other
-choice, once: settings version 8). Auto shows the Switch's buttons, by
-position as the Switch build does (B, A, Y, X on the bottom, right, left
-and top), when the first pad SDL lists at start (the built-in one on a
-handheld) has Nintendo-style letters, and the Xbox's otherwise. The log
-says which (`gdl: glyphs: auto: ...`). Options > Controls > Buttons >
-Pictures steps it (Auto, Xbox, Switch), saves it to gdl.ini and changes
-the pictures at once (docs/pc-settings.md). A pad connected after start
-doesn't change what Auto picked.
+**No controller.** The start screen's menu says "Connect a controller, or use
+the device's own buttons" until player 1 has one (`gdl_pad_has_controller`,
+pad.c), since neither the menu nor the game takes touch.
 
-Devices with a layout setting of their own: AYN's controller style (Odin
-or Xbox) and Retroid's (Nintendo or Xbox) change the pad's product id, so
-the table tells the two apart and only the by-letter style is swapped; the
-printed letters stay Nintendo-style either way, so the pictures do too.
-Anbernic's NS / Xbox mode tile isn't known to change the ids; on those, if
-the buttons come out wrong, Options > Controls > Buttons sets them per
-player.
+**Button pictures.** `glyphs = auto` is Android's default. It shows the Switch's
+buttons if the first pad at start has Nintendo-style letters, and the Xbox's
+otherwise. **Options > Controls > Buttons > Pictures** changes it.
+
+**Devices with a layout setting.** AYN's and Retroid's controller styles change
+the pad's id, so the table tells them apart. If the buttons are wrong on another
+device, the player can set them in **Options > Controls > Buttons**.
 
 | Device | Android name, ids | Letters | Reports by | Here | Source |
 |---|---|---|---|---|---|
@@ -363,142 +286,96 @@ player.
 | DualShock 4, DualSense (Bluetooth) | `Wireless Controller` 054c:05c4/09cc, `DualSense Wireless Controller` 054c:0ce6 | PlayStation | position (Cross is A) | Xbox pictures | AOSP key layouts |
 | Switch Pro Controller (Bluetooth) | `Pro Controller`, 057e:2009 | Nintendo | position (Android 10 on); by letter on 9 and older, which SDL's list fixes | letters only | AOSP `Vendor_057e_Product_2009.kl`, SDL's list |
 
-"Unchecked" rows need a device log (`adb shell getevent -lp`, or the
-game's `gdl: pad: player 1's controller is ...` line) before they get a
-swap; until then a wrong one is fixed in Options > Controls > Buttons.
+"Unchecked" rows need a log from the device before they get a swap: `adb shell
+getevent -lp`, or the game's `gdl: pad: player 1's controller is ...` line.
+
+## Renderer: OpenGL ES 3.2
+
+`GDL_GLES` switches the desktop renderer to ES at compile time. The differences:
+
+- **Shaders** start with `#version 320 es` and set `highp`.
+- **`glDepthRange` and `glClearDepth`** take floats in ES, so the loader adds
+  shims.
+- **`glReadPixels`** reads RGBA and packs it to RGB.
+- **BC7 textures** are decoded on the CPU where the GPU refuses them.
+- **Vertices** stream through mapped buffers (`GDL_GFX_STREAM=append`, below).
+- **GL errors** are logged at frame end, the first 20.
+
+**Below ES 3.2,** which means the emulator, it falls back to ES 3.0 or 3.1. There
+`glDrawElementsBaseVertex` needs an extension, or the indices are rebased on the
+CPU. EGL returns a pointer for any name, so the extension must be checked.
 
 ## On an Anbernic RG552
 
-Android 9 (API 28), RK3399 (2 big Cortex-A72 cores, 4 A53), Mali-T860 with
-OpenGL ES 3.2 (driver r18p0, no `GL_EXT_buffer_storage`, no anisotropic
-filtering), 1920x1152 (5:3), 4 GB. Reached over adb on Wi-Fi (`adb tcpip
-5555` once over USB, then `adb connect <ip>:5555`). Copying the disc over
-its Wi-Fi ran at about 130 KB/s; over USB, 16 MB/s.
+This is the test device: Android 9, an RK3399, a Mali-T860 with ES 3.2, a
+1920x1152 screen and 4 GB. Run `adb tcpip 5555` once over USB, then `adb connect
+<ip>:5555`. Copy the disc over USB, since its Wi-Fi is about 100 times slower.
 
-- Vertex streaming: Mali drivers copy a whole buffer when one the GPU
-  still reads is written ("ghosting"). Through the 16 MB ring with
-  `BufferSubData` GPU memory grew by about 1.8 GB in ten seconds of A1's
-  loading and Android's low-memory killer stopped the game; mapped with
-  an invalidate bit (`GDL_GFX_STREAM=map`) a driver thread spent all its
-  time copying, 3 pictures a second. Android's default is
-  `GDL_GFX_STREAM=append` (gl_d3d.c): unsynchronized maps, with no
-  invalidate bit, of ring ranges nothing has used since the ring was last
-  orphaned, and the whole ring orphaned (`BufferData`) when it wraps.
-  Nothing is copied and memory stays flat. `orphan` (each draw's bytes in a
-  buffer of their own) also works, at about 32 us a GL submit against 23.
-- Defaults on Android (config.c): 1x, no MSAA, no anisotropy, vsync on,
-  the render thread on. Caps (docs/pc-settings.md, "Caps per device"):
-  Resolution up to the largest scale whose 480 x N lines are at most twice
-  the screen's height, and always at least 3x: 3x on a 720p handheld, 4x
-  at 1080p, 8x on a 4K TV over USB-C. The cap follows the screen as the
-  game runs (plugging into a TV, or out), and a scale saved on the TV is
-  only lowered for the run on the handheld's own screen, never written
-  back over (unless the GPU can't draw it at all). MSAA at most 4x, a
-  higher `gdl.ini` value lowered and written back at start. Measured in A1 (lockstep pad, SurfaceFlinger's
-  present times):
+**Vertex streaming.** Mali drivers copy a whole buffer when you write to one the
+GPU still reads. That used up the memory or most of a core. Android's default,
+`GDL_GFX_STREAM=append`, only writes parts nothing has used, and gets a new
+buffer when it wraps.
 
-| Settings | Game frames | Pictures a second |
+**Default settings** are 1x, no MSAA, no anisotropy, vsync on and the render
+thread on. Measured in A1:
+
+| Settings | Game frames a second | Pictures a second |
 | --- | --- | --- |
-| 3x, 4x MSAA (the desktop's) | about 10 a second | under 10 |
-| 2x, no MSAA, no render thread | 28 a second | 28 |
-| 2x, no MSAA, render thread | 28 a second, 128 of 300 late | 40 |
-| 1x, no MSAA, render thread, `orphan` | 29.4 a second, steady | 57 (worst 33 ms) |
-| 1x, no MSAA, render thread, `append` (the default) | 30.0 a second | 59.2 (95% within 16.8 ms) |
+| 3x, 4x MSAA (the desktop's) | about 10 | under 10 |
+| 2x, no MSAA, no render thread | 28 | 28 |
+| 2x, no MSAA, render thread | 28 | 40 |
+| 1x, no MSAA, render thread (the default) | 30.0 | 59.2 |
 
-  At 2x the GPU's fill rate is the limit; at 1x the render thread
-  (29 ms a game frame for the game's picture and the one in between;
-  about 220 GL submits each after batching). The game thread spins on
-  the clock between frames, and on the RK3399 every `clock_gettime` enters
-  the kernel: about half its samples in simpleperf, but on a core of its
-  own.
-- Buttons, sound and leaving with Home then coming back all work.
-- **Report a problem** goes by the pad: A or a tap on the page brings up
-  Android's keyboard, which types into the box, and the report is sent over
-  the game's own HTTP ([report.md](report.md)).
+At 2x the GPU is the limit. Faster devices can go higher, up to the
+[caps](pc-settings.md#caps-per-device).
 
 ## The emulator
 
-`-gpu host` on a Mac gives ES 3.0 over Metal; `-gpu swiftshader_indirect`
-gives ES 3.1 in software (slower, closer to a real driver). Both draw the
-game with the fallback above. A test AVD: `avdmanager create avd -n gdl35
--k "system-images;android-35;google_apis;arm64-v8a" -d pixel_6`; other
-shapes with `adb shell wm size WxH` (and `wm size reset`).
+- `-gpu host` on a Mac gives ES 3.0 over Metal.
+- `-gpu swiftshader_indirect` gives ES 3.1 in software: slower, but closer to a
+  real driver.
+- `adb shell wm size WxH` tries another screen shape, and `wm size reset` undoes
+  it.
 
 ## CI
 
-ci.py's `android` step runs on the Mac (`STEP_HOSTS`), when a change
-touches shared code, `src/platform`, `src/game`, `android/` or the tools
-(`PATH_STEPS`). It builds the debug APK (`android.py build --no-daemon`:
-Gradle would otherwise reuse any idle daemon of its version, and one a
-since-deleted worktree started fails with NoSuchFileException), then
-`tools/scripts/android_ci.py` boots its own headless emulator: the
-`gdl35` AVD (made from the image above when missing) on console port 5584,
-`-no-window -no-audio -no-snapshot-save -gpu host`. Every adb call is
-pinned to it with `ANDROID_SERIAL`, so a handheld also on adb is never
-touched, and it is shut down at the end, pass or fail. About 3 minutes
-warm (the boot about 15 to 50 s, the APK about a minute when little
-changed). On it:
+`ci.py`'s `android` step runs on the Mac when a change touches shared code, the
+game, `android/` or the tools. It builds the debug APK, then
+`tools/scripts/android_ci.py` starts its own headless emulator (the `gdl35` AVD,
+port 5584). Every adb call is pinned to that emulator, so a connected handheld is
+never touched. It takes about 3 minutes when little changed.
 
-- **Cold starts** (`android_launch_loop.py -n 5`, about 15 s; the release
-  gate, `rc_check.py` step h, starts the staged release APK 25 times): the app
-  stopped (`am force-stop`) and started 5 times, logcat read 2.5 s after
-  each; any fdsan abort or fatal signal fails it, that start's logcat kept
-  in `build/android-ci/launch-loop/`. About one start in 40 once aborted
-  in main.c, where `freopen` over stdout left fd 1 free for a moment and
-  one of Android's threads took it ("fdsan: failed to exchange ownership
-  of file descriptor: fd 1 is owned by unique_fd"); the log now goes over
-  fds 1 and 2 with `dup2`, which never leaves them free. On its own,
-  `android_launch_loop.py --boot -n 100` boots the same emulator.
-- **Online features** (`netcheck.py --android`, docs/report.md "Tests"):
-  the installed APK with `GDL_NETCHECK` sends a report, makes and redeems
-  a one-off code, pushes, pulls, pairs and forgets a sync key, and checks
-  the release feed, through the Java HTTP backend, against the mocks on
-  the Mac, reached with `adb reverse` (the debug APK allows plain HTTP to
-  its loopback: `android/app/src/debug`).
-- **The updater through Settings** (`android_update_perm.py`, LU #10): the
-  debug APK as release 1.2.3 (`[update] version`), offered again as 1.2.4
-  by `tools/update_mock_server.py`; Update, then Android's "install unknown
-  apps" screen, the screen's size changed there (a fold) and back without
-  allowing it (the app asks again), then allowed: Android's package
-  installer comes up. On a player's device, `--package` with a debug build
-  of its own `applicationIdSuffix` tests it beside their install.
-- **Leaving and coming back** (`android_lifecycle.py`, with the disc): the
-  game on the real clock, `GDL_STATEHASH`'s file read live as a frame
-  counter; three times each, Home then back through the launcher icon's
-  intent, and the screen off then on with the keyguard dismissed. After
-  each: gdl.log has one more "app in the background" and "app in the
-  foreground", the frames go on, and a screencap isn't black; at the end no
-  GL error and the game still running. On the APK from before #342 it
-  fails as that bug did: the frames go on with a black picture (0% lit).
+| Check | Script | Passes when |
+| --- | --- | --- |
+| Cold starts | `android_launch_loop.py -n 5` | five starts with no crash. The release gate does 25 on the release APK |
+| Online features | `netcheck.py --android` | a report, save codes, sync and the update feed work against mock servers |
+| Updater | `android_update_perm.py` | the app asks again if installs aren't allowed, then opens the installer |
+| Leaving and coming back | `android_lifecycle.py` | after Home and after the screen was off, frames go on and the picture isn't black |
+| Coming back to the disc | `android_disc.py` | after Home and the icon, a game on a picked image, and one on the folder, still has its files and loads its level; ended in the background, it plays from the image again |
+| A picked disc | `test_android_disc.py` | only the game's own `default.xbe` is taken, on this machine's Java |
+| The game's rules | `gamecheck.py --android --only fight` | enemies attack and hurt the player |
+| 60 fps pictures | `interp_pictures.py --android` | each picture in between shows only what its neighbours do, and matches the Mac's |
+| Netplay restart | `android_netplay_restart.py` | after leaving a game hosted on the Mac, the start screen shows in a new process |
 
-- **The game's rules** (`gamecheck.py --android --only fight`, docs/statehash.md
-  "Real rules"): the fighting run into A1 with damage on, about a minute
-  on the emulator; enemies must attack and hurt the player.
-- **The 60 fps pictures as the Mac's** (`interp_pictures.py --android`,
-  with the disc; LU #6): the same fighting route with
-  `GDL_INTERPOLATE=1`, the window saved on seven frames where the camera
-  and the characters move. Each in-between picture must show only what
-  the game's frames either side of it show, and, against the Mac's
-  pictures of the same frames (ci.py's `interp_pictures` step leaves
-  them in `build/interp-pictures`), differ from the Mac's no more than
-  its game picture does, up to GPU rounding. A failure names the frame
-  and writes a diff picture. About 40 s on the emulator (2400x1080
-  read-backs). The emulator draws through the Mac's GPU, so it can't show
-  a bug of one phone's driver; it checks the shared code.
-- **Back to the start screen after netplay** (`android_netplay_restart.py`,
-  with the disc and `--host-exe`, which ci.py sets to `build/ci-mac/gdl`):
-  a headless host on the Mac, the game on the emulator joining it through
-  10.0.2.2 (the emulator's alias for the Mac; `GDL_ANDROID_EMU_HOST`
-  overrides it, the one private address the PII hooks allow) and leaving at `GDL_NET_LEAVE_AT`; then gdl.log says it starts
-  again and shows the start screen, in a new process that goes on running,
-  its picture isn't black, and logcat has no crash.
+- `android_launch_loop.py` keeps a failed start's logcat in
+  `build/android-ci/launch-loop/`.
+- `interp_pictures.py` names the frame and writes a picture of the difference.
+  The emulator draws with the Mac's GPU, so this can't show a bug in one phone's
+  driver.
+- `android_update_perm.py --package` tests on a player's device, beside their
+  own install.
+- The emulator reaches the Mac at 10.0.2.2. `GDL_ANDROID_EMU_HOST` overrides it.
 
-`python3 tools/scripts/android_ci.py` runs the same by hand after
-`android.py build`; `--gpu swiftshader_indirect` for software GL.
+The APK is built with `--no-daemon`, because Gradle may otherwise reuse a daemon
+from a worktree that no longer exists.
+
+To run it by hand after `android.py build`:
+
+```sh
+python3 tools/scripts/android_ci.py
+```
 
 ## Rollback's write tracking
 
-`GDL_WT_PROTECT=1` (netstate_wp.c) works as on 64-bit Linux, with the
-fault's ESR read from the signal frame's `esr_context` record (arm64 has
-no page-fault error code), and the kernel's page size read with
-`sysconf(_SC_PAGESIZE)`: 4 KB or 16 KB on Android.
+`GDL_WT_PROTECT=1` (netstate_wp.c) works as on 64-bit Linux. It reads the fault's
+ESR from the signal frame, and supports 4 KB and 16 KB pages.

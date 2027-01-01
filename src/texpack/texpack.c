@@ -7,8 +7,9 @@
 
 struct GdlTexPack {
     FILE *f;
-    GdlTexPackHeader h;
+    GdlTexPackHeader h; /* its count: the entries that can be used */
     GdlTexPackEntry *e;
+    uint32_t bad;       /* entries left out */
 };
 
 static int seek64(FILE *f, uint64_t off)
@@ -18,6 +19,18 @@ static int seek64(FILE *f, uint64_t off)
 #else
     return fseeko(f, (off_t)off, SEEK_SET);
 #endif
+}
+
+static uint64_t size_of(FILE *f)
+{
+    long long n;
+
+#ifdef _WIN32
+    n = _fseeki64(f, 0, SEEK_END) == 0 ? _ftelli64(f) : 0;
+#else
+    n = fseeko(f, 0, SEEK_END) == 0 ? (long long)ftello(f) : 0;
+#endif
+    return n > 0 ? (uint64_t)n : 0;
 }
 
 uint64_t gdl_texpack_fnv(uint64_t h, const void *data, size_t n)
@@ -48,8 +61,8 @@ uint64_t gdl_texpack_key(const void *rgba, int w, int h)
 uint32_t gdl_texpack_level_size(int format, int w, int h)
 {
     if (format == GDL_TEXPACK_BC7)
-        return (uint32_t)(((w + 3) / 4) * ((h + 3) / 4) * 16);
-    return (uint32_t)(w * h * 4);
+        return ((uint32_t)w + 3) / 4 * (((uint32_t)h + 3) / 4) * 16;
+    return (uint32_t)w * (uint32_t)h * 4;
 }
 
 int gdl_texpack_level_count(int w, int h)
@@ -64,9 +77,57 @@ int gdl_texpack_level_count(int w, int h)
     return n;
 }
 
+/* Whether e is a texture that can be read and drawn: a format this version
+ * knows, a size and levels that go together (at most GDL_TEXPACK_MAX_SIZE,
+ * so no size here passes 32 bits), and exactly those levels' bytes, all of
+ * them between the header and the index. */
+static int entry_ok(const GdlTexPackEntry *e, uint64_t index_offset)
+{
+    uint64_t size = 0;
+    int w = e->width, h = e->height, l;
+
+    if ((e->format != GDL_TEXPACK_BC7 && e->format != GDL_TEXPACK_RGBA8) || w < 1 || h < 1 ||
+        w > GDL_TEXPACK_MAX_SIZE || h > GDL_TEXPACK_MAX_SIZE || e->levels < 1 ||
+        e->levels > gdl_texpack_level_count(w, h))
+        return 0;
+    for (l = 0; l < e->levels; l++) {
+        size += gdl_texpack_level_size(e->format, w, h);
+        w = w > 1 ? w / 2 : 1;
+        h = h > 1 ? h / 2 : 1;
+    }
+    return size == e->size && e->offset >= sizeof(GdlTexPackHeader) && e->offset <= index_offset &&
+           size <= index_offset - e->offset;
+}
+
+/* Reads f's header; 0 if it is a pack's and its index is all there. The
+ * index is the file's end, so a pack cut short has none, and it never takes
+ * more memory than the file really holds. */
+static int read_header(FILE *f, GdlTexPackHeader *h, uint64_t *size)
+{
+    *size = size_of(f);
+    return seek64(f, 0) == 0 && fread(h, sizeof *h, 1, f) == 1 && memcmp(h->magic, GDL_TEXPACK_MAGIC, 8) == 0 &&
+                   h->version == GDL_TEXPACK_VERSION && h->count > 0 && h->count <= (1u << 24) &&
+                   h->index_offset >= sizeof *h && h->index_offset <= *size &&
+                   (uint64_t)h->count * sizeof(GdlTexPackEntry) <= *size - h->index_offset
+               ? 0
+               : -1;
+}
+
+int gdl_texpack_info(const char *path, GdlTexPackHeader *h, uint64_t *bytes)
+{
+    FILE *f = fopen(path, "rb");
+    int r = f ? read_header(f, h, bytes) : -1;
+
+    if (f)
+        fclose(f);
+    return r;
+}
+
 GdlTexPack *gdl_texpack_open(const char *path)
 {
     GdlTexPack *p;
+    uint64_t size;
+    uint32_t i, n = 0;
     FILE *f = fopen(path, "rb");
 
     if (!f)
@@ -81,12 +142,19 @@ GdlTexPack *gdl_texpack_open(const char *path)
      * bytes. Through newlib's 1 KB buffer a 70 KB texture was some 70 SD
      * card reads on the Switch (docs/load-speed.md). */
     setvbuf(f, NULL, _IONBF, 0);
-    if (fread(&p->h, sizeof p->h, 1, f) != 1 || memcmp(p->h.magic, GDL_TEXPACK_MAGIC, 8) != 0 ||
-        p->h.version != GDL_TEXPACK_VERSION || p->h.count == 0 || p->h.count > (1u << 24))
+    if (read_header(f, &p->h, &size) != 0)
         goto fail;
     p->e = (GdlTexPackEntry *)malloc((size_t)p->h.count * sizeof(GdlTexPackEntry));
     if (!p->e || seek64(f, p->h.index_offset) != 0 ||
         fread(p->e, sizeof(GdlTexPackEntry), p->h.count, f) != p->h.count)
+        goto fail;
+    /* A bad entry is left out, as if the pack didn't have the texture. */
+    for (i = 0; i < p->h.count; i++)
+        if (entry_ok(&p->e[i], p->h.index_offset))
+            p->e[n++] = p->e[i];
+    p->bad = p->h.count - n;
+    p->h.count = n;
+    if (!n)
         goto fail;
     return p;
 fail:
@@ -107,6 +175,11 @@ void gdl_texpack_close(GdlTexPack *p)
 const GdlTexPackHeader *gdl_texpack_header(const GdlTexPack *p)
 {
     return &p->h;
+}
+
+uint32_t gdl_texpack_left_out(const GdlTexPack *p)
+{
+    return p->bad;
 }
 
 const GdlTexPackEntry *gdl_texpack_find(const GdlTexPack *p, uint64_t key)

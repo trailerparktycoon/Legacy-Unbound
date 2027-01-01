@@ -22,7 +22,9 @@ Each finding is "<kind> <name>" (the function, or the file for the other
 two); tools/scripts/decl_allow.txt lists the known ones, each with why it
 is safe. A finding not on that list fails, so a new undeclared call can't
 slip in; one on the list that no longer occurs is reported, to be taken
-off. --list prints every finding. Prints PASS or the failures; exits 0 or 1.
+off. A unit that fails to compile for another reason fails the check, and
+so does finding none of the known ones. --list prints every finding.
+Prints PASS or the failures; exits 0 or 1.
 """
 import argparse
 import json
@@ -54,8 +56,23 @@ def units(build):
     return out
 
 
+def without_launcher(args):
+    """The compiler's own command. With ccache (GDL_CCACHE) CMake writes the
+    launcher before it: "cmake -E env NAME=value... ccache clang ...". The
+    check's flags then went to cmake, every unit failed without a finding,
+    and the check passed having compiled nothing (#445 to 2026-12-23)."""
+    i = 0
+    if args[1:3] == ["-E", "env"]:
+        i = 3
+        while "=" in args[i]:
+            i += 1
+    if os.path.splitext(os.path.basename(args[i]))[0] in ("ccache", "sccache"):
+        i += 1
+    return args[i:]
+
+
 def command(e):
-    args = shlex.split(e["command"])
+    args = without_launcher(shlex.split(e["command"]))
     cmd, skip = [], False
     for a in args:
         if skip:
@@ -83,11 +100,15 @@ def findings(e):
         if m:
             out.add(("implicit-function-declaration", m.group(1) or m.group(2), rel))
             continue
-        kind = next((c for c in CHECKS if "[-Werror,-W%s]" % c in line), None)
+        # An error by default (clang 16 made int-conversion and the function
+        # pointers one) is tagged without "-Werror,".
+        kind = next((c for c in CHECKS if re.search(r"\[(?:-Werror,)?-W%s\]" % c, line)), None)
         if kind:
             out.add((kind, rel, rel))
         elif "error:" in line and "fatal error" in line:
             out.add(("does-not-compile", rel, rel))
+    if p.returncode and not out:  # not one of the errors above: nothing was checked
+        out.add(("does-not-compile", rel, rel))
     return out
 
 
@@ -127,9 +148,13 @@ def main():
         print("note: %s %s is on decl_allow.txt but no longer occurs: take it off" % (kind, name))
     for kind, name in new:
         print("FAIL %s %s in %s" % (kind, name, ", ".join(sorted(by[(kind, name)]))))
-    if not new:
+    # Not one of the known ones: the check isn't seeing the game's units.
+    blind = bool(allow) and len(gone) == len(allow)
+    if blind:
+        print("FAIL found none of the %d calls on decl_allow.txt: is it checking anything?" % len(allow))
+    if not new and not blind:
         print("PASS")
-    return 1 if new else 0
+    return 1 if new or blind else 0
 
 
 if __name__ == "__main__":

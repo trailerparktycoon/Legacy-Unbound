@@ -52,6 +52,13 @@ void gdl_rt_frame(GdlRtFn fn, const void *arg, uint32_t n);
 /* All the main thread's waits for the render thread so far, in us
  * (GDL_NETSTATE_BENCH counts them as waits, not work). */
 uint64_t gdl_rt_wait_us(void);
+/* Of those, the ones for the frame before (gdl_rt_frame). */
+uint64_t gdl_rt_frame_wait_us(void);
+/* On the render thread: its work so far in us, this command's included. The
+ * thread's CPU time where the host has it (the Switch), as a command may
+ * wait inside GL for a picture to draw in (16.6 ms a frame in A1); else its
+ * time in commands. */
+uint64_t gdl_rt_busy_us(void);
 /* The Switch: the core neither the game's thread nor the render thread is
  * on, for interpolation's helper; -1 when there is none (or elsewhere). */
 int gdl_interp_helper_core(void);

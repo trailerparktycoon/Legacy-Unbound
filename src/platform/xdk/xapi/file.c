@@ -10,10 +10,12 @@
 #define _FILE_OFFSET_BITS 64
 #include "gdl_button_words.h"
 #include "gdl_loadstats.h"
+#include "gdl_own_path.h"
 #include "gdl_platform.h"
 #include "gdl_portable.h"
 #include "xdk/xapi.h"
 #include "xapi_internal.h"
+#include "gdl_savebundle.h"
 #include "savestore.h"
 
 #include <SDL.h>
@@ -49,6 +51,8 @@ typedef struct GdlFile {
     /* A save opened with write access and not written yet: fp reads the
      * file itself, and the copy is made at the first write. */
     int save_unwritten;
+    int save_failed; /* a write to the copy failed: it never replaces the save */
+    int save_bad;    /* a damaged Game.xsv with no whole copy: reads fail */
     /* A save read from memory (save_cache): fp is NULL until a write. */
     unsigned char *mem;
     uint64_t mem_size;
@@ -323,7 +327,7 @@ const char *gdl_xapi_user_dir(void)
             snprintf(user_dir, sizeof(user_dir), "gdl-user");
         } else if (gdl_portable_dir(user_dir, sizeof(user_dir))) {
             /* portable.txt next to the game (gdl_portable.h). */
-        } else if ((pref = SDL_GetPrefPath("gdl-port", "gdl")) != NULL) {
+        } else if ((pref = gdl_pref_path()) != NULL) {
             snprintf(user_dir, sizeof(user_dir), "%s", pref);
             SDL_free(pref);
         } else {
@@ -371,6 +375,16 @@ GdlXiso *gdl_xapi_disc_image(void)
             fprintf(stderr, "gdl: GDL_DISC_IMAGE %s is not an Xbox disc image\n", path);
     }
     return disc_image_ok ? &disc_image : NULL;
+}
+
+/* GDL_DISC_IMAGE or GDL_DISC_DIR now name other game files (the start
+ * screen's Game files page): the next look opens them. Only before the
+ * game has files of the old ones open. */
+void gdl_xapi_disc_changed(void)
+{
+    if (disc_image_ok)
+        gdl_xiso_close(&disc_image);
+    disc_image_tried = disc_image_ok = 0;
 }
 
 /* Disc paths, resolved once (docs/load-speed.md). The disc folder is
@@ -528,9 +542,9 @@ int gdl_xapi_resolve(const char *xbox_path, GdlPath *out)
         const char *dir = getenv("GDL_DISC_DIR");
         if (!dir || !*dir) {
             if (!warned_no_disc++)
-                fprintf(stderr, "gdl: no game files: put the files extracted from your disc in a "
-                                "folder named disc, or your disc image as gdl.iso, next to the "
-                                "game (or set GDL_DISC_DIR or GDL_DISC_IMAGE)\n");
+                fprintf(stderr, "gdl: no game files: choose your disc image under Game files (the "
+                                "launcher or the start screen), or set GDL_DISC_DIR or "
+                                "GDL_DISC_IMAGE\n");
             SetLastError(ERROR_PATH_NOT_FOUND);
             return -1;
         }
@@ -605,10 +619,11 @@ static HANDLE fail(DWORD err)
 
 /* Saves and options (T:\ and U:\) are written crash-safe: a handle with
  * write access works on <name>.tmp, a copy of the file, and CloseHandle
- * puts it in place, keeping the version before as <name>.bak. A crash or
- * power loss mid-save leaves the last whole save, never half of one; a
- * file lost between the two renames comes back from its backup when it
- * is next opened. docs/xapi.md, "Saves". */
+ * (for a slot's Game.xsv, the write of its last byte) puts it in place,
+ * keeping the version before as <name>.bak. A crash, a power loss or a
+ * full disk mid-save leaves the last whole save, never half of one; a file
+ * lost between the two renames comes back when it is next opened.
+ * docs/xapi.md, "Saves". */
 static int is_save_file(const GdlPath *p)
 {
     return p->kind == GDL_PATH_HOST && !p->disc && (p->drive == 'T' || p->drive == 'U');
@@ -619,27 +634,17 @@ static void side_path(char *out, size_t n, const char *path, const char *ext)
     snprintf(out, n, "%s%s", path, ext);
 }
 
-/* A save file that is missing: from its .bak, else from the slot's
- * folder as it was before the game deleted it to save again
- * (<folder>.old, save.c's XDeleteSaveGame). */
+/* A save file that is missing: the newest whole copy moved back
+ * (gdl_savebundle.h, gdl_save_newest: a save cut off between its two
+ * renames, or in 0.9.8 and before with its folder moved away). */
 static void recover_save(const char *path)
 {
-    char bak[GDL_PATH_MAX + 8];
-    const char *slash = strrchr(path, '/');
+    char from[GDL_PATH_MAX + 16];
 
-    if (gdl_host_is_file(path))
+    if (gdl_host_is_file(path) || !gdl_save_recover(path, from, sizeof(from)))
         return;
-    side_path(bak, sizeof(bak), path, ".bak");
-    if (!gdl_host_is_file(bak) && slash) {
-        snprintf(bak, sizeof(bak), "%.*s.old%s", (int)(slash - path), path, slash);
-        if (!gdl_host_is_file(bak))
-            return;
-    } else if (!gdl_host_is_file(bak)) {
-        return;
-    }
     gdl_xapi_saves_changed();
-    if (gdl_host_copy(bak, path) == 0)
-        fprintf(stderr, "gdl: save %s was missing; taken back from %s\n", path, bak);
+    fprintf(stderr, "gdl: save %s was missing; taken back from %s\n", path, from);
 }
 
 /* The save's working copy, opened in `mode` ("r+b" starts from the file,
@@ -651,22 +656,46 @@ static FILE *open_save_copy(const char *path, const char *mode, int exists)
     side_path(tmp, sizeof(tmp), path, ".tmp");
     gdl_xapi_saves_changed();
     remove(tmp);
+    if (gdl_save_fresh(path)) /* the slot deleted and made again (save.c) */
+        exists = 0;
     if (mode[0] == 'r' && exists && gdl_host_copy(path, tmp) != 0)
         return NULL;
     return fopen(tmp, mode[0] == 'r' && !exists ? "w+b" : mode);
 }
 
-static void commit_save(GdlFile *f)
+/* The working copy in the save's place: 0, or -1 with the save before it
+ * kept. A write that failed (a full disk) never gets there. */
+static int commit_save(GdlFile *f)
 {
-    char tmp[GDL_PATH_MAX + 8], bak[GDL_PATH_MAX + 8];
+    char tmp[GDL_PATH_MAX + 8];
+    int r;
 
-    gdl_host_sync(f->fp);
     side_path(tmp, sizeof(tmp), f->save_path, ".tmp");
-    side_path(bak, sizeof(bak), f->save_path, ".bak");
-    if (fclose(f->fp) != 0 || gdl_host_commit(tmp, f->save_path, bak) != 0)
-        fprintf(stderr, "gdl: save %s not written; the copy before it is kept\n", f->save_path);
+    r = gdl_save_close(f->fp) != 0 || f->save_failed ? -1 : 0;
     f->fp = NULL;
+    if (r != 0)
+        remove(tmp);
+    else
+        r = gdl_save_commit(tmp, f->save_path);
+    if (r != 0)
+        fprintf(stderr, "gdl: save %s not written (is the storage full?); the one before it is kept\n", f->save_path);
+    f->save_failed = 0;
     gdl_xapi_saves_changed();
+    return r;
+}
+
+/* A slot's Game.xsv with its last byte written goes in place now, not at
+ * CloseHandle: the game only looks at what WriteFile says, so its "save
+ * failed" is the one place a player learns that it did. The handle then
+ * reads the save itself, as one just opened. */
+static int commit_whole_save(GdlFile *f)
+{
+    int r = commit_save(f);
+
+    f->save_unwritten = 1;
+    f->fp = fopen(f->save_path, "rb");
+    f->fp_pos = UINT64_MAX;
+    return r;
 }
 
 /* Saves read again and again: the menus load every save each frame
@@ -684,6 +713,7 @@ typedef struct SaveCached {
     unsigned generation;
     unsigned char *data;
     size_t size;
+    int bad;
     unsigned used;
 } SaveCached;
 
@@ -735,6 +765,7 @@ static HANDLE save_cache_open(const char *key, DWORD access, DWORD disposition)
             (!(access & GENERIC_WRITE) || (f->save_path = dup_str(c->host)) != NULL)) {
             memcpy(f->mem, c->data, c->size);
             f->mem_size = c->size;
+            f->save_bad = c->bad;
             c->used = ++save_cache_clock;
         } else if (f) {
             free(f->mem);
@@ -770,9 +801,14 @@ static HANDLE save_cache_open(const char *key, DWORD access, DWORD disposition)
 static void save_cache_fill(GdlFile *f, const char *key, const char *host, unsigned gen)
 {
     int64_t size = gdl_host_size(f->fp);
-    unsigned char *data;
+    unsigned char *data, *whole;
+    char from[GDL_PATH_MAX + 16];
     SaveCached *c;
 
+    int xsv = gdl_save_is_xsv(host), bad = 0;
+
+    if (xsv && size > SAVE_CACHE_MAX)
+        size = 0; /* damaged: far too long */
     if (size < 0 || size > SAVE_CACHE_MAX || gdl_host_seek(f->fp, 0) != 0)
         return;
     if (!(data = malloc(size ? (size_t)size : 1)))
@@ -782,10 +818,29 @@ static void save_cache_fill(GdlFile *f, const char *key, const char *host, unsig
         gdl_host_seek(f->fp, 0);
         return;
     }
+    /* A damaged save: the newest whole one in its place, which the game
+     * would otherwise show as an empty slot. The file stays as it is until
+     * the slot is saved again. With none, reads fail: the game doesn't look
+     * at how much it got, and a file cut to nothing would leave it the
+     * character of the slot it loaded before. */
+    if (xsv && !gdl_save_whole(data, (size_t)size)) {
+        whole = malloc(GDL_XSV_SIZE + 1);
+        bad = 1;
+        if (whole && gdl_save_newest(host, from, sizeof(from), whole) != GDL_SAVE_NONE) {
+            fprintf(stderr, "gdl: save %s is damaged; using %s\n", host, from);
+            free(data);
+            data = whole;
+            size = GDL_XSV_SIZE;
+            bad = 0;
+        } else {
+            free(whole);
+        }
+    }
     fclose(f->fp);
     f->fp = NULL;
     f->mem = data;
     f->mem_size = (uint64_t)size;
+    f->save_bad = bad;
 
     SDL_AtomicLock(&save_cache_lock);
     if (gdl_xapi_saves_generation() == gen) {
@@ -805,6 +860,7 @@ static void save_cache_fill(GdlFile *f, const char *key, const char *host, unsig
         if (c->data && c->host) {
             memcpy(c->data, data, (size_t)size);
             c->size = (size_t)size;
+            c->bad = bad;
             c->generation = gen;
             c->used = ++save_cache_clock;
             snprintf(c->key, sizeof(c->key), "%s", key);
@@ -1054,7 +1110,7 @@ static uint64_t file_size(GdlFile *f)
     if (f->mem)
         return f->mem_size;
     f->fp_pos = UINT64_MAX;
-    s = gdl_host_size(f->fp);
+    s = f->fp ? gdl_host_size(f->fp) : -1;
     return s < 0 ? 0 : (uint64_t)s;
 }
 
@@ -1080,6 +1136,10 @@ BOOL WINAPI ReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead,
         SetLastError(lpOverlapped ? ERROR_NOT_SUPPORTED : ERROR_ACCESS_DENIED);
         return FALSE;
     }
+    if (f->save_bad) {
+        SetLastError(ERROR_FILE_CORRUPT);
+        return FALSE;
+    }
     size = file_size(f);
     if (f->pos >= size)
         return TRUE; /* end of file: success, nothing read */
@@ -1100,6 +1160,10 @@ BOOL WINAPI ReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead,
         got = (size_t)n;
     } else {
         uint64_t t0 = gdl_ls_t0();
+        if (!f->fp) { /* a save whose copy couldn't be made or put in place */
+            SetLastError(ERROR_ACCESS_DENIED);
+            return FALSE;
+        }
         if (f->fp_pos != f->base + f->pos && gdl_host_seek(f->fp, (int64_t)(f->base + f->pos)) != 0)
             return FALSE;
         /* The write tracker's hooks, as for gdl_disc_fread (below): the C
@@ -1141,7 +1205,7 @@ static int save_copy_now(GdlFile *f)
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return -1;
     }
-    f->save_unwritten = 0;
+    f->save_unwritten = f->save_bad = 0;
     f->fp_pos = UINT64_MAX;
     f->fp = open_save_copy(f->save_path, "r+b", 1);
     if (!f->fp) {
@@ -1198,20 +1262,34 @@ BOOL WINAPI WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrit
             gdl_host_seek(f->fp, (int64_t)size);
             while (size < f->pos) {
                 size_t k = f->pos - size > sizeof(zeros) ? sizeof(zeros) : (size_t)(f->pos - size);
-                fwrite(zeros, 1, k, f->fp);
+                if (fwrite(zeros, 1, k, f->fp) != k)
+                    f->save_failed = 1;
                 size += k;
             }
         }
     }
     f->fp_pos = UINT64_MAX;
-    if (gdl_host_seek(f->fp, (int64_t)f->pos) != 0)
+    if (gdl_host_seek(f->fp, (int64_t)f->pos) != 0) {
+        f->save_failed = 1;
         return FALSE;
+    }
     put = fwrite(lpBuffer, 1, nNumberOfBytesToWrite, f->fp);
-    fflush(f->fp);
+    /* A full disk may only say so when the C library's buffer goes out. */
+    if (put != nNumberOfBytesToWrite || fflush(f->fp) != 0)
+        f->save_failed = 1;
     f->pos += put;
+    if (f->save_path && f->pos == GDL_XSV_SIZE && gdl_save_is_xsv(f->save_path)) {
+        if (commit_whole_save(f) != 0) {
+            SetLastError(ERROR_DISK_FULL);
+            return FALSE;
+        }
+    } else if (f->save_failed) {
+        SetLastError(ERROR_DISK_FULL);
+        return FALSE;
+    }
     if (lpNumberOfBytesWritten)
         *lpNumberOfBytesWritten = (DWORD)put;
-    return put == nNumberOfBytesToWrite;
+    return TRUE;
 }
 
 BOOL WINAPI CloseHandle(HANDLE hObject)
@@ -1300,11 +1378,28 @@ static void open_failed(const char *xbox_path, const char *mode, const char *why
     }
 }
 
-/* tmpfile(), but Android's (bionic before API 34) only tries
- * /data/local/tmp, which an app can't write: there a file in TMPDIR (the
- * app's cache folder, GameActivity.java), removed at once. */
-static FILE *temp_file(void)
+#ifndef _WIN32
+/* A byte more than the copy: glibc ends what is written with a zero, in place
+ * of the last byte when there is no room after it. */
+static FILE *memory_file(size_t size)
 {
+    return fmemopen(NULL, size + 1, "w+b");
+}
+#endif
+
+/* An empty file for a copy of size bytes, gone when it is closed: tmpfile().
+ * Android's (bionic before API 34) only tries /data/local/tmp, which an app
+ * can't write: there a file in TMPDIR (the app's cache folder,
+ * GameActivity.java), removed at once. The Switch's (newlib) only tries
+ * /tmp on the SD card: without that folder no file of a disc image opened,
+ * and with it the copies may stay there, since newlib deletes them while
+ * they are open and doesn't look whether that worked. So there the copy is
+ * in memory, and wherever else tmpfile() fails. */
+static FILE *temp_file(size_t size)
+{
+    static int said;
+    const char *e = getenv("GDL_TEMP_FILE"); /* 0 (tests): as if tmpfile() failed */
+    FILE *tmp = NULL;
 #ifdef __ANDROID__
     const char *dir = getenv("TMPDIR");
     char path[1100];
@@ -1323,7 +1418,22 @@ static FILE *temp_file(void)
         }
     }
 #endif
-    return tmpfile();
+#ifdef __SWITCH__
+    tmp = memory_file(size);
+#endif
+    errno = 0;
+    if (!tmp && !(e && strcmp(e, "0") == 0))
+        tmp = tmpfile();
+    if (!tmp && !said++) {
+        fprintf(stderr, "gdl: no temporary file: tmpfile() failed (%s)\n", strerror(errno));
+        fflush(stderr);
+    }
+#if !defined(_WIN32) && !defined(__SWITCH__)
+    if (!tmp)
+        tmp = memory_file(size);
+#endif
+    (void)size; /* Windows */
+    return tmp;
 }
 
 /* A game text file (*.ROM) with START named as the Switch's + button
@@ -1343,7 +1453,7 @@ static FILE *switch_words(FILE *f, const char *xbox_path)
     if (!buf)
         return f;
     if (fread(buf, 1, (size_t)n, f) != (size_t)n || (changed = gdl_button_words_text(buf, (size_t)n)) == 0 ||
-        !(tmp = temp_file())) {
+        !(tmp = temp_file((size_t)n))) {
         free(buf);
         fseek(f, 0, SEEK_SET);
         return f;
@@ -1669,21 +1779,34 @@ static FILE *open_disc_file(const char *xbox_path, const char *mode, char **disc
                                FILE_ATTRIBUTE_NORMAL, NULL);
         FILE *tmp;
         char buf[65536];
-        DWORD got;
+        DWORD got, want, have = 0;
+        int full = 0;
 
         if (h == INVALID_HANDLE_VALUE) {
             open_failed(xbox_path, mode, "not in the disc image");
             return NULL;
         }
-        tmp = temp_file();
-        while (tmp && ReadFile(h, buf, sizeof(buf), &got, NULL) && got)
-            if (fwrite(buf, 1, got, tmp) != got) {
-                fclose(tmp);
-                tmp = NULL;
-            }
+        want = GetFileSize(h, NULL);
+        tmp = temp_file(want);
+        while (tmp && !full && ReadFile(h, buf, sizeof(buf), &got, NULL) && got) {
+            full = fwrite(buf, 1, got, tmp) != got;
+            have += got;
+        }
         CloseHandle(h);
-        if (tmp)
-            rewind(tmp);
+        if (tmp && fflush(tmp) != 0)
+            full = 1;
+        /* Never part of a file: the game takes what it gets for all of it.
+         * Short when the image is cut off before the file's end, or its
+         * drive or card is out. */
+        if (!tmp || full || have != want) {
+            open_failed(xbox_path, mode, !tmp   ? "no temporary file for it could be made"
+                                         : full ? "no room for a temporary copy of it"
+                                                : "the disc image ends before it does, or can't be read");
+            if (tmp)
+                fclose(tmp);
+            return NULL;
+        }
+        rewind(tmp);
         return tmp;
     }
 }

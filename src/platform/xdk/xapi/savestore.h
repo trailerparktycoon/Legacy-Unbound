@@ -9,7 +9,8 @@
  * game's character select picks whose U:\ it sees (gdl_store_view) for
  * the player it is handling. Nothing another console sent is ever written
  * to this console's storage: a save to this console's own U:\ also goes
- * to its disk, into the same slot.
+ * to its disk, into the same slot, held to the game's limits as a record
+ * is.
  *
  * The set every console loads (all little-endian):
  *   0  "GDLS"
@@ -61,21 +62,30 @@ int gdl_store_load(const unsigned char *set, size_t len, unsigned seat);
 /* The same for a console joining mid-game (net.c, "Joining mid-game"):
  * the session's set from its start, where this seat may hold a player's
  * who has since left; nothing of this seat is its own until
- * gdl_store_seat_set gives it its characters. */
+ * gdl_store_seat_set gives it its characters, and nothing saved in it
+ * before that reaches this console's disk. */
 int gdl_store_load_late(const unsigned char *set, size_t len, unsigned seat);
 /* A player arriving mid-game: seat's U:\ replaced by these n records (as
  * gdl_store_mine gave them, seat and slot each the player's). On the
  * console whose seat it is they must be exactly its own, as gdl_store_load
  * checks, and its slots are its own from then on. 0, or -1 with nothing
- * changed. */
+ * changed. gdl_store_seat_check says so beforehand and changes nothing. */
 int gdl_store_seat_set(unsigned seat, const unsigned char *recs, int n);
+int gdl_store_seat_check(unsigned seat, const unsigned char *recs, int n);
 
 /* An authenticated reconnect plays its historical save set in memory.
- * The second call is for a seat that originally arrived mid-game. They
- * never grant disk writes; resume_live rechecks those after catch-up. */
+ * The second call puts in, in this console's own seat, what an earlier
+ * player of that seat brought mid-game: another's, after load_late, or its
+ * own before it dropped, after load_resume. They never grant disk writes;
+ * resume_live rechecks those after catch-up. */
 int gdl_store_load_resume(const unsigned char *set, size_t len, unsigned seat);
 int gdl_store_seat_restore(unsigned seat, const unsigned char *recs, int n);
 void gdl_store_resume_live(void);
+
+/* A session that didn't start (net.c gdl_net_start) and the game goes on
+ * without closing: T:\ and U:\ are this console's disk again. Not for the
+ * end of one that ran: the game starts again then, in a new process. */
+void gdl_store_end(void);
 
 int gdl_store_active(void);
 /* Whose U:\ the game sees: player `plyr` (0 to 3, the player's seat), or
@@ -108,7 +118,8 @@ uint64_t gdl_store_size(GdlMemFile *f);
 size_t gdl_store_read(GdlMemFile *f, uint64_t pos, void *buf, size_t n);
 size_t gdl_store_write(GdlMemFile *f, uint64_t pos, const void *buf, size_t n);
 /* Closes; a save slot's Game.xsv or the options written by this
- * console's own slot are put on its disk then. */
+ * console's own slot are put on its disk then, within the game's limits
+ * (gdl_char_clamp, gdl_prefs_clamp). The session keeps what was written. */
 void gdl_store_close(GdlMemFile *f, int wrote);
 
 /* Save folders (save.c). dir is a folder name (gdl_save_dir_name). */

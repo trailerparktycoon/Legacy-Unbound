@@ -67,6 +67,10 @@ def extract(path, fails, who):
 
 def lan(exe, disc, work):
     """The session on this machine: (host folder, joiner folder)."""
+    runs = os.path.join(ROOT, "scratch", "runs", "ci-desync")
+    # An earlier session's dumps would be taken for this one's: their names
+    # hold the frame, which moves by one or two with the delay.
+    shutil.rmtree(runs, ignore_errors=True)
     p = subprocess.run([sys.executable, os.path.join(SCR, "netrun.py"), "ci-desync", "--frames", str(FRAMES),
                         "--no-ref", "--exe", exe, "--disc", disc, "--timeout", "400",
                         "--host-extra", "GDL_STATEHASH_EVERY=1,GDL_NET_RESYNC=0",
@@ -74,7 +78,6 @@ def lan(exe, disc, work):
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     with open(os.path.join(work, "netrun.txt"), "w") as f:
         f.write(p.stdout)
-    runs = os.path.join(ROOT, "scratch", "runs", "ci-desync")
     return os.path.join(runs, "host"), os.path.join(runs, "join1")
 
 
@@ -99,7 +102,10 @@ def android_join(exe, disc, work, address):
     host = subprocess.Popen([exe], cwd=hd, env=he, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     # No pad script there: the joiner stands still, and the host's pads
     # start the game.
-    cmd = [sys.executable, os.path.join(SCR, "android.py"), "run", "--out", ad, "--timeout", "400"]
+    # The time limit is only for a run that hangs. The emulator draws four or
+    # five frames a second here: frame 2400 came at 364 s in a run that
+    # passed, and at 394 s on a busier Mac.
+    cmd = [sys.executable, os.path.join(SCR, "android.py"), "run", "--out", ad, "--timeout", "700"]
     for k, v in dict(GDL_FIXED_CLOCK="1", GDL_STUBS="continue", GDL_MOVIES="0",
                      GDL_FRAMES=str(FRAMES), GDL_NET="join", GDL_NET_ADDRESS="%s:%d" % (address, port),
                      GDL_NET_PACE="1", GDL_NET_TEST_ID=run_id, GDL_NET_SPOIL=str(SPOIL), GDL_NET_RESYNC="0").items():

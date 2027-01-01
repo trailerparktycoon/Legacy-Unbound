@@ -16,14 +16,11 @@ script, like any repeatable run ([determinism.md](determinism.md)).
 
 ## The warp
 
-The game has its own debug wave select (`set_wave`, an options-menu
-entry not reachable in the retail menus). Choosing a wave there stores it
-at 0xBD4D44 and sets `skip_wave` to 0x10000 plus the wave; with
-`skip_wave` at 3 or more every player is asked to leave the level, and
-when `game_wave` is negative `_next_world` takes the stored wave instead
-of the players' own. The warp does the same three writes once player 1
-is playing in the Tower, then, when the level has loaded, puts
-`game_wave` back to the level as a normal entry would.
+The game has a debug menu for choosing a level, which players can't reach. The warp does what
+it does: once player 1 is playing in the Tower, it stores the level at 0xBD4D44, sets
+`skip_wave` to 0x10000 plus the level, and makes `game_wave` negative.
+
+When the level has loaded, it sets `game_wave` back, as a normal entry would.
 
 A wave is the world number shifted left 8 bits, or'd with the level
 index; `_FindWave` turns a code such as `A1` into one, from the letters in

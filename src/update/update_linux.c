@@ -1,28 +1,36 @@
 /* The Linux folder build's update (gdl_update.h, docs/updater.md): the
  * release's legacy-unbound-linux-x86_64.tar.gz, checked against
- * SHA256SUMS, unpacked into update/ beside the install with the system's
- * tar, every entry checked, then the program's own names swapped in. The
+ * SHA256SUMS, unpacked into OWN_DIR in the install with the system's tar,
+ * every entry checked, then the program's own names swapped in. The
  * player's disc/, gdl.iso, saves, settings and anything else in the folder
- * are never named, so never touched. */
+ * are never named, so never touched: the only folder ever deleted with
+ * whatever is in it is OWN_DIR. */
 #if defined(__linux__) && !defined(__SWITCH__)
 #define _GNU_SOURCE
 #include "gdl_update.h"
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <ftw.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #define TOP_DIR "legacy-unbound-linux-x86_64"
+/* The update's own folder, deleted with all that is in it: hidden, and no
+ * name a player would pick (the Mac's is the same). In it: the tarball,
+ * stage/ (unpacked), old/ (what the swap moved aside; done/ once every new
+ * file is in). */
+#define OWN_DIR ".legacy-unbound-update"
 
 /* What an update installs: tools/scripts/package_linux.py's list. lib/ is
- * swapped as a whole. A name the release adds later is left in update/ and
+ * swapped as a whole. A name the release adds later is left in stage/ and
  * never installed by this version; one this list has and the release
  * hasn't stays as it is. */
 static const char *const files[] = {"gdl", "gdl-launcher", "README-linux.txt", "LICENSE.txt", "NOTICE.md",
@@ -155,26 +163,176 @@ static int untar(const char *tarball, const char *into)
     return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
 }
 
+/* A real folder, not a link to one. */
+static int is_dir(const char *p)
+{
+    struct stat st;
+
+    return lstat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static int is_there(const char *p)
+{
+    struct stat st;
+
+    return lstat(p, &st) == 0;
+}
+
+/* A swap that didn't finish: every file it moved aside goes back, and the
+ * new one in its place back to stage/, as do the names it added (a bit
+ * each). Nothing is deleted. 0 when no old file is left without its place. */
+static int undo_swap(const char *install_dir, const char *own, unsigned added)
+{
+    char was[1400], dst[1400], src[1400];
+    int left = 0;
+
+    for (int i = 0; files[i]; i++) {
+        snprintf(was, sizeof was, "%s/old/%s", own, files[i]);
+        snprintf(src, sizeof src, "%s/stage/" TOP_DIR "/%s", own, files[i]);
+        join(dst, sizeof dst, install_dir, files[i]);
+        if (!is_there(was) && !(added >> i & 1))
+            continue;
+        if (is_there(dst))
+            rename(dst, src);
+        if (is_there(was) && rename(was, dst) != 0 && !is_there(dst))
+            left = 1;
+    }
+    return left ? -1 : 0;
+}
+
+/* What a player put in lib/ moves on to the new lib/. 0 when nothing of
+ * theirs is left in the old one. */
+static int keep_theirs(const char *from, const char *to)
+{
+    char a[1700], b[1700];
+    struct dirent *e;
+    int left = 0;
+    DIR *d;
+
+    if (!is_dir(from))
+        return 0;
+    if (!(d = opendir(from)))
+        return -1;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || lib_name(e->d_name))
+            continue;
+        join(a, sizeof a, from, e->d_name);
+        join(b, sizeof b, to, e->d_name);
+        if (is_there(b) || rename(a, b) != 0)
+            left = 1;
+    }
+    closedir(d);
+    return left ? -1 : 0;
+}
+
+/* The libraries in a lib/ of ours, then the folder when that was all. */
+static void rm_libs(const char *lib)
+{
+    char p[1700];
+    struct dirent *e;
+    DIR *d;
+
+    if (!is_dir(lib) || !(d = opendir(lib)))
+        return;
+    while ((e = readdir(d)) != NULL)
+        if (lib_name(e->d_name)) {
+            join(p, sizeof p, lib, e->d_name);
+            unlink(p);
+        }
+    closedir(d);
+    rmdir(lib);
+}
+
+/* What a broken-off update of 0.9.8 or older left: update/ and .old names.
+ * Those versions deleted any folder called update, a player's own too, so
+ * here only the names they made go, and a folder with more in it stays.
+ * They made update/stage/ first: without it nothing here is theirs. */
+static void clear_older(const char *install_dir)
+{
+    char upd[1100], stage[1200], p[1400], old[1400];
+
+    join(upd, sizeof upd, install_dir, "update");
+    join(stage, sizeof stage, upd, "stage");
+    if (!is_dir(upd) || !is_dir(stage))
+        return;
+    for (int i = 0; files[i]; i++) {
+        join(p, sizeof p, install_dir, files[i]);
+        snprintf(old, sizeof old, "%s.old", p);
+        if (!is_there(p))
+            rename(old, p); /* cut off between its two renames */
+        else if (strcmp(files[i], "lib") != 0)
+            unlink(old);
+        else if (keep_theirs(old, p) == 0)
+            rm_libs(old);
+    }
+    join(p, sizeof p, upd, GDL_UPDATE_LINUX_ASSET);
+    unlink(p);
+    join(p, sizeof p, upd, GDL_UPDATE_LINUX_ASSET ".part");
+    unlink(p);
+    join(old, sizeof old, stage, TOP_DIR);
+    if (is_dir(old)) {
+        for (int i = 0; files[i]; i++) {
+            join(p, sizeof p, old, files[i]);
+            if (strcmp(files[i], "lib") != 0)
+                unlink(p);
+            else
+                rm_libs(p);
+        }
+        rmdir(old);
+    }
+    rmdir(stage);
+    rmdir(upd);
+}
+
+/* OWN_DIR locked for this process: its descriptor, -1 when there is no
+ * such folder, -2 when another process is updating right now. */
+static int lock_own(const char *own)
+{
+    int fd = open(own, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+
+    if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK) {
+        close(fd);
+        return -2;
+    }
+    return fd;
+}
+
+/* Ends an update, finished or not, and deletes its folder, unless a file
+ * in it is the only one there is. */
+static void end_update(const char *install_dir, const char *own, unsigned added)
+{
+    char done[1200], lib[1200];
+
+    join(done, sizeof done, own, "done/lib");
+    join(lib, sizeof lib, install_dir, "lib");
+    if (is_dir(own) && (undo_swap(install_dir, own, added) != 0 || keep_theirs(done, lib) != 0))
+        return;
+    rm_tree(own);
+}
+
 void gdl_update_linux_cleanup(const char *install_dir)
 {
-    char p[1300];
+    char own[1100];
+    int fd;
 
-    join(p, sizeof p, install_dir, "update");
-    rm_tree(p);
-    for (int i = 0; files[i]; i++) {
-        snprintf(p, sizeof p, "%s/%s.old", install_dir, files[i]);
-        rm_tree(p);
-    }
+    join(own, sizeof own, install_dir, OWN_DIR);
+    fd = lock_own(own);
+    if (fd == -2)
+        return; /* the launcher or the game is updating: its folder stays */
+    end_update(install_dir, own, 0);
+    if (fd >= 0)
+        close(fd);
+    clear_older(install_dir);
 }
 
 int gdl_update_linux_apply(const GdlRelease *r, const char *install_dir, const char *token,
                            GdlHttpProgress progress, void *user, char *applied, int appliedsz, char *err, int errsz)
 {
-    char upd[1100], tarball[1200], stage[1200], top[1300], src[1400], dst[1400], old[1400], why[512];
-    const char *moved[16];
-    struct stat st;
+    char own[1100], tarball[1200], stage[1200], top[1300], old[1200], done[1200], src[1400], dst[1400], was[1400],
+        why[512];
+    unsigned added = 0;
     char *sums;
-    int n = 0, i, ok = 1;
+    int fd, i, ok = 0;
 
     if (applied && appliedsz > 0)
         applied[0] = 0;
@@ -184,68 +342,75 @@ int gdl_update_linux_apply(const GdlRelease *r, const char *install_dir, const c
     if (!sums)
         return -1;
 
-    /* 1. The tarball into update/, checked; unpacked there; every entry
-     *    checked. Nothing in the install changes until all of it passes. */
+    /* 1. The tarball into OWN_DIR, checked; unpacked there; every entry
+     *    checked. Nothing in the install changes until all of it passes.
+     *    The lock keeps a game or launcher started meanwhile from clearing
+     *    the folder. */
     gdl_update_linux_cleanup(install_dir);
-    join(upd, sizeof upd, install_dir, "update");
-    join(tarball, sizeof tarball, upd, GDL_UPDATE_LINUX_ASSET);
-    join(stage, sizeof stage, upd, "stage");
+    join(own, sizeof own, install_dir, OWN_DIR);
+    join(tarball, sizeof tarball, own, GDL_UPDATE_LINUX_ASSET);
+    join(stage, sizeof stage, own, "stage");
     join(top, sizeof top, stage, TOP_DIR);
-    if (mkdir(upd, 0755) != 0 || mkdir(stage, 0755) != 0) {
+    join(old, sizeof old, own, "old");
+    join(done, sizeof done, own, "done");
+    if (mkdir(own, 0755) != 0 || (fd = lock_own(own)) == -2) {
         free(sums);
-        gdl_update_linux_cleanup(install_dir);
-        return set_err(err, errsz, "couldn't make %s; nothing was changed", upd);
+        return set_err(err, errsz, "couldn't make %s; nothing was changed", own);
     }
-    if (gdl_update_download(r, sums, GDL_UPDATE_LINUX_ASSET, tarball, token, progress, user, why,
-                            (int)sizeof why) != 0) {
+    if (mkdir(stage, 0755) != 0 || mkdir(old, 0755) != 0) {
         free(sums);
-        gdl_update_linux_cleanup(install_dir);
-        snprintf(err, (size_t)errsz, "%s; nothing was changed", why);
-        return -1;
+        set_err(err, errsz, "couldn't make %s; nothing was changed", own);
+        goto end;
     }
+    i = gdl_update_download(r, sums, GDL_UPDATE_LINUX_ASSET, tarball, token, progress, user, why, (int)sizeof why);
     free(sums);
-    if (untar(tarball, stage) != 0 || lstat(top, &st) != 0 || !S_ISDIR(st.st_mode)) {
-        gdl_update_linux_cleanup(install_dir);
-        return set_err(err, errsz, "couldn't unpack the update (is tar installed?); nothing was changed", NULL);
+    if (i != 0) {
+        snprintf(err, (size_t)errsz, "%s; nothing was changed", why);
+        goto end;
     }
-    if (check_stage(top, err, errsz) != 0) {
-        gdl_update_linux_cleanup(install_dir);
-        return -1;
+    if (untar(tarball, stage) != 0 || !is_dir(top)) {
+        set_err(err, errsz, "couldn't unpack the update (is tar installed?); nothing was changed", NULL);
+        goto end;
     }
+    if (check_stage(top, err, errsz) != 0)
+        goto end;
+    /* The new files on the disk before the old ones go, so a power cut
+     * right after can't leave empty ones. */
+    if (fd >= 0)
+        syncfs(fd);
 
-    /* 2. Each name the update has: the old one to .old, the new one in.
+    /* 2. Each name the update has: the old one into old/, the new one in.
      *    A running program's file may be renamed on Linux; it keeps its
-     *    own copy until it exits. Any failure puts it all back. */
+     *    own copy until it exits. Until old/ becomes done/, any failure
+     *    puts it all back (undo_swap), at the next start if need be. */
     for (i = 0; files[i]; i++) {
         join(src, sizeof src, top, files[i]);
-        if (lstat(src, &st) != 0)
+        if (!is_there(src))
             continue;
         join(dst, sizeof dst, install_dir, files[i]);
-        snprintf(old, sizeof old, "%s.old", dst);
-        if ((lstat(dst, &st) == 0 && rename(dst, old) != 0) || rename(src, dst) != 0) {
-            if (lstat(dst, &st) != 0)
-                rename(old, dst);
-            snprintf(err, (size_t)errsz, "couldn't replace %s; the old files were put back", dst);
-            ok = 0;
+        join(was, sizeof was, old, files[i]);
+        if (!is_there(dst))
+            added |= 1u << i;
+        else if (rename(dst, was) != 0)
             break;
-        }
-        moved[n++] = files[i];
-    }
-    if (!ok) {
-        while (n-- > 0) {
-            join(dst, sizeof dst, install_dir, moved[n]);
-            snprintf(old, sizeof old, "%s.old", dst);
-            rm_tree(dst);
-            rename(old, dst); /* nothing to put back when the update added it */
-        }
-        gdl_update_linux_cleanup(install_dir);
-        return -1;
-    }
-    for (i = 0; i < n; i++)
+        if (rename(src, dst) != 0)
+            break;
         if (applied && appliedsz > 0)
-            snprintf(applied + strlen(applied), (size_t)appliedsz - strlen(applied), "%s%s", i ? " " : "",
-                     moved[i]);
-    gdl_update_linux_cleanup(install_dir);
-    return 0;
+            snprintf(applied + strlen(applied), (size_t)appliedsz - strlen(applied), "%s%s", applied[0] ? " " : "",
+                     files[i]);
+    }
+    if (files[i])
+        snprintf(err, (size_t)errsz, "couldn't replace %s; the old files were put back", dst);
+    else if (rename(old, done) != 0)
+        set_err(err, errsz, "couldn't finish in %s; the old files were put back", own);
+    else
+        ok = 1;
+end:
+    if (!ok && applied && appliedsz > 0)
+        applied[0] = 0;
+    end_update(install_dir, own, ok ? 0 : added);
+    if (fd >= 0)
+        close(fd);
+    return ok ? 0 : -1;
 }
 #endif

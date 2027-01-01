@@ -20,7 +20,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import vmenv  # noqa: E402
 
-FETCH = ("sudo sh -c 'cat /var/lib/gdl-relay/hourly.log.1 /var/lib/gdl-relay/hourly.log 2>/dev/null; "
+# Regular files only, and at most 16 MB (years of lines): the relay writes
+# them, so what is there is its word.
+FETCH = ("sudo sh -c 'for f in hourly.log.1 hourly.log; do f=/var/lib/gdl-relay/$f; "
+         "if [ -f $f ] && [ ! -L $f ]; then head -c 16777216 $f; fi; done; "
          "echo ===; cat /var/lib/gdl-relay-health/restarts.log 2>/dev/null; true'")
 
 
@@ -84,7 +87,8 @@ def main():
             sys.exit("relay_summary: %s" % vm.redact(r.stderr.strip())[-300:])
         stats, _, rest = r.stdout.partition("===")
         lines, restarts = stats.splitlines(), rest.splitlines()
-    print("\n".join(summary(lines, restarts, a.days, datetime.datetime.now(datetime.timezone.utc))))
+    out = "\n".join(summary(lines, restarts, a.days, datetime.datetime.now(datetime.timezone.utc)))
+    print(vm.redact(out) if not a.file else out)
     return 0
 
 

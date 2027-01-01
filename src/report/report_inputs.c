@@ -89,7 +89,10 @@ int gdl_report_inputs_append(const char *dump, const unsigned char *gdll, size_t
             fclose(f);
             goto out;
         }
-        fclose(g);
+        if (fclose(g) != 0) {
+            fclose(f);
+            goto out;
+        }
         fprintf(f, "\ninputs: too long for the report (%zu bytes), full log in %s\n", bn, base);
         snprintf(said, saidn, "the inputs (%zu bytes, too long for a report) are in %s", n, side);
     } else {
@@ -101,7 +104,9 @@ int gdl_report_inputs_append(const char *dump, const unsigned char *gdll, size_t
         snprintf(said, saidn, "the session's inputs, frames %u-%u (%zu bytes, %zu in the report), are in %s",
                  (unsigned)first, (unsigned)last, n, bn, dump);
     }
-    rc = fclose(f) == 0 ? 0 : -1;
+    rc = !ferror(f) ? 0 : -1;
+    if (fclose(f) != 0)
+        rc = -1;
 out:
     free(gz);
     free(text);

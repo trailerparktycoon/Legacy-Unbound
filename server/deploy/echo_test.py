@@ -27,13 +27,14 @@ def main():
     s.settimeout(2.0)
     ok, rtts = 0, []
     for i in range(a.count):
-        msg = b"gdl-echo %d %f" % (i, time.time())
+        # udp_echo.py answers "gdl-echo ..." with "gdl-back ..." and the rest.
+        rest = b"%d %f" % (i, time.time())
         t = time.monotonic()
-        s.sendto(msg, (host, a.port))
+        s.sendto(b"gdl-echo " + rest, (host, a.port))
         try:
             while True:
                 data, _ = s.recvfrom(2048)
-                if data == msg:
+                if data == b"gdl-back " + rest:
                     ok += 1
                     rtts.append((time.monotonic() - t) * 1000)
                     break

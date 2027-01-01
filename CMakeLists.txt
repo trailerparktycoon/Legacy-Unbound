@@ -12,6 +12,30 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# A compiler cache when one is installed (ccache, else sccache), so a new
+# worktree's first build reuses what another built: the same sources give
+# the same objects. Paths under the worktree count as relative (base dir),
+# so worktrees laid out alike share hits. Not with Visual Studio's
+# generator, which runs no launcher, and never for a release build
+# (-DGDL_VERSION=X): what ships is compiled fresh, as before.
+# -DGDL_CCACHE=OFF builds without it.
+option(GDL_CCACHE "use ccache or sccache when found (dev builds only)" ON)
+if(GDL_CCACHE AND (NOT DEFINED GDL_VERSION OR GDL_VERSION STREQUAL "dev")
+   AND NOT CMAKE_GENERATOR MATCHES "Visual Studio" AND NOT CMAKE_C_COMPILER_LAUNCHER)
+  find_program(GDL_CCACHE_EXE NAMES ccache sccache)
+  if(GDL_CCACHE_EXE)
+    if(GDL_CCACHE_EXE MATCHES "sccache")
+      set(_gdl_launch "${GDL_CCACHE_EXE}")
+    else()
+      set(_gdl_launch "${CMAKE_COMMAND}" -E env "CCACHE_BASEDIR=${CMAKE_SOURCE_DIR}" CCACHE_NOHASHDIR=1
+          "${GDL_CCACHE_EXE}")
+    endif()
+    set(CMAKE_C_COMPILER_LAUNCHER ${_gdl_launch})
+    set(CMAKE_CXX_COMPILER_LAUNCHER ${_gdl_launch})
+    message(STATUS "gdl: compiler cache ${GDL_CCACHE_EXE}")
+  endif()
+endif()
+
 # 32-bit first: the Xbox code and data assume 4-byte pointers. A 32-bit
 # build needs an x86 host (Windows: -A Win32; Linux: -m32). macOS arm64
 # has no 32-bit target, so the Mac build is 64-bit and goes through the
@@ -256,6 +280,7 @@ add_library(gdl_platform STATIC
   src/platform/button_words.c
   src/platform/pad_layout.c
   src/platform/portable.c
+  src/platform/own_path.c
   src/platform/big_alloc.c)
 gdl_target_defaults(gdl_platform)
 target_compile_definitions(gdl_platform PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -288,6 +313,17 @@ endif()
 
 # Before the modules, so their tests register.
 enable_testing()
+# Every test's settings and saves: a scratch folder in the build in place of
+# the player's, emptied each time ctest starts. ctest reads this file first,
+# so no test has to be named, and one that sets its own GDL_USER_DIR keeps it.
+file(WRITE "${CMAKE_BINARY_DIR}/test_user_dir.cmake" "\
+file(REMOVE_RECURSE \"${CMAKE_BINARY_DIR}/test-user\")
+file(MAKE_DIRECTORY \"${CMAKE_BINARY_DIR}/test-user\")
+set(ENV{GDL_USER_DIR} \"${CMAKE_BINARY_DIR}/test-user\")
+")
+set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${CMAKE_BINARY_DIR}/test_user_dir.cmake")
+add_test(NAME scratch_user_dir COMMAND Python3::Interpreter
+  "${PROJECT_SOURCE_DIR}/tools/scripts/ctest_list.py" --scratch "${CMAKE_BINARY_DIR}/test-user")
 
 # The XDK replacement modules (src/platform/xdk/README.md). Each folder owns
 # its own CMakeLists.txt. gdl_platform calls their hooks and they use its
@@ -311,7 +347,7 @@ add_subdirectory(src/platform/boot)
 if(GDL_ANDROID)
   # SDLActivity loads libmain.so and calls its SDL_main (SDL_main.h
   # renames main).
-  add_library(gdl SHARED src/platform/sdl/main.c src/platform/sdl/disc_find.c)
+  add_library(gdl SHARED src/platform/sdl/main.c src/platform/sdl/disc_find.c src/platform/sdl/disc_pick.c)
   set_target_properties(gdl PROPERTIES OUTPUT_NAME main)
   gdl_target_defaults(gdl)
   target_link_libraries(gdl PRIVATE gdl_platform)
@@ -319,7 +355,7 @@ if(GDL_ANDROID)
   # process (main.c's __wrap_exit).
   target_link_options(gdl PRIVATE -Wl,--wrap=exit)
 else()
-add_executable(gdl src/platform/sdl/main.c src/platform/sdl/disc_find.c)
+add_executable(gdl src/platform/sdl/main.c src/platform/sdl/disc_find.c src/platform/sdl/disc_pick.c)
 gdl_target_defaults(gdl)
 target_link_libraries(gdl PRIVATE gdl_platform)
 # The port owns main(); no SDL2main.
@@ -408,6 +444,11 @@ endif()
 add_subdirectory(src/update)
 # Problem reports: collect, redact, pack and send (src/report, docs/report.md).
 add_subdirectory(src/report)
+# The game layer's tests that need no decomp headers, in every desktop build
+# (src/game itself is added below, only where the decomp's C is built).
+if(NOT NINTENDO_SWITCH AND NOT GDL_ANDROID)
+  add_subdirectory(src/game/tests)
+endif()
 
 # The decomp's C as a library, its stubs and a link check (the Switch, and
 # 64-bit Windows with GDL_GAME_C; src/game/CMakeLists.txt).
@@ -424,6 +465,10 @@ endif()
 if(NOT NINTENDO_SWITCH AND NOT GDL_ANDROID)
   add_subdirectory(launcher)
 endif()
+
+# The HD texture packs' tests: the game's side and the launcher's
+# (src/texpack/tests, docs/hd-textures.md).
+add_subdirectory(src/texpack/tests)
 
 # The Linux folder build (docs/linux.md, tools/scripts/package_linux.py):
 # gdl and gdl-launcher side by side with the shared libraries in lib/, found
@@ -452,6 +497,12 @@ if(GDL_MACOS)
   add_test(NAME package_macos_selftest
     COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/package_macos.py" --self-test)
   set_tests_properties(package_macos_selftest PROPERTIES PASS_REGULAR_EXPRESSION "self-test PASS")
+endif()
+
+# Every released version's saves and settings still load (docs/old-saves.md):
+# the game's own save code over the port's, and every platform's settings.
+if(NOT NINTENDO_SWITCH AND NOT GDL_ANDROID)
+  add_subdirectory(src/platform/tests/old_saves)
 endif()
 
 # The platform smoke test (headless ctest here, gdl_smoke.nro on the Switch).
@@ -494,6 +545,16 @@ add_test(NAME platform_fpu COMMAND platform_fpu)
 add_test(NAME platform_fpu_env COMMAND platform_fpu 037F)
 set_tests_properties(platform_fpu_env PROPERTIES ENVIRONMENT "GDL_X87_CW=037F")
 
+# The memory game memory points at: each block goes back to the heap it came
+# from, also when the C library's blocks lie in the arena's address range
+# (src/platform/xdk/xdk_mem.c, built into the test, so gdl_platform's own
+# copy stays out).
+add_executable(platform_xdk_mem src/platform/xdk/tests/test_xdk_mem.c)
+gdl_target_defaults(platform_xdk_mem)
+target_link_libraries(platform_xdk_mem PRIVATE gdl_platform)
+target_compile_definitions(platform_xdk_mem PRIVATE SDL_MAIN_HANDLED)
+add_test(NAME platform_xdk_mem COMMAND platform_xdk_mem)
+
 # The game files next to the game and the launcher: disc/Default.xbe found
 # as disc/default.xbe off Windows, where names keep their case
 # (src/platform/sdl/disc_find.c). The folder holds an empty file, no game file.
@@ -508,12 +569,49 @@ gdl_target_defaults(platform_disc_find)
 target_compile_definitions(platform_disc_find PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME platform_disc_find COMMAND platform_disc_find "${GDL_DISC_FIND_DIR}/")
 
+# The picked disc image, under any name, and what is found without a pick
+# (src/platform/sdl/disc_pick.c). The test writes its own small stand-in
+# images; no game file.
+add_executable(platform_disc_pick src/platform/sdl/tests/test_disc_pick.c src/platform/sdl/disc_pick.c
+  src/platform/sdl/disc_find.c src/platform/xdk/xapi/xiso.c)
+gdl_target_defaults(platform_disc_pick)
+target_include_directories(platform_disc_pick PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_compile_definitions(platform_disc_pick PRIVATE _CRT_SECURE_NO_WARNINGS SDL_MAIN_HANDLED)
+target_link_libraries(platform_disc_pick PRIVATE gdl_platform)
+file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/test_disc_pick/none" "${PROJECT_BINARY_DIR}/test_disc_pick/any"
+  "${PROJECT_BINARY_DIR}/test_disc_pick/old" "${PROJECT_BINARY_DIR}/test_disc_pick/folder/disc")
+add_test(NAME platform_disc_pick COMMAND platform_disc_pick "${PROJECT_BINARY_DIR}/test_disc_pick")
+
+# The per-user folder and the game's own as fopen takes them on Windows,
+# with accented, Cyrillic and Japanese names (src/platform/own_path.c).
+add_executable(platform_own_path src/platform/sdl/tests/test_own_path.c)
+gdl_target_defaults(platform_own_path)
+target_link_libraries(platform_own_path PRIVATE gdl_platform)
+target_compile_definitions(platform_own_path PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
+file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/test_own_path")
+add_test(NAME platform_own_path COMMAND platform_own_path "${PROJECT_BINARY_DIR}/test_own_path")
+# default.xbe's headers and sections when they are wrong (src/platform/xbe.c),
+# in a small file the test makes up.
+add_executable(platform_xbe src/platform/tests/test_xbe.c)
+gdl_target_defaults(platform_xbe)
+target_include_directories(platform_xbe PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_compile_definitions(platform_xbe PRIVATE _CRT_SECURE_NO_WARNINGS)
+file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/test_xbe")
+add_test(NAME platform_xbe COMMAND platform_xbe "${PROJECT_BINARY_DIR}/test_xbe")
+
 # Invite links: only a link of exactly the right shape gives a room code
 # (include/gdl_invite.h).
 add_executable(platform_invite src/platform/sdl/tests/test_invite.c)
 gdl_target_defaults(platform_invite)
 target_include_directories(platform_invite PRIVATE "${PROJECT_SOURCE_DIR}/include")
 add_test(NAME platform_invite COMMAND platform_invite)
+# Android's end (InviteActivity.java): the same links, and nothing but the
+# room's code gets in. The public copy of the code has no android/.
+if(EXISTS "${PROJECT_SOURCE_DIR}/android/app/src/main/AndroidManifest.xml")
+  add_test(NAME android_invite
+    COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/test_android_invite.py")
+  set_tests_properties(android_invite PROPERTIES PASS_REGULAR_EXPRESSION "test_android_invite: PASS")
+endif()
 
 # Room codes from the keyboard: a typed T stays T though T is also the
 # pad's Up, and other layouts type their own letters (include/gdl_room_keys.h).
@@ -523,6 +621,26 @@ target_include_directories(platform_room_keys PRIVATE "${PROJECT_SOURCE_DIR}/inc
 target_link_libraries(platform_room_keys PRIVATE SDL2::SDL2)
 target_compile_definitions(platform_room_keys PRIVATE SDL_MAIN_HANDLED)
 add_test(NAME platform_room_keys COMMAND platform_room_keys)
+
+# The game's clock: pauses and freezes taken out, the fixed clock's exact
+# frames, and the display's vblanks on its scale, on a performance counter
+# the test moves (src/platform/sdl/clock.c).
+if(NOT NINTENDO_SWITCH AND NOT ANDROID)
+  add_executable(platform_clock src/platform/sdl/tests/test_clock.c)
+  gdl_target_defaults(platform_clock)
+  target_link_libraries(platform_clock PRIVATE SDL2::SDL2)
+  target_compile_definitions(platform_clock PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
+  add_test(NAME platform_clock COMMAND platform_clock)
+
+  # Vsync's choice for each display's refresh rate and driver, and the held
+  # picture's way to the render thread (platform.c, included by the test).
+  add_executable(platform_vsync src/platform/sdl/tests/test_vsync_choice.c)
+  gdl_target_defaults(platform_vsync)
+  target_link_libraries(platform_vsync PRIVATE gdl_platform)
+  target_compile_definitions(platform_vsync PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
+  add_test(NAME platform_vsync COMMAND platform_vsync)
+  set_tests_properties(platform_vsync PROPERTIES ENVIRONMENT "GDL_HEADLESS=1;SDL_AUDIODRIVER=dummy")
+endif()
 
 # gamescope and the Steam Deck from the session's variables, for starting in
 # fullscreen there (src/platform/sdl/gamescope.c).
@@ -547,3 +665,29 @@ target_link_libraries(platform_config PRIVATE gdl_platform)
 target_compile_definitions(platform_config PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test_config")
 add_test(NAME platform_config COMMAND platform_config "${CMAKE_CURRENT_BINARY_DIR}/test_config")
+
+# The player's settings are never lost: any value saved comes back, a write
+# that fails keeps the old file, hand-edited and older files keep what they
+# say, the environment is never written into it, and a screen's caps change
+# the saved scale only where they should (src/platform/sdl/config.c, which
+# the test includes to make its file calls fail). Also portable mode's folder.
+if(NOT NINTENDO_SWITCH AND NOT ANDROID)
+  add_executable(platform_settings_safety src/platform/sdl/tests/test_settings_safety.c)
+  gdl_target_defaults(platform_settings_safety)
+  target_link_libraries(platform_settings_safety PRIVATE gdl_platform)
+  target_compile_definitions(platform_settings_safety PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
+  add_test(NAME platform_settings_safety COMMAND platform_settings_safety)
+
+  # The game's Options > Graphics page: every line's every choice, left and
+  # right, does what its words say and is there after a restart; what each
+  # screen is offered; odd values from the file (src/platform/sdl/video_options.c).
+  # config.c's folders, on a tree where it finds them through this file.
+  file(GLOB GDL_OWN_PATH_C "${PROJECT_SOURCE_DIR}/src/platform/own_path.c")
+  add_executable(platform_video_options src/platform/sdl/tests/test_video_options.c src/platform/sdl/config.c
+    src/platform/portable.c ${GDL_OWN_PATH_C})
+  gdl_target_defaults(platform_video_options)
+  target_link_libraries(platform_video_options PRIVATE SDL2::SDL2)
+  target_compile_definitions(platform_video_options PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test_video_options")
+  add_test(NAME platform_video_options COMMAND platform_video_options "${CMAKE_CURRENT_BINARY_DIR}/test_video_options")
+endif()

@@ -54,7 +54,9 @@ void ui_report_open(UiReport *s, const char *const *dirs, const char *log, const
     if (SDL_WasInit(SDL_INIT_VIDEO) && SDL_IsTextInputActive())
         SDL_StopTextInput();
     gdl_report_init(&s->rep, NULL, gpu);
-    /* GDL_LOG's file, whatever it's called, goes as gdl.log. */
+    gdl_report_collect(&s->rep, dirs);
+    /* GDL_LOG's file, whatever it's called, goes as gdl.log, in place of
+     * one from dirs. */
     if (log && *log && (f = fopen(log, "rb")) != NULL) {
         size_t cap = 4u << 20, n;
         char *buf = (char *)malloc(cap);
@@ -70,7 +72,6 @@ void ui_report_open(UiReport *s, const char *const *dirs, const char *log, const
         }
         fclose(f);
     }
-    gdl_report_collect(&s->rep, dirs);
     /* Tests: GDL_REPORT_FILL=<n> starts with n characters typed, for the
      * description's limit on a console where typing 2,000 is slow. */
     {
@@ -326,6 +327,7 @@ int ui_report_click(UiReport *s, float x, float y)
             }
             if (s->step == UI_REP_TYPE && s->hits[i].what == UI_REP_B_BACK)
                 return UI_REP_CLOSE;
+            s->nhits = 0; /* a second click waits until the next page is drawn */
             return ui_report_input(s, (unsigned)s->hits[i].what);
         }
     return UI_REP_KEEP;
@@ -407,9 +409,12 @@ static float wrap_text(UiCanvas *c, float size, float x, float y, float w, float
 
     while (1) {
         unsigned char ch = (unsigned char)*s;
-        size_t l = !ch ? 0 : ch < 0x80 ? 1 : ch >= 0xF0 ? 4 : ch >= 0xE0 ? 3 : 2;
+        size_t l = !ch ? 0 : ch < 0x80 ? 1 : ch >= 0xF0 ? 4 : ch >= 0xE0 ? 3 : 2, k;
         char one[5];
         float cw;
+        for (k = 1; k < l; k++) /* never past the end, whatever was typed */
+            if (((unsigned char)s[k] & 0xC0) != 0x80)
+                l = k;
         if (!ch || ch == '\n') {
             line[n] = 0;
             if (draw)
@@ -571,19 +576,22 @@ static void page_sent(UiCanvas *c, UiReport *s, float w, float h)
 
     heading(c, "REPORT A PROBLEM", s->github ? "Sent. Now the issue form" : "Sent, privately");
     if (s->github && s->qr_size > 0) {
-        /* The QR code on white, with its quiet zone. */
-        /* Whole units a module, so the modules stay even. */
-        float cell = (float)(int)(300.0f / (float)(s->qr_size + 8)), side, qx, qy = 124;
-        if (cell < 2)
-            cell = 2;
-        side = cell * (float)(s->qr_size + 8);
-        qx = w - X0 - side;
+        /* The QR code on white, with its quiet zone of four modules. Each
+         * module is whole pixels at a whole pixel, at any scale: else their
+         * edges blur, and thin grey lines cross the dark parts. */
+        int n = s->qr_size, dots = (int)(300.0f * c->scale) / (n + 8);
+        float cell = (float)(dots > 2 ? dots : 2) / c->scale, side = cell * (float)(n + 8);
+        float qx = (float)(int)((w - X0 - side) * c->scale + 0.5f) / c->scale;
+        float qy = (float)(int)(124 * c->scale + 0.5f) / c->scale;
         ui_rect(c, qx, qy, side, side, UI_RGB(255, 255, 255));
-        for (int my = 0; my < s->qr_size; my++)
-            for (int mx = 0; mx < s->qr_size; mx++)
-                if (s->qr[my * s->qr_size + mx])
-                    ui_rect(c, qx + (float)(mx + 4) * cell, qy + (float)(my + 4) * cell, cell + 0.02f, cell + 0.02f,
+        for (int my = 0; my < n; my++)
+            for (int mx = 0, run; mx < n; mx += run + 1) {
+                for (run = 0; mx + run < n && s->qr[my * n + mx + run];)
+                    run++;
+                if (run)
+                    ui_rect(c, qx + (float)(mx + 4) * cell, qy + (float)(my + 4) * cell, (float)run * cell, cell,
                             UI_RGB(0, 0, 0));
+            }
         ui_text(c, UI_REGULAR, 13, X0, y, TEXT2, "Your report code:");
         ui_text(c, UI_BOLD, 34, X0, y + 44, ACCENT, s->code);
         ui_text(c, UI_REGULAR, 14, X0, y + 84, TEXT2, "Scan the code to open the bug form with it filled in,");
@@ -601,7 +609,7 @@ static void page_sent(UiCanvas *c, UiReport *s, float w, float h)
     {
         float x = X0, yb = h - 26;
         x = pad_button(c, s, x, yb, UI_REP_B_OK, "Done");
-        if (s->github && !s->launcher && !s->switch_buttons)
+        if (s->github && !s->launcher && strcmp(s->rep.platform, "switch") != 0) /* it has no browser */
             pad_button(c, s, x, yb, UI_REP_B_X, "Open in the browser");
         else if (s->github && s->launcher)
             pad_button(c, s, x, yb, UI_REP_B_X, "Open the form again");
@@ -622,7 +630,7 @@ static void page_saved(UiCanvas *c, UiReport *s, float w, float h)
                 "Try again later, or attach gdl.log and any crash-*.txt from that folder to a bug report on");
         ui_text(c, UI_REGULAR, 13, X0, y + 110, MUTED, "github.com/trailerparktycoon/Legacy-Unbound/issues.");
     } else {
-        ui_text(c, UI_REGULAR, 15, X0, y + 36, BAD, "It couldn't be saved either.");
+        ui_text(c, UI_REGULAR, 15, X0, y + 36, BAD, "It couldn't be saved either: free some space on this device, then report it again.");
     }
     pad_button(c, s, X0, h - 26, UI_REP_B_OK, "Done");
 }

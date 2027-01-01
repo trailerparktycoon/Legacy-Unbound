@@ -112,16 +112,35 @@ static int split_names(const char *list, char names[MAX_BIND][32])
     return n;
 }
 
+/* A key by SDL's name, or by its number as the Buttons page shows and
+ * saves the ones SDL has no usable name for ("Key 100"). */
+static int key_by_name(const char *name)
+{
+    int sc = (int)SDL_GetScancodeFromName(name);
+
+    if (sc == SDL_SCANCODE_UNKNOWN && SDL_strncasecmp(name, "Key ", 4) == 0) {
+        char *end;
+        long v = strtol(name + 4, &end, 10);
+        if (!*end && v > 0 && v < SDL_NUM_SCANCODES)
+            sc = (int)v;
+    }
+    return sc;
+}
+
 int gdl_pad_parse_keys(const char *list, int *codes, int max)
 {
     char names[MAX_BIND][32];
     int i, n = split_names(list, names), k = 0;
 
+    /* Nothing between commas is the comma key, whose name it is (the
+     * launcher writes it so). */
+    if (!n && max > 0 && list && strchr(list, ','))
+        codes[k++] = SDL_SCANCODE_COMMA;
     for (i = 0; i < n && k < max; i++) {
-        SDL_Scancode sc = SDL_GetScancodeFromName(names[i]);
+        int sc = key_by_name(names[i]);
         if (sc == SDL_SCANCODE_UNKNOWN)
             return -1 - i;
-        codes[k++] = (int)sc;
+        codes[k++] = sc;
     }
     return k;
 }
@@ -463,7 +482,6 @@ void gdl_buttons_row_pad(int player, int row, char *out, size_t n)
 
 void gdl_buttons_row_keys(int player, int row, char *out, size_t n)
 {
-    int i;
     size_t len = 0;
 
     load();
@@ -489,8 +507,10 @@ static int same(const PadInput *a, const PadInput *b)
     return a->axis == b->axis && a->id == b->id;
 }
 
-/* The control takes the input alone; whichever had it gets the control's
- * old first one when that leaves it with none. */
+/* The control takes the input; whichever had it gives it up, and gets the
+ * control's old first one when that leaves it with none. With no old one to
+ * give (the control had none, or this one already) it keeps the input too:
+ * the page never leaves a control without a button. */
 static void bind_pad_input(int p, int c, PadInput in)
 {
     PadInput old = pad_bind[p][c][0];
@@ -502,8 +522,8 @@ static void bind_pad_input(int p, int c, PadInput in)
         for (i = k = 0; i < npad[p][o]; i++)
             if (!same(&pad_bind[p][o][i], &in))
                 pad_bind[p][o][k++] = pad_bind[p][o][i];
-        if (k == 0 && npad[p][o] > 0 && had && !same(&old, &in))
-            pad_bind[p][o][k++] = old;
+        if (k == 0 && npad[p][o] > 0)
+            pad_bind[p][o][k++] = had ? old : in;
         npad[p][o] = k;
     }
     pad_bind[p][c][0] = in;
@@ -523,8 +543,8 @@ static void bind_key(int c, SDL_Scancode sc)
         for (i = k = 0; i < nkeys[o]; i++)
             if (key_bind[o][i] != sc)
                 key_bind[o][k++] = key_bind[o][i];
-        if (k == 0 && nkeys[o] > 0 && had && old != sc)
-            key_bind[o][k++] = old;
+        if (k == 0 && nkeys[o] > 0)
+            key_bind[o][k++] = had ? old : sc;
         nkeys[o] = k;
     }
     key_bind[c][0] = sc;
@@ -581,12 +601,15 @@ static int pressed_input(const GdlPhys *ph, PadInput *in)
     return 0;
 }
 
+/* The first key down. Android's Back isn't one: it is a gesture, or what many
+ * handhelds send along with the pad's B, a moment before or after it
+ * (gdl_system_back.h). */
 static int pressed_key(const uint8_t *k, int nk)
 {
     int i;
 
     for (i = 1; k && i < nk; i++)
-        if (k[i])
+        if (k[i] && i != SDL_SCANCODE_AC_BACK)
             return i;
     return 0;
 }
@@ -692,9 +715,22 @@ static void format_player(int p, char *out, size_t n)
     }
 }
 
+/* A key as gdl.ini has it: SDL's name when that reads back as the same key
+ * from a list, else its number. */
+static void key_setting(SDL_Scancode sc, char *out, size_t n)
+{
+    const char *s = SDL_GetScancodeName(sc);
+
+    if (strchr(s, ',') || SDL_GetScancodeFromName(s) != sc)
+        snprintf(out, n, "Key %d", (int)sc);
+    else
+        snprintf(out, n, "%s", s);
+}
+
 int gdl_buttons_save(int player)
 {
-    static char pad_value[1024], key_values[NCONTROLS][96], key_envs[NCONTROLS][40];
+    /* 16 controls of up to four names each, the longest 13 characters. */
+    static char pad_value[1400], key_values[NCONTROLS][128], key_envs[NCONTROLS][40];
     const char *envs[NCONTROLS + 1], *vals[NCONTROLS + 1];
     char pad_env[32];
     int p = clamp_player(player), n = 0, c, i;
@@ -711,8 +747,9 @@ int gdl_buttons_save(int player)
             size_t len = 0;
             key_values[c][0] = 0;
             for (i = 0; i < nkeys[c]; i++) {
-                snprintf(key_values[c] + len, sizeof key_values[c] - len, "%s%s", i ? ", " : "",
-                         SDL_GetScancodeName(key_bind[c][i]));
+                char name[32];
+                key_setting(key_bind[c][i], name, sizeof name);
+                snprintf(key_values[c] + len, sizeof key_values[c] - len, "%s%s", i ? ", " : "", name);
                 len = strlen(key_values[c]);
             }
             snprintf(key_envs[c], sizeof key_envs[c], "GDL_KEY_%s", controls[c].name);

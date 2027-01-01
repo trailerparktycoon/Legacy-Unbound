@@ -26,8 +26,10 @@ and tone sources. It is never linked into or shipped with the game.
 
 Both run FFmpeg's configure and make in devkitPro's MSYS shell on Windows
 (it has make, sed and awk); pc64 runs it inside the Visual Studio x64
-environment so configure finds cl and link. Prints the install folder;
-CMake takes it as GDL_FFMPEG_DIR.
+environment so configure finds cl and link. On a PC without devkitPro,
+GDL_MSYS_BIN names the usr\\bin folder of an MSYS2 with make and
+diffutils for pc64 instead. Prints the install folder; CMake takes it as
+GDL_FFMPEG_DIR.
 """
 
 import argparse
@@ -80,6 +82,18 @@ def host_path(p):
     return msys_path(p) if WINDOWS else os.path.abspath(p)
 
 
+def set_env(text):
+    """What cmd's `set` printed, as a dict with every name in capitals, as
+    os.environ has them. Windows names PATH "Path", and a shell started
+    from PowerShell passes that on, but a dict's names must match exactly."""
+    env = {}
+    for line in text.splitlines():
+        k, sep, v = line.partition("=")
+        if sep:
+            env[k.upper()] = v
+    return env
+
+
 def vs_env():
     """The environment of Visual Studio's x64 developer prompt."""
     vswhere = os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
@@ -97,12 +111,8 @@ def vs_env():
         if os.path.isfile(bat):
             p = subprocess.run('cmd /s /c ""%s" x64 >nul && set"' % bat, stdout=subprocess.PIPE,
                                text=True, shell=True)
-            env = {}
-            for line in p.stdout.splitlines():
-                k, sep, v = line.partition("=")
-                if sep:
-                    env[k] = v
-            if "VCToolsInstallDir" in env:
+            env = set_env(p.stdout)
+            if "VCTOOLSINSTALLDIR" in env:
                 return env
     sys.exit("build_ffmpeg: no Visual Studio x64 environment")
 
@@ -229,17 +239,31 @@ def target_args(target, prefix, ndk=None):
             "--extra-libs=-lnx -lm"]
 
 
+def msys_bin():
+    """The MSYS usr\\bin the build runs in: GDL_MSYS_BIN, else devkitPro's."""
+    return os.environ.get("GDL_MSYS_BIN") or os.path.join(find_devkitpro() or r"C:\devkitPro", "msys2", "usr", "bin")
+
+
 def shell_run(script, env, cwd):
-    """script in a POSIX shell: devkitPro's MSYS bash on Windows."""
+    """script in a POSIX shell: MSYS bash on Windows."""
     if WINDOWS:
-        dkp = find_devkitpro() or r"C:\devkitPro"
-        bash = os.path.join(dkp, "msys2", "usr", "bin", "bash.exe")
+        bash = os.path.join(msys_bin(), "bash.exe")
         if not os.path.isfile(bash):
-            sys.exit("build_ffmpeg: needs devkitPro's MSYS shell (%s) for make" % bash)
+            sys.exit("build_ffmpeg: needs devkitPro's MSYS shell, or GDL_MSYS_BIN (%s) for make" % bash)
         cmd = [bash, "-c", script]
     else:
         cmd = ["sh", "-c", script]
     return subprocess.run(cmd, env=env, cwd=cwd)
+
+
+def shell_first(env, msys, isfile=os.path.isfile, sep=os.pathsep):
+    """PATH for the pc64 build: the MSYS shell's own tools first."""
+    # Another MSYS's sed and awk on PATH (Git for Windows' usr/bin) get their
+    # arguments converted between the two runtimes and lose backslashes, which
+    # broke the dependency lines and emptied the DLLs' export lists. FFmpeg's
+    # mslink wrapper finds MSVC's link.exe next to cl, so MSYS's link.exe in
+    # front of it does no harm.
+    return sep.join([msys] + [d for d in env["PATH"].split(sep) if not isfile(os.path.join(d, "sed.exe"))])
 
 
 def build(target, top, jobs, ndk=None):
@@ -262,19 +286,11 @@ def build(target, top, jobs, ndk=None):
     env = dict(os.environ)
     if WINDOWS:
         dkp = find_devkitpro() or r"C:\devkitPro"
-        msys_bin = os.path.join(dkp, "msys2", "usr", "bin")
         if target == "pc64":
             env = vs_env()
-            # The shell's own tools first: another MSYS's sed and awk on
-            # PATH (Git for Windows' usr/bin) get their arguments converted
-            # between the two runtimes and lose backslashes, which broke
-            # the dependency lines and emptied the DLLs' export lists.
-            # FFmpeg's mslink wrapper finds MSVC's link.exe next to cl, so
-            # MSYS's link.exe in front of it does no harm.
-            env["PATH"] = os.pathsep.join([msys_bin] + [d for d in env["PATH"].split(os.pathsep)
-                                                       if not os.path.isfile(os.path.join(d, "sed.exe"))])
+            env["PATH"] = shell_first(env, msys_bin())
         else:
-            env["PATH"] = os.pathsep.join([os.path.join(dkp, "devkitA64", "bin"), msys_bin, env["PATH"]])
+            env["PATH"] = os.pathsep.join([os.path.join(dkp, "devkitA64", "bin"), msys_bin(), env["PATH"]])
             env["DEVKITPRO"] = host_path(dkp)
         env["MSYSTEM"] = "MSYS"
         env["CHERE_INVOKING"] = "1"
@@ -310,7 +326,23 @@ def build(target, top, jobs, ndk=None):
     return prefix
 
 
+def self_test():
+    """The Visual Studio prompt's environment as cmd prints it, with PATH
+    spelled as Git Bash and as PowerShell pass it on. No compiler needed."""
+    vs, git, msys = r"C:\VS\bin\x64", r"C:\Git\usr\bin", r"C:\msys64\usr\bin"
+    for name in ("PATH", "Path"):
+        env = set_env("=C:=C:\\w\nVCToolsInstallDir=C:\\VS\\\nINCLUDE=a;b\n%s=%s;%s\nEQ=x=y\n" % (name, vs, git))
+        assert [k for k in env if k.upper() == "PATH"] == ["PATH"], "%s: %s" % (name, sorted(env))
+        assert env["VCTOOLSINSTALLDIR"] == "C:\\VS\\" and env["INCLUDE"] == "a;b" and env["EQ"] == "x=y", env
+        got = shell_first(env, msys, isfile=lambda f: f.startswith(git), sep=";")
+        assert got == msys + ";" + vs, "%s: %s" % (name, got)
+    print("build_ffmpeg self-test: PASS")
+
+
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+        return
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--target", choices=("pc64", "switch", "linux", "macos", "android", "tool"), required=True)
     ap.add_argument("--ndk", help="android: the NDK's folder")

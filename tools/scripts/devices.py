@@ -15,12 +15,14 @@ same pad scripts, settings and checks, the run's files brought back here.
                                      ssh options) when the login needs them
     --device switch:<console>        a Switch through tools/hw/hw.py (its test profile, as
                                      test-1): files over sys-ftpd, the run through nxlink
-    --device rg552 | deck | switch   the same, by the names in devices.env (below)
+    --device rg552 | odin2 | deck | switch
+                                     the same, by the names in devices.env (below)
 
 devices.env next to this script (git-ignored: the LAN's addresses and keys
 never go in the repository; GDL_DEVICES_ENV names another) holds NAME=value
 lines the environment doesn't already set: GDL_RG552 (an adb serial, e.g.
-<ip>:5555; rg552 is android-ext:<it>), GDL_DECK (user@host; deck is
+<ip>:5555; rg552 is android-ext:<it>), GDL_ODIN2 (an AYN Odin 2's, the
+same way: <ip>:5555, or its USB serial), GDL_DECK (user@host; deck is
 ssh:<it>), GDL_SWITCH_CONSOLE (hw.py's profile; switch is switch:<it>),
 GDL_SSH_KEY, GDL_SSH_OPTS, GDL_SSH_DISC, GDL_SSH_GAME.
 
@@ -30,6 +32,11 @@ tour's 80x60 cells, 14 KB: what a Switch's sys-ftpd brings back), turns the
 device's screen on for the run and off after it, on a failure too (finish()
 at the end of all a device's runs), and counts a crash after the clean stop
 (the log or the device's crash report) as a failure.
+
+A release check keeps its devices awake from start to end, reruns too:
+`devices.py session start|end|status [SPEC ...]` (rc_check starts one per
+--device and ends it once the check passed; see SESSIONS below). Inside a
+session finish() only darkens the screen and never sleeps the device.
 
 Each check (gamecheck.py, fighthash.py, screentour.py, screentour_long.py,
 netcheck.py, dropin_check.py) takes --device SPEC and hands every run to
@@ -64,6 +71,7 @@ import socket
 import subprocess
 import sys
 import time
+import json
 
 SCR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(SCR))
@@ -167,6 +175,102 @@ def settings_for(pad, frames, extra, pad_path):
     return {k: v for k, v in env.items() if v is not None}
 
 
+# ---- a session: the devices awake across a whole release check ----
+#
+# rc_check opens one per --device before its first run and ends it only
+# when the whole check has passed. While it's open, a run's finish() only
+# darkens the screen (Android: brightness 0 with `svc power stayon true`
+# kept; Switch: sys-botbase screenOff; Deck: dpms off): nothing sleeps, so
+# a rerun finds the device as the last run left it (an RG552 asleep drops
+# adb over Wi-Fi, and nobody may be there to wake it). A failed check
+# leaves it open for its rerun. `devices.py session end` ends it by hand;
+# one untouched for SESSION_HOURS ends on the next devices.py use.
+SESSIONS = os.environ.get("GDL_DEVICE_SESSIONS") or os.path.join(ROOT, "build", "device-sessions")
+SESSION_HOURS = 12
+
+
+def session_path(spec):
+    return os.path.join(SESSIONS, re.sub(r"[^\w.-]", "_", spec) + ".json")
+
+
+def session_read(spec):
+    try:
+        with open(session_path(spec), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def session_write(spec, data):
+    os.makedirs(SESSIONS, exist_ok=True)
+    data = dict(data, spec=spec, touched=time.time())
+    tmp = session_path(spec) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, session_path(spec))
+    return data
+
+
+def session_open(spec):
+    return session_read(spec) is not None
+
+
+def session_start(spec):
+    """Opens spec's session, or keeps the open one (a rerun): what the
+    device had before the first start (Android's stay-on setting and
+    brightness) stays recorded, so the end puts that back."""
+    old = session_read(spec)
+    dev = from_spec(spec, expire=False)
+    begun = dev.session_begin() or {}   # stay on, again on a rerun: it may have been changed between runs
+    data = old or dict(begun, started=time.time())
+    session_write(spec, data)
+    print("devices: %s awake for this release check (session %s)" % (spec, "kept" if old else "started"))
+    return data
+
+
+def session_end(spec):
+    """Ends spec's session: what the device had put back, then the screen
+    off as after any run (an Android device asleep). False when none was
+    open."""
+    data = session_read(spec)
+    if data is None:
+        return False
+    try:
+        os.remove(session_path(spec))
+    except OSError:
+        pass
+    dev = from_spec(spec, expire=False)
+    dev.session_restore(data)
+    dev.finish()
+    print("devices: %s session ended" % spec)
+    return True
+
+
+def expire_sessions(now=None):
+    """Ends every session untouched for SESSION_HOURS (a release check that
+    was given up on); the specs ended."""
+    now = time.time() if now is None else now
+    ended = []
+    if not os.path.isdir(SESSIONS):
+        return ended
+    for n in sorted(os.listdir(SESSIONS)):
+        if not n.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(SESSIONS, n), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if now - data.get("touched", 0) > SESSION_HOURS * 3600 and data.get("spec"):
+            print("devices: %s's session is %d h old; ending it" % (data["spec"], (now - data["touched"]) / 3600))
+            try:
+                session_end(data["spec"])
+            except SystemExit as e:
+                print("devices: ending %s's session failed: %s" % (data["spec"], e))
+            ended.append(data["spec"])
+    return ended
+
+
 class Android:
     """adb: the emulator, a phone or an RG552 (android.py run). Every adb
     call names the device (-s; android.py gets ANDROID_SERIAL in its own
@@ -178,11 +282,17 @@ class Android:
         self.env = dict(os.environ, **({"ANDROID_SERIAL": serial} if serial else {}))
         self.brightness = None
         self.stay_on = False  # svc power stayon, from the first screen() to finish()
+        self.spec = None      # from_spec's: its session (session_open) keeps it awake
         if serial and ":" in serial:  # over Wi-Fi: adb connect first
             sh([self.adb_path(), "connect", serial])
 
     def emulator(self):
         return (self.serial or self.env.get("ANDROID_SERIAL", "")).startswith("emulator-")
+
+    def on_usb(self):
+        """A named device whose adb a sleep doesn't drop: on USB, not over
+        Wi-Fi (<ip>:<port>) and not an emulator."""
+        return bool(self.serial) and ":" not in self.serial and not self.emulator()
 
     def adb_path(self):
         if DRY:
@@ -240,6 +350,9 @@ class Android:
             self.adb("shell", "svc", "power", "stayon", "true")
             self.stay_on = True
         if on:
+            data = session_read(self.spec) if self.brightness is None and self.spec else None
+            if data and data.get("brightness"):
+                self.brightness = data["brightness"]   # a run after one that left it dark
             if self.brightness is None:
                 rc, out = self.adb("shell", "settings", "get", "system", "screen_brightness", dry_out=b"128")
                 self.brightness = out.decode(errors="replace").strip() or "128"
@@ -256,16 +369,46 @@ class Android:
         self.adb("shell", "am", "force-stop", "org.legacyunbound.game")
         if self.emulator():
             return
+        if self.spec and session_open(self.spec):
+            # In a release check's session: dark, awake (stay on kept), adb
+            # still connected for the next run or a rerun.
+            self.adb("shell", "settings", "put", "system", "screen_brightness", "0")
+            return
         if self.brightness is not None:
             self.adb("shell", "settings", "put", "system", "screen_brightness", self.brightness)
-        if self.stay_on:
-            self.adb("shell", "svc", "power", "stayon", "false")
-            self.stay_on = False
+        # Always, not only when this object set it: a check that ran on its
+        # own (or died) left it on, and the screen would stay lit once woken.
+        self.adb("shell", "svc", "power", "stayon", "false")
+        self.stay_on = False
         self.adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
         if self.serial and ":" in self.serial:
             print("devices: %s is asleep, its screen off; adb over Wi-Fi drops with it. Before its next run: wake "
                   "it and run `adb tcpip 5555` with it on USB." % self.serial)
             sh([self.adb_path(), "disconnect", self.serial])
+
+    def session_begin(self):
+        """A session's start: the stay-on setting and the brightness before
+        it (session_restore puts them back), then stay on."""
+        if self.emulator():
+            return {}
+        rc, on = self.adb("shell", "settings", "get", "global", "stay_on_while_plugged_in", dry_out=b"0")
+        rc, light = self.adb("shell", "settings", "get", "system", "screen_brightness", dry_out=b"128")
+        self.adb("shell", "svc", "power", "stayon", "true")
+        self.stay_on = True
+        on, light = on.decode(errors="replace").strip(), light.decode(errors="replace").strip()
+        return {"stay_on_while_plugged_in": on if on.isdigit() else "0",
+                "brightness": light if light.isdigit() and light != "0" else "128"}
+
+    def session_restore(self, data):
+        """A session's end, before finish(): the stay-on setting it had and
+        its brightness."""
+        if self.emulator():
+            return
+        self.adb("shell", "settings", "put", "global", "stay_on_while_plugged_in",
+                 str(data.get("stay_on_while_plugged_in") or "0"))
+        self.stay_on = False
+        if data.get("brightness"):
+            self.brightness = str(data["brightness"])
 
     def user_dir(self):
         """The runs' own user folder, never the app's: a real device (an
@@ -423,6 +566,14 @@ class Ssh:
 
     def finish(self):
         self.screen(False)
+
+    # A session (session_start) changes nothing here: finish() only turns
+    # the screen off (dpms off), which never sleeps the device.
+    def session_begin(self):
+        return {}
+
+    def session_restore(self, data):
+        pass
 
     def run(self, d, pad, frames, extra=None, fetch=()):
         os.makedirs(d, exist_ok=True)
@@ -639,6 +790,14 @@ class Switch:
     def finish(self):
         self.hwcmd("settle")  # HOME and the screen off
 
+    # A session (session_start) changes nothing here: finish() only turns
+    # the screen off (sys-botbase screenOff), which never sleeps the device.
+    def session_begin(self):
+        return {}
+
+    def session_restore(self, data):
+        pass
+
     def swap_env(self, envtxt):
         """env.txt in place of the console's own; where the old one is kept
         here (or None: there was none)."""
@@ -701,10 +860,19 @@ class Switch:
         pass
 
 
-def from_spec(spec):
-    """A runner for --device SPEC (see the module's doc)."""
-    named = {"rg552": ("GDL_RG552", "android-ext:"), "deck": ("GDL_DECK", "ssh:"),
-             "switch": ("GDL_SWITCH_CONSOLE", "switch:")}
+def from_spec(spec, expire=True):
+    """A runner for --device SPEC (see the module's doc). Sessions left
+    open past SESSION_HOURS end first (expire_sessions)."""
+    if expire:
+        expire_sessions()
+    dev = make_device(spec)
+    dev.spec = spec
+    return dev
+
+
+def make_device(spec):
+    named = {"rg552": ("GDL_RG552", "android-ext:"), "odin2": ("GDL_ODIN2", "android-ext:"),
+             "deck": ("GDL_DECK", "ssh:"), "switch": ("GDL_SWITCH_CONSOLE", "switch:")}
     if spec in named:
         var, kind = named[spec]
         if not os.environ.get(var):
@@ -724,10 +892,20 @@ def from_spec(spec):
 
 
 def use(spec):
-    """Every run of gamecheck.run_android on this device from now on."""
+    """Every run of gamecheck.run_android on this device from now on. A
+    device on USB sleeps when the check exits, a failure too: adb stays
+    connected, and rc_check's session keeps it awake between its checks.
+    Over Wi-Fi it is only dark until finish(): sleep can drop adb."""
+    import atexit
     import gamecheck
-    gamecheck.DEVICE = from_spec(spec)
-    return gamecheck.DEVICE
+    dev = gamecheck.DEVICE = from_spec(spec)
+    if dev.kind == "android" and dev.on_usb() and not getattr(dev, "at_exit", False):
+        dev.at_exit = True
+        atexit.register(dev.finish)
+        import signal
+        if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:  # stopped from outside: exit, so atexit runs
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    return dev
 
 
 def self_test():
@@ -811,7 +989,8 @@ def self_test():
         fails.append("switch: files fetched before the settle (sys-ftpd stalls under Sphaira)")
     for want in ("GDL_SCREENLOG=sdmc:/switch/gdl/tour/screen.txt", "GDL_SHOT_DIR=sdmc:/switch/gdl/tour",
                  "GDL_HD_TEXTURES=off", "GDL_SHOT_CELLS=1",
-                 "GDL_PAD_SCRIPT=sdmc:/switch/gdl/tour/gamecheck_idle_pad.txt", "GDL_FIXED_CLOCK=1"):
+                 "GDL_PAD_SCRIPT=sdmc:/switch/gdl/tour/gamecheck_idle_pad.txt", "GDL_FIXED_CLOCK=1",
+                 "GDL_SCALE=1", "GDL_ANISOTROPY=1", "GDL_MSAA=0"):  # the headless look, with no headless
         if want not in env:
             fails.append("switch: env.txt has no %s" % want)
     if any(l.startswith(("GDL_HEADLESS", "SDL_")) for l in env):
@@ -872,14 +1051,18 @@ def self_test():
             != "192.0.2.7" or from_spec("android:emulator-5554").address() is not None:
         fails.append("address: a device's LAN address not read from its spec")
     # The names devices.env gives.
-    os.environ.update(GDL_RG552="192.0.2.7:5555", GDL_DECK="deck@192.0.2.8", GDL_SWITCH_CONSOLE="test-1")
+    os.environ.update(GDL_RG552="192.0.2.7:5555", GDL_ODIN2="0a1b2c3d", GDL_DECK="deck@192.0.2.8",
+                      GDL_SWITCH_CONSOLE="test-1")
     with contextlib.redirect_stdout(io.StringIO()):
-        named = [from_spec(n) for n in ("rg552", "deck", "switch")]
-    for k in ("GDL_RG552", "GDL_DECK", "GDL_SWITCH_CONSOLE"):
+        named = [from_spec(n) for n in ("rg552", "deck", "switch", "odin2")]
+    for k in ("GDL_RG552", "GDL_ODIN2", "GDL_DECK", "GDL_SWITCH_CONSOLE"):
         os.environ.pop(k)
     if not (named[0].kind == "android" and named[0].ext and named[0].serial == "192.0.2.7:5555" and
-            named[1].host == "deck@192.0.2.8" and named[2].console == "test-1"):
-        fails.append("names: rg552, deck and switch not read from devices.env's settings")
+            named[1].host == "deck@192.0.2.8" and named[2].console == "test-1" and
+            named[3].ext and named[3].serial == "0a1b2c3d" and named[3].address() is None):
+        fails.append("names: rg552, odin2, deck and switch not read from devices.env's settings")
+
+    fails += session_self_test(d, dry)
 
     # The Switch's files against a stand-in for hw.py's Ftp, not dry: the
     # console's env.txt is swapped for the run's and put back after.
@@ -973,7 +1156,117 @@ def self_test():
     return 1 if fails else 0
 
 
+def session_self_test(d, dry):
+    """Sessions, dry: a run's finish() inside one only darkens an Android
+    device (no KEYCODE_SLEEP, stay on kept, adb kept), outside one it
+    sleeps as before; a rerun's start keeps the first start's values; the
+    end puts them back and sleeps; a stale one ends on the next from_spec;
+    the Switch's and the Deck's finish() is the same either way."""
+    global SESSIONS
+    fails = []
+    was = SESSIONS
+    SESSIONS = os.path.join(d, "sessions")
+    rg = "android-ext:192.0.2.9:5555"
+    try:
+        rc, out = dry(lambda: from_spec(rg).finish())
+        if "KEYCODE_SLEEP" not in out or "svc power stayon false" not in out:
+            fails.append("session: without one, finish() doesn't sleep, or leaves stay on set: %s" % out)
+        usb = [from_spec(n).on_usb() for n in ("android-ext:0a1b2c3d", rg, "android:emulator-5554", "android")]
+        if usb != [True, False, False, False]:
+            fails.append("on_usb: %s" % usb)
+        rc, out = dry(lambda: session_start(rg))
+        for want in ("settings get global stay_on_while_plugged_in", "svc power stayon true"):
+            if want not in out:
+                fails.append("session start: no %r: %s" % (want, out))
+        first = session_read(rg)
+        if not first or first.get("stay_on_while_plugged_in") != "0" or first.get("brightness") != "128":
+            fails.append("session start: recorded %s" % first)
+        rc, out = dry(lambda: from_spec(rg).finish())
+        if ("KEYCODE_SLEEP" in out or "stayon false" in out or "disconnect" in out or
+                "screen_brightness 0" not in out):
+            fails.append("session: a run's finish() slept the device or didn't darken it: %s" % out)
+        # A rerun: the first start's values stay, stay on again.
+        session_write(rg, dict(first, brightness="77"))
+        rc, out = dry(lambda: session_start(rg))
+        if session_read(rg).get("brightness") != "77" or "svc power stayon true" not in out or "kept" not in out:
+            fails.append("session: a rerun's start lost the first start's values: %s %s" % (session_read(rg), out))
+        dev = from_spec(rg)
+        rc, out = dry(lambda: dev.screen(True))
+        if "screen_brightness 77" not in out:
+            fails.append("session: a run's screen on didn't use the recorded brightness: %s" % out)
+        rc, out = dry(lambda: session_end(rg))
+        for want in ("settings put global stay_on_while_plugged_in 0", "screen_brightness 77", "KEYCODE_SLEEP"):
+            if want not in out:
+                fails.append("session end: no %r: %s" % (want, out))
+        if session_open(rg):
+            fails.append("session end: still open")
+        rc, out = dry(lambda: session_end(rg))
+        if rc:
+            fails.append("session end: none open, yet it said it ended one")
+        # Stale: ended on the next from_spec.
+        session_write(rg, {"stay_on_while_plugged_in": "1", "brightness": "100"})
+        with open(session_path(rg), encoding="utf-8") as f:
+            stale = json.load(f)
+        stale["touched"] -= (SESSION_HOURS + 1) * 3600
+        with open(session_path(rg), "w", encoding="utf-8") as f:
+            json.dump(stale, f)
+        rc, out = dry(lambda: from_spec("android:192.0.2.7:5555"))
+        if session_open(rg) or "stay_on_while_plugged_in 1" not in out or "KEYCODE_SLEEP" not in out:
+            fails.append("session: a %d h old one didn't end on the next use: %s" % (SESSION_HOURS + 1, out))
+        session_write(rg, {})
+        if expire_sessions() or not session_open(rg):
+            fails.append("session: a fresh one was ended as stale")
+        session_end_quiet = dry(lambda: session_end(rg))
+        del session_end_quiet
+        # The Deck and the Switch: the same finish in a session or not, never a sleep.
+        rc, plain = dry(lambda: from_spec("ssh:deck@192.0.2.8").finish())
+        dry(lambda: session_start("ssh:deck@192.0.2.8"))
+        rc, inside = dry(lambda: from_spec("ssh:deck@192.0.2.8").finish())
+        if plain != inside or "dpms off" not in inside or "suspend" in inside:
+            fails.append("session: the Deck's finish %r differs or sleeps (%r)" % (inside, plain))
+        dry(lambda: session_end("ssh:deck@192.0.2.8"))
+    finally:
+        SESSIONS = was
+    return fails
+
+
+def session_cli(args):
+    """devices.py session start|end|status [SPEC ...]: status and end with
+    no SPEC take every open session."""
+    if not args or args[0] not in ("start", "end", "status"):
+        raise SystemExit("devices: session start|end|status [SPEC ...]")
+    load_env()
+    what, specs = args[0], args[1:]
+    if what == "start" and not specs:
+        raise SystemExit("devices: session start needs a device")
+    if not specs and os.path.isdir(SESSIONS):
+        specs = [d.get("spec") for d in (session_read_file(os.path.join(SESSIONS, n))
+                                         for n in sorted(os.listdir(SESSIONS)) if n.endswith(".json")) if d]
+    for spec in specs:
+        if what == "start":
+            session_start(spec)
+        elif what == "end":
+            if not session_end(spec):
+                print("devices: %s has no session open" % spec)
+        else:
+            d = session_read(spec)
+            print("%s: %s" % (spec, "no session" if not d else "awake since %s, last used %.1f h ago" % (
+                time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("started", 0))),
+                (time.time() - d.get("touched", 0)) / 3600)))
+    return 0
+
+
+def session_read_file(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
 if __name__ == "__main__":
     if "--self-test" in sys.argv[1:]:
         sys.exit(self_test())
+    if sys.argv[1:2] == ["session"]:
+        sys.exit(session_cli(sys.argv[2:]))
     print(__doc__)

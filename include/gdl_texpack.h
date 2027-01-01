@@ -25,6 +25,10 @@ extern "C" {
 #define GDL_TEXPACK_VERSION 1
 #define GDL_TEXPACK_FILE "hd-textures.gtp"
 
+/* No texture in a pack is wider or taller: a reader takes a bigger one for
+ * damage. */
+#define GDL_TEXPACK_MAX_SIZE 16384
+
 enum { GDL_TEXPACK_RGBA8 = 0, GDL_TEXPACK_BC7 = 1 };
 
 typedef struct GdlTexPackHeader {
@@ -59,13 +63,23 @@ uint32_t gdl_texpack_level_size(int format, int w, int h);
 /* Every level of a w x h texture, down to 1x1. */
 int gdl_texpack_level_count(int w, int h);
 
+/* A pack's header and its size in bytes, without its index: 0, or -1 (no
+ * file, not a pack, another version, cut short). */
+int gdl_texpack_info(const char *path, GdlTexPackHeader *h, uint64_t *bytes);
+
 typedef struct GdlTexPack GdlTexPack;
 
-/* Opens a pack, or NULL (missing, not a pack, another version). The index
- * is read into memory; the levels stay on disk until read. */
+/* Opens a pack, or NULL (missing, not a pack, another version, cut short).
+ * The index is read into memory; the levels stay on disk until read. An
+ * entry that makes no sense (its size, levels, format or place in the file)
+ * is left out, so every entry the functions below give can be read into
+ * e->size bytes and uploaded as it says. */
 GdlTexPack *gdl_texpack_open(const char *path);
 void gdl_texpack_close(GdlTexPack *p);
+/* The header, its count being the entries that can be used. */
 const GdlTexPackHeader *gdl_texpack_header(const GdlTexPack *p);
+/* How many entries were left out. */
+uint32_t gdl_texpack_left_out(const GdlTexPack *p);
 const GdlTexPackEntry *gdl_texpack_find(const GdlTexPack *p, uint64_t key);
 /* The i'th entry in key order, or NULL past the end. */
 const GdlTexPackEntry *gdl_texpack_entry_at(const GdlTexPack *p, uint32_t i);

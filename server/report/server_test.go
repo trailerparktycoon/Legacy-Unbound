@@ -1,17 +1,23 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -573,5 +579,174 @@ func TestHTTPEndToEnd(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 || !strings.Contains(string(b), `"code":"LU-`) {
 		t.Fatalf("%d %s", resp.StatusCode, b)
+	}
+}
+
+// A full store mails the maintainer once a day, not once a refusal.
+func TestStoreFullNotice(t *testing.T) {
+	b := build(okFiles(), nil)
+	r := newRig(t, testLimits(), int64(len(b))+200) // room for one
+	r.send("192.0.2.1:1", b)
+	outbox(t, r.dir) // the first report's own mail
+	refused := func(from string) {
+		t.Helper()
+		if code, _ := r.send(from, b); code != 507 {
+			t.Fatalf("a full store: %d", code)
+		}
+	}
+	refused("192.0.2.2:1")
+	refused("192.0.2.3:1")
+	ms := outbox(t, r.dir)
+	if len(ms) != 1 || !strings.Contains(ms[0].Title, "report store is full") || strings.Contains(ms[0].Body, "192.0.2") {
+		t.Fatalf("the day's mails: %+v", ms)
+	}
+	r.clk.add(24 * time.Hour)
+	refused("192.0.2.2:1")
+	if ms = outbox(t, r.dir); len(ms) != 1 {
+		t.Fatalf("the next day's mails: %+v", ms)
+	}
+}
+
+// Requests at the same time get no more through than one after another.
+func TestRatesTogether(t *testing.T) {
+	r := newSyncRig(t, DefaultSyncLimits())
+	const n = 40
+	from := "192.0.2.1:1"
+	junk := []byte("not a bundle")
+	// together sends n requests at once and counts the ones past the
+	// address's limits; every one is past the early check before any is
+	// counted, held at the proof of work.
+	together := func(what string, want, status int, send func(hdr map[string]string) int) {
+		t.Helper()
+		hdr := make([]map[string]string, n)
+		for i := range hdr {
+			hdr[i] = r.proofHdr("198.51.100." + uitoa(uint64(i)) + ":1")
+		}
+		var wg sync.WaitGroup
+		got := make([]int, n)
+		r.s.Challenges.mu.Lock()
+		for i := range got {
+			wg.Add(1)
+			go func() { defer wg.Done(); got[i] = send(hdr[i]) }()
+		}
+		time.Sleep(100 * time.Millisecond)
+		r.s.Challenges.mu.Unlock()
+		wg.Wait()
+		through, past := 0, 0
+		for _, st := range got {
+			switch st {
+			case status:
+				through++
+			case 429, 503: // 503: more at once than there is room for
+				past++
+			}
+		}
+		if through != want || through+past != n {
+			t.Errorf("%s: %d of %d through, want %d (%d past the limit)", what, through, n, want, past)
+		}
+	}
+	together("reports", 3, 400, func(hdr map[string]string) int {
+		st, _ := r.do("POST", "/v1/report", from, hdr, junk)
+		return st
+	})
+	r.s.Sync.Lim.UploadsHour = 2
+	together("one-off uploads", 2, 400, func(hdr map[string]string) int {
+		st, _ := r.do("POST", "/v1/sync", from, hdr, junk)
+		return st
+	})
+	// Take on its own, from many goroutines.
+	rates := NewRates(0)
+	var wg sync.WaitGroup
+	var took atomic.Int64
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 1000; j++ {
+				if ok, _ := rates.Take(netip.IPv6Loopback(), 100, 0, t0); ok {
+					took.Add(1)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if took.Load() != 100 {
+		t.Errorf("Take let %d through, want 100", took.Load())
+	}
+}
+
+// Kept days, the prune's day and the backups' weeks: within the 30 days the
+// game and docs/privacy.md promise.
+func TestKeptWithin30Days(t *testing.T) {
+	num := func(file, re string) int {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("..", "deploy", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(re).FindSubmatch(b)
+		if m == nil {
+			t.Fatalf("%s has no %s", file, re)
+		}
+		n, _ := strconv.Atoi(string(m[1]))
+		return n
+	}
+	unit := num("gdl-report-prune.service", `(?m)^ExecStart=.* -prune .*-keep-days ([0-9]+)$`)
+	if unit != KeepDays {
+		t.Errorf("the unit keeps reports %d days, the service's own default is %d", unit, KeepDays)
+	}
+	if weeks := num("setup_backups.py", `(?m)^KEEP_WEEKS = ([0-9]+)$`); unit+1+7*weeks > 30 {
+		t.Errorf("%d days, up to a day until the prune and %d weeks of backups pass 30 days", unit, weeks)
+	}
+}
+
+// Past the cap a connection waits its turn, and is answered when one closes.
+func TestCapListener(t *testing.T) {
+	r := newRig(t, testLimits(), 0)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &http.Server{Handler: r.s}
+	go func() { _ = hs.Serve(capListener(ln, 2)) }()
+	defer hs.Close()
+	ask := func() (net.Conn, chan string) {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Write([]byte("GET /v1/info HTTP/1.1\r\nHost: x\r\n\r\n")); err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan string, 1)
+		go func() {
+			line, _ := bufio.NewReader(c).ReadString('\n')
+			got <- strings.TrimSpace(line)
+		}()
+		return c, got
+	}
+	answered := func(got chan string, within time.Duration) string {
+		select {
+		case s := <-got:
+			return s
+		case <-time.After(within):
+			return "none"
+		}
+	}
+	const ok = "HTTP/1.1 200 OK"
+	a, gotA := ask()
+	b, gotB := ask()
+	defer b.Close()
+	if x, y := answered(gotA, 5*time.Second), answered(gotB, 5*time.Second); x != ok || y != ok {
+		t.Fatalf("the first two: %q %q", x, y)
+	}
+	c, gotC := ask()
+	defer c.Close()
+	if x := answered(gotC, 200*time.Millisecond); x != "none" {
+		t.Fatalf("a third with two open: %q", x)
+	}
+	a.Close()
+	if x := answered(gotC, 5*time.Second); x != ok {
+		t.Fatalf("the third after one closed: %q", x)
 	}
 }

@@ -182,12 +182,18 @@ void gdl_wide_draw_end(void)
     drawing = 0;
 }
 
+/* Whether node is held back in this frame: there, but not to be seen. */
+int gdl_wide_held(const struct mbnode *node)
+{
+    return drawing && nhidden && bsearch(&node, hidden, nhidden, sizeof hidden[0], cmp_ptr) != NULL;
+}
+
 /* MBDrawObjectTest's view test. */
 int gdl_wide_draw_visible(struct mbnode *node, float *center_w, float radius)
 {
     if (!drawing)
         return MBWorldSphereVisible(center_w, radius);
-    if (nhidden && bsearch(&node, hidden, nhidden, sizeof hidden[0], cmp_ptr))
+    if (gdl_wide_held(node))
         return 0;
     if (gdl_sphere_clip_planes(center_w, radius, draw_s, draw_c) != 0)
         return 0;

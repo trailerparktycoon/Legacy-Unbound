@@ -121,6 +121,13 @@ double gdl_log(double x);
 #define atan2 gdl_atan2
 #define acos gdl_acos
 #define log gdl_log
+#ifndef __cplusplus
+/* With equal keys, what bsearch finds and where qsort leaves them depend
+ * on the algorithm: the Xbox's and Windows' C runtimes share one, the
+ * other C libraries don't (src/functional/crtstr/search.c). */
+#define qsort gdl_qsort
+#define bsearch gdl_bsearch
+#endif
 #endif
 
 #endif

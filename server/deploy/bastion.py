@@ -2,7 +2,7 @@
 """SSH to the online server's VM through the Oracle Bastion (free), so the
 VM needs no SSH port open to the internet.
 
-    python bastion.py --setup        # make the bastion (once), note it in the env file, try SSH through it
+    python bastion.py --setup        # make the bastion (once), note it in the env file; TCP 22 stays as it is
     python bastion.py --close-ssh    # then: TCP 22 only from inside the VCN (the bastion)
     python bastion.py --open-ssh     # back to TCP 22 from anywhere (if the bastion ever fails)
     python bastion.py --proxy        # (vmenv.py) the ProxyCommand for a session, made when needed
@@ -129,27 +129,50 @@ def setup(a):
     vmenv.write_env(a.env_file, {"GDL_ONLINE_BASTION": b.id, "GDL_ONLINE_PRIVATE_IP": vnic.private_ip,
                                  "GDL_ONLINE_NAME": inst.display_name})
     say("the bastion is active; noted in the env file")
-    # SSH from the bastion's address inside the subnet must be let in.
-    ssh_rules(oci, cfg, vn, vnic.subnet_id, public=True)
+    # SSH from the bastion's address inside the subnet must be let in. TCP 22
+    # from anywhere stays as it is, open or closed.
+    if ssh_rules(oci, cfg, vn, vnic.subnet_id, public=None):
+        say("TCP 22 is still open to the internet: once a command through the bastion works "
+            "(vm_ssh.py uptime), run --close-ssh")
+
+
+def lets_ssh_in(rule):
+    """Whether an ingress rule covers TCP 22 (its own, a wider range, or all)."""
+    if rule.protocol == "all":
+        return True
+    ports = rule.tcp_options.destination_port_range if rule.tcp_options else None
+    return rule.protocol == "6" and (ports is None or ports.min <= 22 <= ports.max)
 
 
 def ssh_rules(oci, cfg, vn, subnet_id, public):
-    """TCP 22 in every security list of the subnet: from anywhere (public)
-    or only from inside the VCN (the bastion's private endpoint)."""
+    """TCP 22 in every security list of the subnet: from inside the VCN (the
+    bastion's private endpoint), and from anywhere if public is True, not if
+    False, as it is now if None. True when it is open to more than the VCN
+    afterwards."""
     m = oci.core.models
     sub = vn.get_subnet(subnet_id).data
+    open_wide = False
     for sl_id in sub.security_list_ids:
         sl = vn.get_security_list(sl_id).data
-        rules = [r for r in sl.ingress_security_rules
-                 if not (r.protocol == "6" and r.tcp_options and r.tcp_options.destination_port_range and
-                         r.tcp_options.destination_port_range.min == 22)]
+        own = [r for r in sl.ingress_security_rules
+               if r.protocol == "6" and r.tcp_options and r.tcp_options.destination_port_range and
+               r.tcp_options.destination_port_range.min == 22 and r.tcp_options.destination_port_range.max == 22]
+        rules = [r for r in sl.ingress_security_rules if r not in own]
         ssh = lambda src: m.IngressSecurityRule(  # noqa: E731
             protocol="6", source=src, tcp_options=m.TcpOptions(destination_port_range=m.PortRange(min=22, max=22)))
         rules.append(ssh(VCN_CIDR))
         if public:
             rules.append(ssh("0.0.0.0/0"))
+        elif public is None:
+            rules += [r for r in own if r.source != VCN_CIDR]
         vn.update_security_list(sl.id, m.UpdateSecurityListDetails(ingress_security_rules=rules))
-        say("%s: TCP 22 from %s" % (sl.display_name, "anywhere and the VCN" if public else "the VCN only"))
+        wide = [r for r in rules if lets_ssh_in(r) and r.source != VCN_CIDR]
+        say("%s: TCP 22 from %s" % (sl.display_name, "outside the VCN too" if wide else "the VCN only"))
+        if wide and public is False:
+            say("WARNING: %s has another rule that lets TCP 22 in from outside; take it out in the console"
+                % sl.display_name)
+        open_wide = open_wide or bool(wide)
+    return open_wide
 
 
 def main():
@@ -170,7 +193,7 @@ def main():
         return 0
     oci, cfg = clients()
     inst, vnic, vn = instance_of(oci, cfg, vmenv.read_env(a.env_file))
-    ssh_rules(oci, cfg, vn, vnic.subnet_id, public=a.open_ssh)
+    ssh_rules(oci, cfg, vn, vnic.subnet_id, public=bool(a.open_ssh))
     return 0
 
 

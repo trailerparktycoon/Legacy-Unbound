@@ -33,19 +33,25 @@ B on the Switch, A or Z on the PC; Enter or + works too).
   own disk. Nothing another console sends is ever written to this one's
   storage; see "Each player's own characters" below. Alone, the host's
   saves keep their own slots, as outside a session.
-- Every console needs a version that plays with the others' (0.9.7 plays
-  with 0.9.6; neither plays with 0.9.5 or older). A joiner whose host
+- Every console needs a version that plays with the others' (0.9.9 plays
+  only with 0.9.9). A joiner whose host
   has another one (or whose host is full) shows "The host is on a
   different version" ("The game is full") with what to do, until a button
   is pressed; then it goes back to the start screen. Started straight into
   a lobby (`[net] mode`, `GDL_NET`, no start screen), it closes after the
   press (exit 5) instead of playing alone without a word. Online, the
   server's "another build" and "room full" answers show the same.
+- Online, these say why too: a code no room has, a server that doesn't
+  answer, and a room that closed while its host was away. After a wrong
+  code typed in Join online, the code page comes back with the code still
+  in it and "No room has that code".
 - Each player joins the game as usual, with START on their own pad: the
   host is player 1, the joiners players 2 to 4 in the order they came in.
 - When a frame has to wait for another console for half a second, the
   game shows "Waiting for player 2" (or "Waiting for the host") over the
-  last frame; after two seconds without a word the link counts as lost (the
+  last frame, on every console: a joiner names the player too, or says
+  "Waiting for another player" when it can't tell which (see "Who everyone
+  is waiting for" under How it works); after two seconds without a word the link counts as lost (the
   notice says so) but both sides keep sending, and the game goes on as
   soon as packets come again, from the same address or a new one. Online,
   a lost link also asks the server to introduce both sides again, for a
@@ -102,6 +108,11 @@ B on the Switch, A or Z on the PC; Enter or + works too).
   most every second and a half. While BACK is held the D-pad and Y never
   reach the game (BACK itself does, as always), so chat can't move the
   power-up list or attack. See "Quick chat" under How it works.
+- **Leaving and joining.** When a player leaves, or drops out after losing
+  the connection, every other console shows it for three and a half seconds
+  where quick chat shows: the hero's name in the hero's colour, then "left
+  the game" or "lost the connection". A player who comes mid-game shows as
+  "Player 3 joined the game".
 - **Rejoining.** A joiner that dropped out or left can join the same game
   again while the host is in its lobby: before the game starts, or once
   the host has ended a game and is back there. Online, Join online has the
@@ -113,9 +124,10 @@ B on the Switch, A or Z on the PC; Enter or + works too).
   online with the same room code within five minutes, from the same user
   folder. It catches up as a new player does (next), then plays on as the
   same player number, also when the host closed the room to newcomers. A
-  player who left on purpose or was removed can't, nor can anyone else take
-  the seat, and it isn't kept when the host changes. On a LAN a dropped
-  player waits for the host's lobby.
+  player who left on purpose joins again as a new player does; one who was
+  removed can't. No one else can take the seat in those five minutes, and
+  it isn't kept when the host changes. On a LAN a dropped player joins as a
+  new player does, in the seat it had.
 - **Joining a game under way.** Join online with the room's code, or Join
   a LAN game, works while the host is mid-game too. The console shows
   "Joining the game" while it catches up: it plays the session from its
@@ -123,11 +135,12 @@ B on the Switch, A or Z on the PC; Enter or + works too).
   number with its own characters, and the game carries on for the others
   without a pause (a second at most while it joins). Catching up takes
   about 4 s per 6,000 frames (three and a half minutes) of play on a PC,
-  and about 17 s on a Switch. Only a player number no one has had in this
-  game can be taken (or one's own dropped seat, above), one console at a
-  time, and not while the room is
-  closed or full; otherwise it shows "The game has already started" and
-  can try again once the host is back in its lobby.
+  and about 17 s on a Switch. Any player number with no player in it can be
+  taken, also one whose player left or dropped out (netplay-joining.md), but
+  one console joins at a time, and not while the room is closed or full. It
+  shows "The game has already started" when it can't join until the host is
+  back in its lobby, and "The last place is kept for a player" when the only
+  number left is a dropped player's.
 
 - **Room settings.** In its lobby the host presses X (Y on the Switch)
   for the room's settings; up and down pick a row, left and right change
@@ -149,12 +162,29 @@ B on the Switch, A or Z on the PC; Enter or + works too).
   and every console takes the room's at the start (`T_START`), over its own
   options (`gdl_net_session_prefs`, from `init_prefs` and
   `check_prefs_loaded` through `src/game/patches.txt`); in the game the
-  pause menu's Options change them as before, the same on every console.
+  pause menu's Options change these two as before, the same on every console.
   Every change in the lobby goes to the joiners at once and asks each to
   be ready again ("The host changed the settings below"), so nobody starts
   a game they didn't agree to. The lobby shows the settings in one line
   under the players. Back from a game the host's lobby keeps them
   (`GDL_NET_ROOM_SET` in its next run, below).
+- **Each player's own options.** The pause menu shows on every console
+  and runs on the same pads there, but a change to what only one console
+  shows or plays counts only on the console of the player whose menu it is
+  (`gdl_prefs_mine`, src/game/prefs_save.c): the Graphics page, Buttons >
+  Pictures, both volumes, stereo and the compass. The other consoles show
+  the page with their own values. The volumes, stereo, screen position and
+  compass come from each console's own `T:\GameOptions.opt`, not the
+  host's, and a change is saved there at once, with that file's own
+  difficulty and Multiplayer Mode kept. `GamePrefs` therefore differs
+  between consoles in those fields, and the state hash doesn't read them.
+  A change is made once, in the live frame, and kept outside the game's
+  state at that frame's end (`gdl_game_prefs_frame_end`), before a rollback
+  can go back over it: frames replayed or caught up on change none. A
+  rollback, a resync or a live copy that brings other values is put right
+  at the next frame (`gdl_game_prefs_poll`), an open Audio page with it.
+  `tools/scripts/personal_prefs_check.py` checks it with two
+  consoles. Consoles on 0.9.8 and before change theirs with everyone's.
 - **Settings every console shares.** A few settings change the game
   itself, not just how it looks: whether movies play, and the test
   variables `GDL_START_WAVE`, `GDL_NO_DAMAGE` and `GDL_VIDEO_STANDARD`.
@@ -186,6 +216,8 @@ the Switch):
 | | `GDL_NET_LOG_OUT=<file>` | | Write the session's log of final frames there when it ends. |
 | | `GDL_NET_CATCHUP=<file>` | | Tests: play a session's log back without a network (above, "The session's log"). |
 | | `GDL_NET_LATE=0` | 1 | The host refuses consoles that say hello mid-game, as before joining mid-game ("Joining mid-game"). |
+| | `GDL_NET_LATE_END=N[:how]` | | The host's process ends without a word once a console's join is at stage N: 1 its characters are coming, 2 it gets the saves, 3 it has played 100 frames, 4 its first frame is 30 away, 5 its first frame is final. With `:leave` the player leaves instead, with `:hang` the console stands still for 12 seconds, with `:mute` only the newcomer hears nothing for 8. For tests (netplay-joining.md, 1). |
+| | `GDL_NET_REJOIN=...` | | Set by the game itself for its next run, when the host left while this console was joining: how often it has joined again, and where to ask (netplay-joining.md, 1). |
 | | `GDL_NET_DESYNC=log` | stop | Only log a desync and play on, instead of the report, the message and stopping (exit 4). |
 | | `GDL_NET_PACE=0` | 1 | No 34 ms hold per frame: run as fast as the slowest console. For tests. |
 | | `GDL_NET_BIND=a.b.c.d` | | The address to listen on; `127.0.0.1` keeps a test on one machine. |
@@ -208,9 +240,11 @@ the Switch):
 | | `GDL_NET_THEN=mode;NAME=value;...\|...` | | Once this console is out of the session, start again (as the start screen would) with `GDL_NET=mode` and those settings; the part after `\|` goes on to the run after that. Headless runs start again only with this. For tests. |
 | | `GDL_NET_END_SHOT=<file.ppm>` | | Save the page that says why the session ended. For tests. |
 | | `GDL_NET_LOBBY_FRAMES=<folder>` | | Draw the lobby even headless or with `GDL_FRAMES`, and save each of its pictures (up to 30 a second) as `<folder>/lobby-<ms>.ppm` at 1920 x 1080, `<ms>` from when the screen opened. For recording the lobby. |
+| | `GDL_NET_INVITE=CODE` | | The start screen opens Join online with this room's code filled in, once; the player still presses Join. An invite link on Android arrives as this ([android.md](android.md), "Invite links"). |
 | | `GDL_NET_READY=auto\|0\|ms` | auto | When a joiner marks itself ready: `auto` at once with no lobby screen (headless, tests), else when the player says so; `0` only when the player says so; a number that many ms after the host lets it in. |
 | | `GDL_NET_PAGE_SECS=N` | | A page that waits for a button (the session's end, a refusal) goes on by itself after N seconds, for console runs with nobody at the console. |
 | | `GDL_NET_ROOM_SET=listed,locked,most,difficulty,shots,word,word,number[,best]` | | The host's room settings at its lobby's start (Room settings, above; difficulty 0-2, shots 0-2, the name's words 0-31 and number 0-98, Best connection hosts 0 or 1). A host back from a game gets its own here. For tests. |
+| | `GDL_NET_BACK=1` | | Set by the game itself for a joiner that goes back to its host's lobby after a regroup (docs/livecopy.md): "room is full" is asked again up to four times over 7.5 s. |
 | | `GDL_NET_KICK=N[:ms]` | | The host removes player N (2-4) 2 s (or ms) after it is in, as the lobby's Remove player does. For tests. |
 | | `GDL_NET_BEAT_US=us[:every]` | 0 | Every `every`th frame (2) is held `us` µs longer before its pad is read (at most 30,000), as the Switch's 30 Hz frames beat against its 60 Hz display. For tests. |
 
@@ -343,8 +377,8 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   before). In the lobby the same packet without pads goes every quarter
   second; each joiner reports its round trips to the others in `T_READY`
   and the roster passes them on, so the lobby's Details show each
-  joiner's links to the others on its card ("P3 14 ms", online "P3 Direct
-  14 ms" or "P3 via host"). At the end of a session each joiner logs
+  joiner's links to the others on its card ("P3 14 ms", or online "P3 via
+  host" without a direct path). At the end of a session each joiner logs
   `mesh: player N: ... its pads came before the merged pads for F frames`.
 - **Time sync.** Game time stays exactly 34 ms a frame; only the real time
   each frame is held changes. Each merged packet tells the joiner how many
@@ -414,7 +448,10 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   `GDL_RESTARTED=1`, so `GDL_LOG` goes on in the same file. Nothing of the
   game or the session is left over. Runs without a start screen (headless,
   `GDL_FRAMES`, `[net] start_screen = 0`) exit as before, unless
-  `GDL_NET_THEN` says what the next run does (tests, below).
+  `GDL_NET_THEN` says what the next run does (tests, below). **Restart now**
+  on the title screen's Options > Graphics ([pc-settings.md](pc-settings.md))
+  uses the same code without a session: it carries no room and no
+  `GDL_NET_THEN`, and works without a start screen too.
 - **Rejoining** (net.c, the "Rejoining" section; one place for all of it,
   so drop-in can later go there). A host that ends a game sends `T_BYE`
   "lobby" and starts again straight into its lobby: online with
@@ -434,17 +471,22 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   started".
 - **Joining mid-game** (net.c, "Joining mid-game"; protocol 6). The host
   welcomes a mid-game hello as in the lobby (the same build, sim settings,
-  closed and full checks) into a seat no player has had in this session:
-  online the room's place for it, if it is one. A seat whose player left
-  stays empty for anyone new, because the session's log would write that
-  player's saves over the new one's on the console catching up. Online, a
-  player dropped by the timeout gets its own seat back (net_resume.h): every
+  closed and full checks) into a seat with no player in it: online the
+  room's place for it, on a LAN the one it had before if it had one. A seat
+  can have several players in one session, each with their own characters
+  from their first frame on (netplay-joining.md, 3). Online, a player
+  dropped by the timeout gets its own seat back (net_resume.h): every
   lobby hello carries a random 16-byte token, kept per room in the joiner's
   user folder (`rejoin-<room>.dat`), and a mid-game hello with the seat's
-  token within five minutes of the drop reclaims it. A deliberate leave, a
+  token within five minutes of the drop reclaims it, whether the player was
+  there at the start or first joined mid-game. A deliberate leave, a
   reclaim or a new session closes that window, and only the host that
-  dropped the player knows it. `tools/scripts/net_reclaim.py` tests it. A
-  joining console sends its characters
+  dropped the player knows it. `tools/scripts/net_reclaim.py` tests it.
+  After a host migration that player comes back as someone new, with its
+  own characters from its new first frame on. The session it plays again
+  has its own old game in it; what that game saves stays in memory
+  (`gdl_store_load_late`), so the saves on its disk aren't overwritten
+  (`xapi_net_moved` tests it). A joining console sends its characters
   (`T_CHARS`), then gets the saves the session started with plus the
   characters of every player who joined mid-game since (`T_BLOB`), and
   `T_LATE`: the session's first delay and players, the start saves' hash,
@@ -453,17 +495,24 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   the bytes it has, the frame it plays and its last final frame),
   unpaced, silent (`gdl_audio_mute`) and undrawn in gameplay. Meanwhile
   the host sends its characters to every other joiner (`T_SEATRECS`,
-  `T_SEATACK`). Each console, the host included, puts them in its saves
-  as they arrive: nobody can read that seat's saves before its first
-  frame, so the moment doesn't matter. Once its game is within 120 frames
+  `T_SEATACK`). Each console, the host included, puts them in its saves at
+  the player's first frame (`late_seats_in`): until then the seat's saves
+  are those of the player before. Once its game is within 90 frames
   of the final ones and every joiner has its characters, the host picks
-  the frame it joins at, 30 frames past the last final one plus the delay
+  the frame it joins at, 75 frames past the last final one plus the delay
   (`T_LATEGO`, resent until its first pads come). From there its port is
   in the merged pads (`Peer.join_frame`), and the frames it still lacks
   come in `T_MERGED` as any joiner's do. It runs unpaced until it reaches
   the final frames, then at the session's pace. Its log carries on from
-  frame 0, so it could hand the game to the next one too. An older build
-  gets the protocol refusal. `GDL_NET_LATE=0` refuses as before.
+  frame 0, so it can hand the game to the next one too: after a host
+  migration a newcomer joins through the new host. That host sends with its
+  own port, not 0 as in a lobby, a refusal too; the newcomer takes it from the
+  first packet online (`host_plays_as`) and from the welcome on a LAN, and
+  `T_LATE` ends with the term. An older build gets the protocol refusal.
+  `GDL_NET_LATE=0` refuses as before.
+  One console joins at a time: the host doesn't answer another's hello
+  until the first is in, and that one keeps asking, so it gets its turn a
+  few seconds later.
   Once it plays, the host pings it as the lobby does (20 `T_PING`s 100 ms
   apart, or 6 seconds) and picks the delay again from every player's round
   trip, as at the start (`repick_check`). A higher one goes in as a raise
@@ -501,15 +550,22 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   Every console, the host too, checks every field of every record and of
   the options with the same clamp (`gdl_char_clamp`, `gdl_prefs_clamp`):
   each value the game uses as an index or count is held to its array
-  (class 0 to 15 and unlocked, colour 0 to 3, powerups 0 to 32, control
-  scheme 0 to 3, difficulty 0 to 2), the game's own limits hold (gold
-  99,999, health 9,999, potions and keys 9, stat bonuses 999,
-  experience and kill counts eight digits), the name keeps printable
-  ASCII, and NaN, infinite or denormal floats become 0. Flags (shards,
-  runes, legend items, level progress, help) stay as they are: the game
-  only tests their bits. The clamp is integer work and float compares, so
-  every platform makes the same bytes, and a record the game wrote passes
-  unchanged (`xapi_charrec` fuzzes it). A console refuses a set (netplay
+  (class 0 to 15 and unlocked, colour 0 to 3, powerups 0 to 32, an attack
+  powerup's element 0 to 4, control scheme 0 to 3, vibration 0 to 3,
+  difficulty 0 to 2), the game's own limits hold (gold 99,999, health
+  9,999, potions and keys 9, crystals 250 a world, stat bonuses 999), what
+  it never limits gets a bound no play reaches (experience and kill counts
+  nine digits), the name keeps printable ASCII and its end, and NaN,
+  infinite or denormal floats become 0. Flags (shards, runes, legend
+  items, level progress, help) stay as they are: the game only tests their
+  bits. The clamp is integer work and float compares, so every platform
+  makes the same bytes. A record the game wrote has to pass unchanged
+  (`xapi_charrec`): the session's saves go over the player's own, and an
+  export, an import and sync use the same records
+  ([cross-save.md](cross-save.md)), so a limit below the game's loses
+  progress. Up to 0.9.8 two did: crystals stopped at 99 and vibration at
+  Low. Two versions of the clamp can make different bytes of one
+  character, so a change to it needs a new net id. A console refuses a set (netplay
   off) that isn't whole, that gives its player anything but its own
   characters exactly as it sent them, each in the slot it came from, or
   that leaves one of them out (that slot would look Empty, and a new
@@ -527,15 +583,21 @@ rollback (docs/rollback.md) running it ahead of pads that are late.
   whether the player's slot holds a save comes from the store
   (`gdl_store_slot_level`), and two players may use the same slot number.
   A save in this console's own player's `U:\` is written to the same slot
-  on its disk (crash-safe, as every save), unless that slot came Empty and
-  a save has turned up there since (it then stays in the session); other
-  players' saves stay in memory, and the host's options are saved by the
-  host only. Every console holds every player's slots and sets the same
+  on its disk (crash-safe, as every save, and within the limits above),
+  unless that slot came Empty and a save has turned up there since (it
+  then stays in the session); other players' saves stay in memory, and the
+  host's options are saved by the host only. Every console holds every
+  player's slots and sets the same
   `U:\` for the same player, so all decide the same, and a save is a
   rollback barrier as before. What a player can still do: bring a
   character edited up to the game's limits. What no one can: put a file, a
   path or anything but these values on another console, or save over
-  another player's character.
+  another player's character. A start that fails with the set loaded (a
+  joiner goes silent and the host gives up after 30 s, or the saves a
+  joiner got don't check out) switches it off again (`gdl_store_end`):
+  the player may go on to a normal game without closing, whose saves are
+  the disk's (`xapi_net_start`). A session that ran never gets there:
+  leaving it starts the game again as a new process.
 - **Sim settings** (`src/platform/xdk/xapi/net_sim.c`). Each console
   works out a short text of the settings that change what the game
   computes, `movies=skip;start_wave=off;no_damage=0;video=1`, and logs it
@@ -595,12 +657,61 @@ misses one plays on the same.
   rollback's replays draw nothing), and nothing goes into the game's
   message list, which is game state. It reads the fonts' letter tables
   and the player's name and colour; it writes nothing of the game's.
+- **Other lines.** Who left, lost the connection or joined shows here too
+  ("Who everyone is waiting for", below).
 - **Tests.** `xapi_net` checks the combos (and that the buttons stay out
   of the pad), the F keys, the rate limit, the bytes and the copies.
   `GDL_NET_CHAT_AT=frame:phrase[,frame:phrase...]` makes a console say
   those as if from its pad; ci.py's `chat_check` runs three consoles each
   saying one, wants every phrase shown once on each, and compares the state
   hashes with each other and with a one-console run with no chat.
+
+## Who everyone is waiting for
+
+Who a waiting frame is for, and who left or came, is worked out on each
+console from what it hears already (`src/platform/xdk/xapi/net_who.c` and
+net.c's `join_waits_for` and `presence`): no packet says it, and nothing of
+it goes into a frame, pad, state hash, saved state or rollback slot.
+
+- **The host** merges everyone's pads, so it knows whose are missing.
+- **A joiner** says "Waiting for the host" unless the host waits for a
+  player too: it was heard in the last half second, it has this console's
+  pads for the frame (its ack says so), and it has finished no frame for
+  half a second. Then the notice names every joiner whose pads came
+  straight here until the wait (the mesh) and whose pads for this frame
+  haven't.
+- **"Waiting for another player"** is for when none of those is late: a
+  player with no direct path to this console (their pads come only through
+  the host), a session with no mesh (lockstep), or a player only the host
+  stopped hearing. With two players it stays "Waiting for the host".
+- **Someone joining mid-game** holds everyone up when their first pads are
+  late. They aren't in a final frame yet, but a joiner has had their
+  characters (`T_SEATRECS`), so when nobody who is in can be the late one it
+  names them. A dropped player taking their place back brings no characters:
+  a joiner then says "Waiting for the host" as with two players.
+- **Outside play too.** With rollback, a frame of the title, the select
+  screen, a menu or a load waits in `gdl_net_wait_final`, which says who as a
+  frame's own wait does. Inside a load it says so after 2 seconds, since
+  consoles seldom load as fast as each other.
+- **Who left or came** is a change of players from one final frame to the
+  next (`gdl_net_player_hook`), so each console says it once, and never
+  from a rollback's replayed frame. The host knows why: the player's
+  goodbye, or the timeout. A joiner isn't told: a player lost the
+  connection when no frame became final for two seconds before (the host
+  held the game for them) and nothing came straight from them in that time;
+  else they left. A player who closes the game during such a wait, with no
+  direct path, reads as having lost the connection. After a takeover the
+  old host "left" if it said goodbye and lost the connection if it went
+  silent.
+- **The hero's name and colour** are copied as the change comes in, before
+  the game runs the first frame without that player and clears the name
+  (`src/game/quick_chat.c`, which only reads the game's memory). A player
+  who joins has no hero yet and shows as "Player 3" until one is picked.
+- **Tests.** `xapi_net` checks the words and the rules; `xapi_net_who`
+  (`tests/net_who.py`) plays whole LAN sessions between processes with no
+  game files: a joiner and the host standing still, leaving, gone without a
+  word, and a player coming mid-game, and checks what each console says.
+  `who_lines` checks the lines, with the hero cleared after them.
 
 ## Host migration
 
@@ -624,7 +735,10 @@ rollback session; `GDL_NET_MESH=0` turns both off).
    the next term number (CLAIM) and its last final frame.
 3. **Catch up.** Each answers (ACK) with its last final frame and the merged
    frames past the claimant's: merged pads are the same everywhere, so
-   whoever got furthest fills the gap (the ring keeps 256 frames).
+   whoever got furthest fills the gap (the ring keeps 256 frames). One
+   that answered takes no more merged pads from the old host, should it
+   come back just then: they could hold its own pads in frames the new host
+   merges without them. A claim not said again for a second was called off.
 4. **Quorum.** The claimant goes on only with the answers of more than half
    of the players left (on a tie, the half with the lowest-numbered one),
    so a network split never makes two games; a smaller part waits for the
@@ -638,15 +752,31 @@ rollback session; `GDL_NET_MESH=0` turns both off).
    another joiner takes that one as its host, the ack in it saying which of
    its pads to send again. Port presence changes only through those merged
    pads.
+   A console joining mid-game whose first frame (`T_LATEGO`) is still to
+   come is in no merged frame yet, so only it and the old host know of it.
+   Its VOTE carries that frame, and the new host takes it in from there
+   (`mig_newcomer`). The host's place isn't handed over (Best connection
+   hosts) while someone is joining.
 6. **The old host.** The new host sends it `T_BYE` "dropped" once a second
    for two minutes; an old host that comes back (a long cut) stops with
-   "Connection lost", whether or not it had dropped the others itself.
+   "Connection lost", whether or not it had dropped the others itself. It may
+   then join again as a new player, at a free place that isn't its old one
+   (netplay-joining.md, 3); the telling stops when its hello comes.
 7. **Online.** The new host sends PROMOTE (control version 2) and the
    server moves the room's host there (docs/online.md, "Host migration").
+   It sends no room settings until the server has echoed the PROMOTE.
+   Settings that said "not in a game" and arrived after it made the server
+   take the game for over.
    With a version 1 server the takeover still runs over direct paths, but
    the room can't move: links through the server end with the old host.
    Back in its lobby after the game, a new host keeps the room and its code
    (`GDL_NET_KEEP_ROOM=code:handle:key:place`).
+
+A console that is still catching up isn't one of the players left. It joins
+again by itself, through the new host (netplay-joining.md, 1). So does one
+with a first frame that nobody took in within 5 seconds: the frame had
+reached it and not the others. Such a console doesn't claim the host's
+place, and gets no answer if it does.
 
 Everyone sees "The host left. Player N is the host now." (the new host:
 "You are the host now.") for a few seconds. A host alone with nobody to
@@ -660,15 +790,19 @@ trip to the others is at least 20 ms lower than the host's, and stays so
 for 30 seconds of game time (882 frames), the host hands its place over at the next lockstep moment
 (a frame that may not run ahead, such as a menu, or rollback's barrier at a
 load, where every console waits for the real pads anyway; a level started
-straight into play has only the barrier), at most once a stretch: it merges
+straight into play has only the barrier), at most once a stretch and never
+while someone is joining: it merges
 nothing past its last final frame and says
 `T_MIGRATE` HANDOFF; the chosen player, once it has every merged frame up
 to there, is the host from the next one, and nobody is dropped. Its first
 merged pads turn the old host into a joiner, which plays on; the others
 follow as after a takeover (a joiner that heard the HANDOFF puts nobody
-out, even mid-takeover). The old host merges nothing from the moment those
-pads come: frames from S are the new host's alone. Merged pads it sent
-before (it resends every 8 ms at the barrier) are an older term, which
+out, even mid-takeover). On a LAN they keep the old host's address, which
+no roster holds, so it can take part in the next takeover. The old host merges nothing from the moment those
+pads come: frames from S are the new host's alone. A chosen player that
+drops out first, before the handover or during it, is no longer chosen: the
+host keeps its place and merges on (`host_drop`). Merged pads the old host
+sent before (it resends every 8 ms at the barrier) are an older term, which
 the new host ignores. A joiner given a frame it has final, merged
 otherwise, says "the merged history forked". Online only to a player the host has a direct
 path to (PROMOTE takes the old host out of the server's room, so its
@@ -777,6 +911,15 @@ The game builds' frame end now also pumps the window's events
 the window didn't reach the port in `gdl.exe` and `gdl.nro`.
 
 ## Checking it headless
+
+Without a second console: the unit test `xapi_net_frames` runs two to four
+whole consoles in one process over a made-up network (delay, loss, cuts, a
+clock only the test moves) and checks that every console's final frames have
+the same players and pads. `xapi_net_delay` checks the host's decisions one
+by one. A case that went wrong in play is quickest tried there
+(`src/platform/xdk/xapi/tests/net_consoles.h`). Both compile net.c in; the
+build gives each console its own names for net.c's globals
+(`tests/net_console_names.cmake`).
 
 Two pc64 runs on one PC, with pad scripts for each console's player, and a
 one-console reference run of the same pads:
@@ -967,6 +1110,49 @@ priority):
 | 2026-12-03 | main c375adb (#288) | 282: 236 seeded (126 LAN, 35 online through a local relay with direct, relayed and punch-fail paths, 75 simulator; 98 with 2 players, 94 with 3, 90 with 4; all 60 levels; 99 with leaves, cuts or quits, 48 with a host migration, 34 host quits, 49 Best connection hosts, 36 with the mesh off), and 46 LAN with no network sim | All 282 matched: no split, crash, hang, stall or player dropped unasked. The leave splits #288 fixed (seeds 1, 2036, 7000, 7003, 7040) matched 21 runs of 21. Best connection hosts never handed over (a candidate held, no lockstep frame came in host_frame; fixed by #291 and #293). |
 | 2026-12-03 | the same | 12 trials: 3 players in S3, 4,500 frames, 6 straight, 6 with jitter | 10 matched; seeds 30002 and 30003 (straight) split at 2,381 and 2,688 with a console a frame off, 1 run in 3 (the sound queue across a snapshot: fixed by #292). |
 | 2026-12-03 | main 08f40ce (#292, #293) | 46 in S3, 3 players, 4,500 frames: 30002 and 30003 again (6 each, 4 more of 30002), 24 new (8 straight, 8 jitter, 4 online all relayed, 4 Best connection hosts), 2 of the Best-hosts S3 case | All 46 matched. Every Best-hosts trial handed the host's place over at the load (frames 316-321) and matched. |
+
+### Chaos test
+
+`tools/scripts/netchaos.py` plays seeded sessions in which things go wrong
+as they do for players: joining mid-game, coming back to a dropped seat,
+cuts from 0.2 to 5.5 s, crashes, leaves (the host's too), quick chat, a game
+state spoiled on purpose so that a resync, a live copy or a regroup has to
+mend it, and a link of its own for each console (badnet.py). About half run
+online through a local gdl-relay, never the public server. The kinds of bug
+it reports are in its docstring. A seed gives the plan, not every packet's
+timing, so run a bad one a few times.
+
+```bash
+python3 tools/scripts/netchaos.py --exe <gdl> --relay <gdl-relay> --disc <disc> --seed 107
+python3 tools/scripts/netchaos.py ... --trials 100 --first 1 --minutes 30
+python3 tools/scripts/netchaos.py ... --trial scratch/netchaos/107/trial.json --repeat 5
+```
+
+What it found (2026-12-23, on one Mac; the seeds are of that day's version,
+so a later one may draw another plan from the same number):
+
+| Seed | What the players saw | Cause |
+| --- | --- | --- |
+| 111, 118, 129 | Everyone frozen for 60 s, then back in the lobby | A live copy to two joiners: the second was added to a copy already named, and never heard it was a target. |
+| 102 | A player who had joined mid-game lost the link and couldn't have the seat back | The host didn't store a newcomer's rejoin token. |
+| 107, 143 | A newcomer is never let in | After the host had changed online, the new host didn't answer a newcomer; and the server gave it a place someone had played at. |
+| 1019 | "The room is full" after everyone went back to the lobby | The host's drops, sent twice, put out consoles that were already back. |
+| 2011 | A crash after a live copy | A pointer into the middle of `BlitInstanceList` went over as the host's own address (docs/livecopy.md). |
+| 2021 | Everyone frozen for up to 45 s | A player crashed just before a level load, and the load's wait didn't look at the timeout (docs/rollback.md). |
+| 2026 | Someone who left can't join the same game again | The server gave them their old seat, which the game no longer gives back (docs/online.md). |
+| 2026, later | Someone new is told the game has started, after the host left | The new host's room settings, still "not in a game", passed its PROMOTE on the way, so the server gave the newcomer the old host's place (Host migration, step 7). |
+| 4022, 4032, 4102 | Two players join a running game at once, and the second is told it is mid-game | The host took one at a time and refused the other instead of letting it wait. |
+| 4012, 4129 | A newcomer loses the game as it gets in, when the host leaves or crashes just then | The new host didn't know of a player whose first frame was still to come (Host migration, step 5). |
+| 2000 | A desync nobody caused | The unset local of #14, fixed in main meanwhile: 3 of 3 before that fix, 0 of 3 after. |
+
+Each seed replays clean on the fixed game and server. One false alarm is
+known: netchaos.py reports a split that isn't one when the damage it does on
+purpose falls on a rollback.
+
+A host that leaves or crashes while a newcomer is catching up, before it
+has a first frame, ended that newcomer's join with "Connection lost" (seed
+4221). It now joins again by itself, through the new host
+(netplay-joining.md, 1).
 
 ## Results
 

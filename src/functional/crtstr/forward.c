@@ -19,3 +19,14 @@ int gdl_stricmp(const char *a, const char *b)
     locale_once();
     return xcrt_stricmp(a, b);
 }
+
+/* The game's qsort and bsearch (include/gdl_gamemath.h renames its calls). */
+void *gdl_bsearch(const void *k, const void *b, uint32_t n, uint32_t w, xcrt_cmp c)
+{
+    return xcrt_bsearch(k, b, n, w, c);
+}
+
+void gdl_qsort(void *b, uint32_t n, uint32_t w, xcrt_cmp c)
+{
+    xcrt_qsort(b, n, w, c);
+}

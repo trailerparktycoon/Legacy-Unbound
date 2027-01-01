@@ -19,6 +19,7 @@
  * and hands it every fault that isn't its own. */
 
 #include <dlfcn.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -92,6 +93,13 @@ static _Unwind_Reason_Code walk_frame(struct _Unwind_Context *ctx, void *arg)
     return _URC_NO_REASON;
 }
 
+static _Unwind_Reason_Code walk_none(struct _Unwind_Context *ctx, void *arg)
+{
+    (void)ctx;
+    (void)arg;
+    return _URC_END_OF_STACK;
+}
+
 static void report(FILE *f, int sig, siginfo_t *si, ucontext_t *uc)
 {
     char label[32];
@@ -117,7 +125,10 @@ static void report(FILE *f, int sig, siginfo_t *si, ucontext_t *uc)
          * them, the top CMakeLists.txt). */
         {
             const uintptr_t *fp = (const uintptr_t *)(uintptr_t)m->regs[29];
-            for (i = 0; i < 16 && fp && ((uintptr_t)fp & 7) == 0; i++) {
+            /* A library built without frame pointers leaves anything there:
+             * followed only up this thread's own stack. */
+            uintptr_t sp = (uintptr_t)m->sp;
+            for (i = 0; i < 16 && ((uintptr_t)fp & 7) == 0 && (uintptr_t)fp - sp < (8u << 20); i++) {
                 if (!fp[1])
                     break;
                 snprintf(label, sizeof(label), "gdl: crash:   fp#%-2d", i);
@@ -132,30 +143,41 @@ static void report(FILE *f, int sig, siginfo_t *si, ucontext_t *uc)
     fflush(f);
 }
 
+static FILE *spare; /* opened at start: fopen needs malloc, whose lock a heap error may hold */
+
 static void on_crash(int sig, siginfo_t *si, void *ctx)
 {
     static volatile int busy;
+    static volatile pthread_t owner;
     char path[1200];
     time_t t = time(NULL);
     struct tm tm;
     FILE *f;
     size_t i;
 
-    if (__atomic_exchange_n(&busy, 1, __ATOMIC_SEQ_CST)) /* a second thread: let the first finish */
-        for (;;)
+    if (__atomic_exchange_n(&busy, 1, __ATOMIC_SEQ_CST)) {
+        if (pthread_equal(owner, pthread_self())) /* the report itself crashed */
+            _exit(128 + sig);
+        for (;;) /* a second thread: let the first finish */
             pause();
+    }
+    owner = pthread_self();
+    signal(SIGALRM, SIG_DFL);
+    alarm(5); /* the report may wait for a lock the crash holds: end the game anyway */
     gmtime_r(&t, &tm);
     snprintf(path, sizeof(path), "%s/crash-%04d%02d%02d-%02d%02d%02d.txt", gdl_run_dir(), tm.tm_year + 1900,
              tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     fflush(stdout);
     report(stderr, sig, si, (ucontext_t *)ctx);
-    f = fopen(path, "w");
+    f = spare ? freopen(path, "w", spare) : fopen(path, "w");
     if (f) {
+        setvbuf(f, NULL, _IONBF, 0);
         report(f, sig, si, (ucontext_t *)ctx);
         fclose(f);
         fprintf(stderr, "gdl: crash: report %s\n", path);
     }
     fflush(stderr);
+    alarm(0);
     /* Android's handlers back, then the same signal: a fault happens
      * again on return, an abort is raised again. */
     for (i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++)
@@ -182,6 +204,14 @@ void gdl_android_game_start(void)
     size_t i;
 
     gdl_run_dir();
+    {
+        /* Ready now, for the report: the unwinder, the time zone, a file. */
+        time_t now = time(NULL);
+        struct tm tm;
+        _Unwind_Backtrace(walk_none, NULL);
+        gmtime_r(&now, &tm);
+        spare = fopen("/dev/null", "w");
+    }
     memset(&ss, 0, sizeof ss);
     ss.ss_sp = altstack;
     ss.ss_size = sizeof altstack;

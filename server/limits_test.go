@@ -172,12 +172,11 @@ func TestAddressTableBounded(t *testing.T) {
 	host, j := ap("203.0.113.1:5000"), ap("203.0.113.2:5000")
 	r := mustRoom(t, hs(s, createPkt("b"), host, t0))
 	peerOfOut(t, hs(s, joinPkt(r.code, "b"), j, t0))
-	status := append(control(TStatus, nil), make([]byte, MinStatus)...)
-	// A flood from 5,000 addresses (forged, most likely).
+	// 5,000 addresses that can show a cookie (one that can't isn't tracked,
+	// TestForgedAddressesLockNobodyOut).
 	for i := 0; i < 5000; i++ {
 		from := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}), 9)
-		s.Handle(status, from, t0)
-		s.Handle(createPkt("b"), from, t0)
+		hs(s, joinPkt("ABCDEF", "b"), from, t0)
 	}
 	if len(s.perIP) > 100 || s.Counts.TableFull == 0 {
 		t.Fatalf("%d addresses tracked, %d past the table", len(s.perIP), s.Counts.TableFull)
@@ -186,20 +185,20 @@ func TestAddressTableBounded(t *testing.T) {
 	if out := s.Handle(relayPkt(r.handle, 0, "x"), j, t0); len(out) != 1 {
 		t.Fatal("a member dropped during the flood")
 	}
-	// Quiet addresses are forgotten; the host's and the joiner's stay while
-	// their create and join count (a minute).
-	s.Sweep(t0.Add(5 * time.Second))
-	if len(s.perIP) != 2 {
-		t.Fatalf("%d addresses left after the sweep", len(s.perIP))
-	}
-	mustRoom(t, hs(s, createPkt("b"), ap("203.0.113.5:5000"), t0.Add(6*time.Second)))
+	// Quiet addresses are forgotten once their creates and joins no longer
+	// count (a minute).
 	s.Sweep(t0.Add(30 * time.Second))
-	if len(s.perIP) != 3 {
-		t.Fatalf("%d addresses after a create", len(s.perIP))
+	if len(s.perIP) != 100 {
+		t.Fatalf("%d addresses left after the first sweep", len(s.perIP))
 	}
-	s.Sweep(t0.Add(67 * time.Second))
+	s.Sweep(t0.Add(61 * time.Second))
 	if len(s.perIP) != 0 {
-		t.Fatalf("%d addresses a minute after it", len(s.perIP))
+		t.Fatalf("%d addresses left after a minute", len(s.perIP))
+	}
+	mustRoom(t, hs(s, createPkt("b"), ap("203.0.113.5:5000"), t0.Add(62*time.Second)))
+	s.Sweep(t0.Add(90 * time.Second))
+	if len(s.perIP) != 1 {
+		t.Fatalf("%d addresses after a create", len(s.perIP))
 	}
 }
 

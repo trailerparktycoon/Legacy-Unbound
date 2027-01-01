@@ -39,5 +39,6 @@ extern const char gdl_data_sha1[];       /* the XBE the decomp was made from */
 /* Fills every stub from the XBE (GDL_XBE, else the disc's default.xbe).
  * 0 on success; -1 when the XBE is missing or isn't that one. */
 int gdl_game_data_fill(void);
+int gdl_game_data_ok(void);
 
 #endif

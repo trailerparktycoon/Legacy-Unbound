@@ -100,6 +100,9 @@ func ServeWith(conn *net.UDPConn, cfg Config, rec Records, stop <-chan struct{})
 			log.Printf("gdl-relay: %.1f GB relayed this month before this start", float64(s.MonthBytes)/1e9)
 		}
 	}
+	// Room for the packets of a few busy moments: the system's default holds
+	// a few hundred, and what comes past them is lost.
+	_ = conn.SetReadBuffer(1 << 20)
 	notify := newSdnotify()
 	notify.send("READY=1")
 	buf := make([]byte, 2048)
@@ -127,6 +130,7 @@ func ServeWith(conn *net.UDPConn, cfg Config, rec Records, stop <-chan struct{})
 		if err == nil {
 			for _, o := range s.Handle(buf[:n], from, now) {
 				_, _ = conn.WriteToUDPAddrPort(o.Data, o.To)
+				s.countSent(o)
 			}
 		}
 		notify.alive(now)

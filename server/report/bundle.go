@@ -7,8 +7,9 @@ package main
 //	manifest                    L bytes of UTF-8 JSON
 //	one gzip member per file    manifest.files in order, each exactly gz bytes
 //
-// Nothing may follow the last member. The service checks the bundle and
-// keeps its bytes as they came; it never opens the files for anything else.
+// Nothing may follow the last member. The service checks the bundle, blanks
+// sync keys and save codes in it (clean.go) and keeps it; it never opens the
+// files for anything else.
 
 import (
 	"bytes"
@@ -19,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -173,10 +175,44 @@ func parseManifest(raw []byte) (*Manifest, error) {
 	return &m, nil
 }
 
+// The fields the service reads. encoding/json takes a key of any case for
+// them, and the last of two; other readers want these exact ones.
+var (
+	manifestKeys = []string{"format", "version", "platform", "os", "gpu", "description", "files"}
+	fileKeys     = []string{"name", "size", "gz"}
+)
+
 // topKeysOnce: the manifest is one JSON object, nothing after it, and no
-// key of it comes twice.
+// key of it or of a file in its list comes twice or in another case.
 func topKeysOnce(raw []byte) error {
 	d := json.NewDecoder(bytes.NewReader(raw))
+	err := keysOnce(d, manifestKeys, func(k string, v json.RawMessage) error {
+		var list []json.RawMessage
+		if k != "files" || json.Unmarshal(v, &list) != nil {
+			return nil // a list of another kind is refused with the fields
+		}
+		for _, f := range list {
+			if len(f) == 0 || f[0] != '{' {
+				continue
+			}
+			if err := keysOnce(json.NewDecoder(bytes.NewReader(f)), fileKeys, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return bad("the report's header has more after it")
+	}
+	return nil
+}
+
+// keysOnce reads one JSON object from d: each key once, and one of known
+// only as it is spelled there. each (nil: none) gets every key's value.
+func keysOnce(d *json.Decoder, known []string, each func(k string, v json.RawMessage) error) error {
 	if t, err := d.Token(); err != nil || t != json.Delim('{') {
 		return bad("the report's header is not valid")
 	}
@@ -191,16 +227,23 @@ func topKeysOnce(raw []byte) error {
 			return bad("the report's header has a key twice")
 		}
 		keys[k] = true
+		for _, n := range known {
+			if k != n && strings.EqualFold(k, n) {
+				return bad("the report's header has a key in the wrong case")
+			}
+		}
 		var v json.RawMessage
 		if err := d.Decode(&v); err != nil {
 			return bad("the report's header is not valid")
 		}
+		if each != nil {
+			if err := each(k, v); err != nil {
+				return err
+			}
+		}
 	}
 	if _, err := d.Token(); err != nil {
 		return bad("the report's header is not valid")
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return bad("the report's header has more after it")
 	}
 	return nil
 }

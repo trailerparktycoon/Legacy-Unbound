@@ -4,6 +4,7 @@
  * game's, so the launcher builds it too. */
 #define _FILE_OFFSET_BITS 64
 #include "gdl_savebundle.h"
+#include "gdl_xdg_folder.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -21,12 +22,17 @@ typedef struct _stat64 lus_stat_t;
 #define lus_stat _stat64
 #else
 #include <dirent.h>
+#include <fcntl.h>
 #include <unistd.h>
 typedef struct stat lus_stat_t;
 #define lus_stat stat
 #endif
 
-#define XSV_SIZE (20u + GDL_CHAR_SIZE)
+#ifdef _WIN32
+/* Sleep, without <windows.h>, whose names are the port's own XAPI's. */
+__declspec(dllimport) void __stdcall Sleep(unsigned long ms);
+#define lus_wait_ms Sleep
+#endif
 
 /* ---- little-endian fields, FNV-1a, SHA-1 ---- */
 
@@ -402,40 +408,238 @@ static void slot_path(const char *user, int s, char *out, size_t n)
     join_ci(out, n, u, d);
 }
 
-/* Slot s's body, if it holds a save the game would load (signed, whole). */
+/* ---- one save file: whole or not at all ----
+ *
+ * A save file is written as <file>.tmp, flushed to the disk, and put in its
+ * place by two renames that keep the one before as <file>.bak. Closed or cut
+ * off anywhere in that, at least one whole save is there: gdl_save_newest
+ * knows where. The file module (file.c), a netplay session's saves (save.c)
+ * and the launcher's imports all go through these. */
+
+int gdl_save_is_xsv(const char *path)
+{
+    static const char want[] = "game.xsv";
+    size_t n = strlen(path), k = sizeof want - 1;
+
+    if (n < k || (n > k && path[n - k - 1] != '/' && path[n - k - 1] != '\\'))
+        return 0;
+    for (size_t i = 0; i < k; i++)
+        if (tolower((unsigned char)path[n - k + i]) != want[i])
+            return 0;
+    return 1;
+}
+
+int gdl_save_whole(const unsigned char *xsv, size_t n)
+{
+    unsigned char sig[20];
+
+    if (n != GDL_XSV_SIZE)
+        return 0;
+    sha1(xsv + 20, GDL_CHAR_SIZE, sig);
+    return memcmp(sig, xsv, 20) == 0;
+}
+
+/* path's bytes into xsv, when they are a whole save. */
+static int whole_at(const char *path, unsigned char *xsv)
+{
+    size_t got = 0;
+
+    return read_file(path, xsv, GDL_XSV_SIZE, &got) == 0 && gdl_save_whole(xsv, got);
+}
+
+int gdl_save_newest(const char *path, char *from, size_t n, unsigned char *xsv)
+{
+    const char *slash = strrchr(path, '/');
+
+    snprintf(from, n, "%s", path);
+    if (whole_at(from, xsv))
+        return GDL_SAVE_FILE;
+    /* Missing: cut off between the two renames, so the new one is whole in
+     * .tmp. With the file there, a .tmp was never finished or never asked
+     * for. */
+    snprintf(from, n, "%s.tmp", path);
+    if (!is_file(path) && whole_at(from, xsv))
+        return GDL_SAVE_TMP;
+    snprintf(from, n, "%s.bak", path);
+    if (whole_at(from, xsv))
+        return GDL_SAVE_BAK;
+    /* Up to 0.9.8 a save moved the slot's folder to <folder>.old and made a
+     * new one: cut off after that, or out of space, the last save is there. */
+    if (slash) {
+        snprintf(from, n, "%.*s.old%s", (int)(slash - path), path, slash);
+        if (whole_at(from, xsv))
+            return GDL_SAVE_OLD;
+    }
+    from[0] = 0;
+    return GDL_SAVE_NONE;
+}
+
+/* A rename. On Windows a virus scanner or a backup program may hold a file
+ * just written for a moment, and the rename is refused: tried again for up
+ * to half a second. */
+static int put_name(const char *from, const char *to)
+{
+#ifdef _WIN32
+    for (int i = 0; i < 20; i++) {
+        if (rename(from, to) == 0)
+            return 0;
+        if (errno != EACCES)
+            return -1;
+        lus_wait_ms(25);
+    }
+#endif
+    return rename(from, to);
+}
+
+int gdl_save_flush(FILE *f)
+{
+    int ok = !ferror(f) && fflush(f) == 0;
+
+    errno = 0;
+#ifdef _WIN32
+    if (_commit(_fileno(f)) != 0)
+#else
+    if (fsync(fileno(f)) != 0)
+#endif
+        /* Some folders (a network share, FUSE) can't flush at all; only a
+         * disk that says it couldn't keep the bytes has failed. */
+        ok = ok && errno != EIO && errno != ENOSPC
+#ifdef EDQUOT
+             && errno != EDQUOT
+#endif
+            ;
+    return ok ? 0 : -1;
+}
+
+int gdl_save_close(FILE *f)
+{
+    int ok = gdl_save_flush(f) == 0;
+
+    return fclose(f) == 0 && ok ? 0 : -1;
+}
+
+/* The renames in path's folder on the disk, so a power cut right after a
+ * save doesn't take it back. */
+static void flush_dir(const char *path)
+{
+#if !defined(_WIN32) && !defined(__SWITCH__)
+    char dir[GDL_LUS_PATH + 16];
+    const char *slash = strrchr(path, '/');
+    int fd;
+
+    if (!slash || (size_t)(slash - path) >= sizeof dir)
+        return;
+    snprintf(dir, sizeof dir, "%.*s", (int)(slash - path), path);
+    if ((fd = open(dir, O_RDONLY)) >= 0) {
+        fsync(fd);
+        close(fd);
+    }
+#else
+    (void)path;
+#endif
+}
+
+int gdl_save_commit(const char *tmp, const char *path)
+{
+    char bak[GDL_LUS_PATH + 24];
+    unsigned char *xsv = NULL;
+    int keep_bak = 0;
+
+    snprintf(bak, sizeof bak, "%s.bak", path);
+    if (is_file(path)) {
+        /* A damaged save never takes a whole one's place as the backup. */
+        if (gdl_save_is_xsv(path) && (xsv = (unsigned char *)malloc(GDL_XSV_SIZE + 1)) != NULL)
+            keep_bak = !whole_at(path, xsv) && whole_at(bak, xsv);
+        free(xsv);
+        if (keep_bak)
+            snprintf(bak, sizeof bak, "%s.damaged", path);
+        /* The Switch's SD card and Windows refuse a rename over a file that
+         * exists, so each target is removed first. While path is missing
+         * between the two renames, tmp and bak are both whole. */
+        remove(bak);
+        if (put_name(path, bak) != 0) {
+            remove(tmp);
+            return -1;
+        }
+    } else {
+        bak[0] = 0;
+    }
+    if (put_name(tmp, path) != 0) {
+        /* With neither in place, tmp stays: it is found as the newest. */
+        if (!bak[0] || put_name(bak, path) == 0)
+            remove(tmp);
+        return -1;
+    }
+    flush_dir(path);
+    return 0;
+}
+
+int gdl_save_recover(const char *path, char *from, size_t n)
+{
+    unsigned char *xsv;
+    int at = GDL_SAVE_NONE;
+
+    from[0] = 0;
+    if (is_file(path))
+        return 0;
+    if (!gdl_save_is_xsv(path)) {
+        snprintf(from, n, "%s.bak", path);
+        at = is_file(from) ? GDL_SAVE_BAK : GDL_SAVE_NONE;
+    } else if ((xsv = (unsigned char *)malloc(GDL_XSV_SIZE + 1)) != NULL) {
+        at = gdl_save_newest(path, from, n, xsv);
+        free(xsv);
+    }
+    /* Moved, not copied: that needs no room on a full disk. */
+    return at != GDL_SAVE_NONE && put_name(from, path) == 0;
+}
+
+int gdl_save_put(const char *path, const unsigned char *data, size_t n)
+{
+    char tmp[GDL_LUS_PATH + 24];
+    FILE *f;
+    int ok;
+
+    /* First, or this .tmp would be written over the only new copy. */
+    gdl_save_recover(path, tmp, sizeof tmp);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (!(f = fopen(tmp, "wb")))
+        return -1;
+    ok = !n || fwrite(data, 1, n, f) == n;
+    if (gdl_save_close(f) != 0 || !ok) {
+        remove(tmp);
+        return -1;
+    }
+    return gdl_save_commit(tmp, path);
+}
+
+/* Slot s's body as it is on the disk, if it holds a save the game would
+ * load (signed, whole): the newest whole one (gdl_save_newest). */
 static int read_slot(const char *user, int s, unsigned char *body, int64_t *when)
 {
-    unsigned char xsv[XSV_SIZE + 1], sig[20];
-    char dir[GDL_LUS_PATH], path[GDL_LUS_PATH + 16];
-    size_t got = 0;
+    unsigned char xsv[GDL_XSV_SIZE + 1];
+    char dir[GDL_LUS_PATH], path[GDL_LUS_PATH + 16], from[GDL_LUS_PATH + 32];
 
     slot_path(user, s, dir, sizeof dir);
     if (!is_dir(dir))
         return -1;
-    join_ci(path, sizeof path - 8, dir, "Game.xsv");
-    if (read_file(path, xsv, XSV_SIZE, &got) != 0 || got != XSV_SIZE) {
-        /* Between the two renames of a save (hostfs.c gdl_host_commit). */
-        strcat(path, ".bak");
-        if (read_file(path, xsv, XSV_SIZE, &got) != 0 || got != XSV_SIZE)
-            return -1;
-    }
-    sha1(xsv + 20, GDL_CHAR_SIZE, sig);
-    if (memcmp(sig, xsv, 20) != 0)
+    join_ci(path, sizeof path, dir, "Game.xsv");
+    if (gdl_save_newest(path, from, sizeof from, xsv) == GDL_SAVE_NONE)
         return -1;
     memcpy(body, xsv + 20, GDL_CHAR_SIZE);
-    *when = mtime_of(path);
+    *when = mtime_of(from);
     return 0;
 }
 
-int gdl_lus_read(const char *user, GdlLus *b)
+/* Every slot, as it is on the disk or (clamp) within the game's limits. */
+static int read_slots(const char *user, GdlLus *b, int clamp)
 {
     int n = 0;
 
     memset(b, 0, sizeof *b);
     for (int s = 0; s < GDL_CHAR_SLOTS; s++)
         if (read_slot(user, s, b->body[s], &b->time[s]) == 0) {
-            /* As any record: within the game's limits. */
-            gdl_char_clamp(b->body[s]);
+            if (clamp)
+                gdl_char_clamp(b->body[s]);
             b->present[s] = 1;
             n++;
         } else {
@@ -445,38 +649,9 @@ int gdl_lus_read(const char *user, GdlLus *b)
     return n;
 }
 
-/* path from data, crash-safe: path.tmp, then in place with the copy before
- * kept as path.bak (as hostfs.c gdl_host_commit does). */
-static int put_file(const char *path, const unsigned char *data, size_t n)
+int gdl_lus_read(const char *user, GdlLus *b)
 {
-    char tmp[GDL_LUS_PATH + 8], bak[GDL_LUS_PATH + 8];
-    FILE *f;
-    int ok;
-
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    snprintf(bak, sizeof bak, "%s.bak", path);
-    if (!(f = fopen(tmp, "wb")))
-        return -1;
-    ok = (!n || fwrite(data, 1, n, f) == n) && fflush(f) == 0;
-#ifdef _WIN32
-    _commit(_fileno(f));
-#else
-    fsync(fileno(f));
-#endif
-    if (fclose(f) != 0 || !ok) {
-        remove(tmp);
-        return -1;
-    }
-    remove(bak);
-    if (is_file(path) && rename(path, bak) != 0) {
-        remove(tmp);
-        return -1;
-    }
-    if (rename(tmp, path) != 0) {
-        rename(bak, path);
-        return -1;
-    }
-    return 0;
+    return read_slots(user, b, 1); /* as any record: within the game's limits */
 }
 
 static int host_write(void *ctx, const char *user, int slot, const unsigned char *meta, size_t meta_n,
@@ -489,10 +664,10 @@ static int host_write(void *ctx, const char *user, int slot, const unsigned char
     if (make_dirs(dir) != 0)
         return -1;
     join_ci(path, sizeof path, dir, "SaveMeta.xbx");
-    if (put_file(path, meta, meta_n) != 0)
+    if (gdl_save_put(path, meta, meta_n) != 0)
         return -1;
     join_ci(path, sizeof path, dir, "Game.xsv");
-    return put_file(path, xsv, xsv_n);
+    return gdl_save_put(path, xsv, xsv_n);
 }
 
 typedef struct RmCtx {
@@ -526,22 +701,30 @@ static int remove_dir(const char *dir)
 #endif
 }
 
-/* As save.c's XDeleteSaveGame: the folder becomes <folder>.old, replacing
- * the one before, which the game never lists. */
+/* The folder becomes <folder>.removed, replacing the one before, which the
+ * game never lists. Not .old: from there a save cut off is taken back. */
+int gdl_save_remove_slot(const char *dir)
+{
+    char to[GDL_LUS_PATH + 16];
+
+    snprintf(to, sizeof to, "%s.old", dir);
+    if (remove_dir(to) != 0)
+        return -1;
+    if (!is_dir(dir))
+        return 0;
+    snprintf(to, sizeof to, "%s.removed", dir);
+    if (remove_dir(to) != 0)
+        return -1;
+    return put_name(dir, to);
+}
+
 static int host_remove(void *ctx, const char *user, int slot)
 {
-    char dir[GDL_LUS_PATH], old[GDL_LUS_PATH + 8];
+    char dir[GDL_LUS_PATH];
 
     (void)ctx;
     slot_path(user, slot, dir, sizeof dir);
-    if (!is_dir(dir))
-        return 0;
-    snprintf(old, sizeof old, "%s.old", dir);
-    if (remove_dir(old) != 0)
-        return -1;
-    if (rename(dir, old) == 0)
-        return 0;
-    return remove_dir(dir);
+    return gdl_save_remove_slot(dir);
 }
 
 /* ---- bundle files ---- */
@@ -553,12 +736,10 @@ int gdl_lus_save_file(const GdlLus *b, const char *path)
 
     if (!buf)
         return -1;
-    r = put_file(path, buf, gdl_lus_pack(b, buf));
-    if (r != 0)
-        remove(path);
+    /* A file of that name stays as it was when this one can't be written. */
+    r = gdl_save_put(path, buf, gdl_lus_pack(b, buf));
     free(buf);
-    /* The .bak of a file that was never there before is nothing. */
-    {
+    if (r == 0) {
         char bak[GDL_LUS_PATH + 8];
         snprintf(bak, sizeof bak, "%s.bak", path);
         remove(bak);
@@ -646,7 +827,7 @@ void gdl_lus_backup_dir(const char *user, char *out, size_t n)
     snprintf(out, n, "%s/backups", user);
 }
 
-unsigned long gdl_lus_hash(const GdlLus *b)
+static unsigned long hash_of(const GdlLus *b, int cut_098)
 {
     uint32_t h = 2166136261u;
     int any = 0;
@@ -654,14 +835,28 @@ unsigned long gdl_lus_hash(const GdlLus *b)
     for (int s = 0; s < GDL_CHAR_SLOTS; s++) {
         h = (h ^ (uint32_t)(b->present[s] ? 1 : 0)) * 16777619u;
         if (b->present[s]) {
+            unsigned char body[GDL_CHAR_SIZE];
+            memcpy(body, b->body[s], sizeof body);
+            if (cut_098)
+                gdl_char_cut_098(body);
             any = 1;
             for (size_t i = 0; i < GDL_CHAR_SIZE; i++)
-                h = (h ^ b->body[s][i]) * 16777619u;
+                h = (h ^ body[i]) * 16777619u;
         }
     }
     if (!any)
         return 0;
     return h ? (unsigned long)h : 1ul;
+}
+
+unsigned long gdl_lus_hash(const GdlLus *b)
+{
+    return hash_of(b, 0);
+}
+
+unsigned long gdl_lus_hash_098(const GdlLus *b)
+{
+    return hash_of(b, 1);
 }
 
 typedef struct Names {
@@ -728,16 +923,23 @@ static int stamp_cmp(const void *a, const void *b)
     return c ? c : sx < sy ? -1 : sx > sy;
 }
 
-int gdl_lus_prune(const char *dir, int keep)
+/* just: the path of the one written now, which always stays. With the
+ * clock set back its name sorts before the others'. */
+static int prune(const char *dir, int keep, const char *just)
 {
     Names l = {0, 0, NULL, "saves-"};
-    int removed = 0;
+    int removed = 0, over;
 
     list_dir(dir, names_visit, &l);
-    qsort(l.v, (size_t)l.n, 256, stamp_cmp);
-    for (int i = 0; i + keep < l.n; i++) {
+    if (l.n)
+        qsort(l.v, (size_t)l.n, 256, stamp_cmp);
+    over = l.n - keep;
+    for (int i = 0; i < l.n && over > 0; i++) {
         char p[GDL_LUS_PATH + 300];
         snprintf(p, sizeof p, "%s/%s", dir, l.v[i]);
+        if (just && strcmp(p, just) == 0)
+            continue;
+        over--;
         if (remove(p) == 0)
             removed++;
     }
@@ -745,15 +947,55 @@ int gdl_lus_prune(const char *dir, int keep)
     return removed;
 }
 
-int gdl_lus_backup(const char *user, const GdlLus *b, char *path, size_t n)
+int gdl_lus_prune(const char *dir, int keep)
 {
-    char dir[GDL_LUS_PATH];
+    return prune(dir, keep, NULL);
+}
+
+/* b as a new file in <user>/backups, the oldest ones pruned; or the path
+ * of the newest there when it already holds the same saves, so an import
+ * tried again and again never pushes the older backups out. */
+static int keep_backup(const char *user, const GdlLus *b, char *path, size_t n)
+{
+    char dir[GDL_LUS_PATH], p[GDL_LUS_PATH + 300];
+    Names l = {0, 0, NULL, "saves-"};
+    GdlLus *last;
+    int same = 0;
 
     gdl_lus_backup_dir(user, dir, sizeof dir);
-    if (write_bundle(b, dir, "saves", path, n) != 0)
+    list_dir(dir, names_visit, &l);
+    if (l.n && (last = (GdlLus *)malloc(sizeof *last)) != NULL) {
+        qsort(l.v, (size_t)l.n, 256, stamp_cmp);
+        snprintf(p, sizeof p, "%s/%s", dir, l.v[l.n - 1]);
+        same = gdl_lus_load(p, last) == GDL_LUS_OK;
+        for (int s = 0; same && s < GDL_CHAR_SLOTS; s++) {
+            unsigned char mine[GDL_CHAR_SIZE];
+            same = last->present[s] == b->present[s];
+            if (!same || !b->present[s])
+                continue;
+            memcpy(mine, b->body[s], sizeof mine);
+            gdl_char_clamp(mine); /* as the file's were */
+            same = memcmp(mine, last->body[s], sizeof mine) == 0;
+        }
+        free(last);
+    }
+    free(l.v);
+    if (same) {
+        if (path)
+            snprintf(path, n, "%s", p);
+        return 0;
+    }
+    if (write_bundle(b, dir, "saves", p, sizeof p) != 0)
         return -1;
-    gdl_lus_prune(dir, GDL_LUS_KEEP);
+    prune(dir, GDL_LUS_KEEP, p);
+    if (path)
+        snprintf(path, n, "%s", p);
     return 0;
+}
+
+int gdl_lus_backup(const char *user, const GdlLus *b, char *path, size_t n)
+{
+    return keep_backup(user, b, path, n);
 }
 
 /* ---- import ---- */
@@ -774,16 +1016,18 @@ static void meta_for(const unsigned char *body, unsigned char *meta, size_t *n)
     *n = k;
 }
 
-/* Every slot made b's; the first failure's slot, or -1 when all went. */
-static int put_all(const char *user, const GdlLus *b, const GdlSaveIo *io)
+/* The slots (bits) made b's; the first failure's slot, or -1 when all went. */
+static int put_slots(const char *user, const GdlLus *b, unsigned slots, const GdlSaveIo *io)
 {
     static const GdlSaveIo host = {NULL, NULL, host_write, host_remove};
-    unsigned char xsv[XSV_SIZE], meta[64];
+    unsigned char xsv[GDL_XSV_SIZE], meta[64];
     size_t meta_n;
     int bad = -1;
 
     for (int s = 0; s < GDL_CHAR_SLOTS; s++) {
         int r;
+        if (!(slots >> s & 1))
+            continue;
         if (b->present[s]) {
             sha1(b->body[s], GDL_CHAR_SIZE, xsv);
             memcpy(xsv + 20, b->body[s], GDL_CHAR_SIZE);
@@ -799,10 +1043,51 @@ static int put_all(const char *user, const GdlLus *b, const GdlSaveIo *io)
     return bad;
 }
 
+/* Whether the disk takes what an import writes: a file of that size,
+ * written, flushed and removed. A full disk then says so before the first
+ * slot changes. */
+static int room_for(const char *user, unsigned slots)
+{
+    static const unsigned char zeros[4096];
+    char p[GDL_LUS_PATH + 32];
+    size_t left = 0;
+    int ok = 1;
+    FILE *f;
+
+    for (int s = 0; s < GDL_CHAR_SLOTS; s++)
+        if (slots >> s & 1)
+            left += 4 * sizeof zeros; /* both files and the folder, in whole blocks */
+    if (!left)
+        return 1;
+    snprintf(p, sizeof p, "%s/import.tmp", user);
+    if (!(f = fopen(p, "wb")))
+        return 0;
+    for (; left && ok; left -= sizeof zeros)
+        ok = fwrite(zeros, 1, sizeof zeros, f) == sizeof zeros;
+    ok = gdl_save_close(f) == 0 && ok;
+    remove(p);
+    return ok;
+}
+
+/* The slot's folder is there, but its Game.xsv isn't a whole save: what was
+ * read of the slot, if anything, came from another copy. It is written
+ * again even when that copy holds the same character. */
+static int slot_damaged(const char *user, int s)
+{
+    unsigned char xsv[GDL_XSV_SIZE + 1];
+    char dir[GDL_LUS_PATH], path[GDL_LUS_PATH + 16];
+
+    slot_path(user, s, dir, sizeof dir);
+    if (!is_dir(dir))
+        return 0;
+    join_ci(path, sizeof path, dir, "Game.xsv");
+    return !whole_at(path, xsv);
+}
+
 int gdl_lus_apply(const char *user, const GdlLus *b, const GdlSaveIo *io, char *backup, size_t backup_n, char *err,
                   size_t err_n)
 {
-    char dir[GDL_LUS_PATH], bpath[GDL_LUS_PATH];
+    unsigned change = 0;
     GdlLus *old;
     int bad;
 
@@ -816,24 +1101,30 @@ int gdl_lus_apply(const char *user, const GdlLus *b, const GdlSaveIo *io, char *
         snprintf(err, err_n, "Out of memory: nothing was changed.");
         return -1;
     }
-    gdl_lus_read(user, old);
-    gdl_lus_backup_dir(user, dir, sizeof dir);
-    if (write_bundle(old, dir, "saves", bpath, sizeof bpath) != 0) {
+    /* As they are on the disk, so putting them back changes nothing. */
+    read_slots(user, old, 0);
+    /* Only the slots that differ are written: the rest can't go wrong. */
+    for (int s = 0; s < GDL_CHAR_SLOTS; s++)
+        if (gdl_lus_slot_differs(old, b, s) || slot_damaged(user, s))
+            change |= 1u << s;
+    if (keep_backup(user, old, backup, backup ? backup_n : 0) != 0) {
         snprintf(err, err_n, "Your saves couldn't be backed up first, so nothing was changed. Is the storage full?");
         free(old);
         return -1;
     }
-    gdl_lus_prune(dir, GDL_LUS_KEEP);
-    if (backup)
-        snprintf(backup, backup_n, "%s", bpath);
-    bad = put_all(user, b, io);
+    if (!room_for(user, change)) {
+        snprintf(err, err_n, "The storage is full, so nothing was changed. Free some space, then try again.");
+        free(old);
+        return -1;
+    }
+    bad = put_slots(user, b, change, io);
     if (bad >= 0) {
         /* Back as they were: the backup holds them. */
-        int again = put_all(user, old, io);
+        int again = put_slots(user, old, change, io);
         snprintf(err, err_n,
                  again < 0 ? "Slot %d couldn't be written, so your saves were put back as they were."
-                           : "Slot %d couldn't be written, and your old saves couldn't all be put back. They are in "
-                             "the backup.",
+                           : "Slot %d couldn't be written, and your old saves couldn't all be put back. Free some "
+                             "space, then use Restore a backup.",
                  bad + 1);
         free(old);
         return -1;
@@ -905,7 +1196,8 @@ const char *gdl_lus_downloads(void)
 #endif
     if (!home || !*home)
         return "";
-    snprintf(d, sizeof d, "%s/Downloads", home);
+    if (!gdl_xdg_folder(home, "Downloads", d, sizeof d))
+        snprintf(d, sizeof d, "%s/Downloads", home);
     for (char *p = d; *p; p++)
         if (*p == '\\')
             *p = '/';

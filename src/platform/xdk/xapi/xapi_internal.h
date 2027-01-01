@@ -31,6 +31,7 @@ int64_t gdl_host_size(FILE *f);
 typedef struct GdlXiso {
     FILE *fp;
     uint64_t base; /* byte offset of the XDVDFS partition in the file */
+    uint64_t size; /* the file's length when it was opened */
     uint32_t root_sector, root_size;
 } GdlXiso;
 
@@ -57,6 +58,11 @@ int gdl_xiso_list(GdlXiso *iso, const GdlXisoEntry *dir,
                   int (*fn)(const char *name, const GdlXisoEntry *e, void *ctx), void *ctx);
 /* Reads n bytes of a file's data from offset pos. Returns 0 on success. */
 int gdl_xiso_read(GdlXiso *iso, const GdlXisoEntry *file, uint64_t pos, void *buf, size_t n);
+/* Whether every file the image lists is in it, from its folders alone (a
+ * couple of hundred small reads). CUT: one lies past the image's end, so
+ * its copy or download stopped early. DAMAGED: a folder can't be read. */
+enum { GDL_XISO_WHOLE, GDL_XISO_CUT, GDL_XISO_DAMAGED };
+int gdl_xiso_whole(GdlXiso *iso);
 
 /* Path mapping (file.c). */
 typedef enum GdlPathKind {
@@ -75,13 +81,13 @@ typedef struct GdlPath {
 /* 0 on success; -1 with SetLastError on a malformed path or no disc. */
 int gdl_xapi_resolve(const char *xbox_path, GdlPath *out);
 
-/* Crash-safe saves (hostfs.c). gdl_host_copy copies a file (0 on
- * success). gdl_host_sync pushes a written file to the disk.
- * gdl_host_commit puts tmp in place of path, keeping the old path as
- * bak: no moment leaves neither a whole old copy nor a whole new one. */
+/* Copies a file: 0, or -1 with no part of a copy left. (Saves are put in
+ * place whole by gdl_savebundle.h's gdl_save_*.) */
 int gdl_host_copy(const char *from, const char *to);
-void gdl_host_sync(FILE *f);
-int gdl_host_commit(const char *tmp, const char *path, const char *bak);
+/* 1, once, when the save file at host_path is about to be written for the
+ * first time since its slot was deleted and made again: it starts from
+ * nothing (save.c). */
+int gdl_save_fresh(const char *host_path);
 /* Goes up whenever the port changes a save or the user folder (file.c,
  * save.c), so save.c's list of saves knows when to read the folder again. */
 unsigned gdl_xapi_saves_generation(void);
@@ -91,9 +97,10 @@ void gdl_xapi_write_barrier(void);
 const char *gdl_xapi_user_dir(void);
 GdlXiso *gdl_xapi_disc_image(void);
 
-/* Pad bindings (pad.c): a comma-separated list of SDL key names to
- * scancodes, or of SDL game controller names to buttons (axis 0) and axes
- * (axis 1). Return how many, or -1 - i when entry i names nothing. */
+/* Pad bindings (bindings.c): a comma-separated list of SDL key names (or
+ * "Key 100", by scancode) to scancodes, or of SDL game controller names to
+ * buttons (axis 0) and axes (axis 1). Return how many, or -1 - i when entry
+ * i names nothing. */
 int gdl_pad_parse_keys(const char *list, int *codes, int max);
 int gdl_pad_parse_buttons(const char *list, int *axis, int *ids, int max);
 
@@ -131,5 +138,13 @@ void gdl_bind_reload(void);
  * the keyboard's state (NULL if there is no live keyboard). */
 int gdl_pad_phys(int port, GdlPhys *ph);
 const uint8_t *gdl_pad_keys(int *nkeys);
+
+/* pad.c, here for its test: whether a pad's minus and plus (nonzero while
+ * down) open the Switch's controller screen now: once per press of both,
+ * and never in a network game (net). A press that began in one, or before
+ * this run's first look at the pad (leaving a session starts the game
+ * again, the two often still held), doesn't count: both are let go first.
+ * *state is the pad's, 0 at first. */
+int gdl_pad_setup_opens(int *state, int minus, int plus, int net);
 
 #endif

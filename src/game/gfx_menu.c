@@ -7,8 +7,12 @@
  * button prompts: Back, and the left/right Change prompt), one line per
  * setting, its value in a column after the names (the font has no
  * ':'). Left and right, or A, step the highlighted
- * setting, which is saved to gdl.ini at once. A line under the list
- * says when the highlighted setting takes a restart.
+ * setting, which is saved to gdl.ini at once. A note under the list
+ * says when the highlighted setting takes a restart. On the title screen's
+ * page a "Restart now" line comes in the note's place once such a setting
+ * has been changed, and starts the game again (gfx_restart.h). In a LAN or
+ * online game every console shows the page with its own values, and only the
+ * console of the player whose menu it is takes a step (prefs_save.h).
  *
  * The game's DoOptions and OptionsStart call in here through
  * src/game/patches.txt; the decomp itself is unchanged, and the matching
@@ -21,7 +25,9 @@
 #include "game/fontmsg.h"
 #include "game/options.h"
 #include "gdl_video_options.h"
+#include "gfx_restart.h"
 #include "menu_fit.h"
+#include "prefs_save.h"
 
 #define GDL_GFX_ARG 60  /* the Graphics entry; its settings are 61 on */
 #define GDL_GFX_MODE 40 /* the Graphics menu's mode */
@@ -29,6 +35,10 @@
 /* The furthest left the page moves to fit its longest value (as far as
  * the Buttons page's keyboard columns go). */
 #define X_MIN 88
+/* The prompts under the scroll (OPTMENU.flags): A Select, and left and
+ * right Change. */
+#define PROMPT_SELECT 2
+#define PROMPT_CHANGE 4
 
 extern OPTMENU title_options;
 extern OPTMENU tower_options;
@@ -44,15 +54,9 @@ OPTMENU gdl_gfx_options;
 
 static char gfx_title[] = "Graphics";
 static char gfx_entry[] = "Graphics";
-/* On Android home and back keep the same game running: only closing the
- * app (in Recents) starts it again. */
-static char note_restart_desktop[] = "Applies when the game restarts";
-static char note_restart_android[] = "Close the app in Recents to apply";
-#ifdef __ANDROID__
-#define note_restart note_restart_android
-#else
-#define note_restart note_restart_desktop
-#endif
+static char restart_text[] = "Restart now";
+/* The settings, then the Restart now line while there is one, then the
+ * list's end. */
 static OPTMENU_ENTRY gfx_entries[MAX_ENTRIES];
 static char gfx_text[MAX_ENTRIES][96];
 static char gfx_shown[MAX_ENTRIES][32]; /* each line's value as composed */
@@ -177,6 +181,30 @@ static void recompose_changed(void)
         }
 }
 
+/* The Restart now line under the settings, there while a restart would
+ * apply something. It comes and goes with the page open, so the game's own
+ * count of the entries and the highlight follow it (do_optmenu counts them
+ * once, and a highlight past the last goes back to the first), and so do
+ * the prompts under the scroll: Select on the line, Change on a setting. */
+static void restart_line(OPTMENU *menu)
+{
+    int shown = gdl_gfx_restart_shown();
+
+    gfx_entries[gfx_count].desc = shown ? restart_text : NULL;
+    gfx_entries[gfx_count].arg = shown ? GDL_GFX_RESTART_ARG : 0;
+    menu->nentries = gfx_count + shown;
+    menu->choice = gdl_gfx_restart_choice(menu->choice, gfx_count, shown);
+    menu->flags &= ~(PROMPT_SELECT | PROMPT_CHANGE);
+    menu->flags |= menu->choice < gfx_count ? PROMPT_CHANGE : PROMPT_SELECT;
+}
+
+/* The most the page draws under its settings: the note, or the line. */
+static int under_height(float scale)
+{
+    int note = 2 + FontHeight(OPTMENU_FONT, scale * 0.8f), line = FontHeight(OPTMENU_FONT, scale);
+    return note > line ? note : line;
+}
+
 /* Once, before the game starts its first options menu (DoOptions). */
 void gdl_gfx_menu_install(void)
 {
@@ -202,22 +230,21 @@ void gdl_gfx_menu_install(void)
     gdl_gfx_options.height = -1;
     gdl_gfx_options.entries = gfx_entries;
     n = gdl_video_option_count();
-    if (n > MAX_ENTRIES - 1)
-        n = MAX_ENTRIES - 1;
+    if (n > MAX_ENTRIES - 2)
+        n = MAX_ENTRIES - 2;
     gfx_count = n;
     for (i = 0; i < n; i++) {
         gfx_entries[i].desc = gfx_text[i];
         gfx_entries[i].arg = GDL_GFX_ARG + 1 + i;
     }
     /* Smaller than Audio's, and smaller again until the lines and the
-     * restart note under them fit between the title and the button
+     * restart note or line under them fit between the title and the button
      * prompts (nine lines on the desktop), centred there. */
     {
         int top = gdl_menu_fit_top(&gdl_gfx_options), room = gdl_menu_fit_bottom(&gdl_gfx_options) - top, h;
         gdl_gfx_options.scale = 0.7f;
         for (i = 0; i < 20; i++) {
-            h = n * FontHeight(OPTMENU_FONT, gdl_gfx_options.scale) + 2 +
-                FontHeight(OPTMENU_FONT, gdl_gfx_options.scale * 0.8f);
+            h = n * FontHeight(OPTMENU_FONT, gdl_gfx_options.scale) + under_height(gdl_gfx_options.scale);
             if (h <= room)
                 break;
             gdl_gfx_options.scale *= 0.98f;
@@ -226,13 +253,35 @@ void gdl_gfx_menu_install(void)
     }
 }
 
-/* DoOptions, as it starts the page. */
-void gdl_gfx_menu_open(OPTMENU *menu)
+/* Rollback (netstate.c): what of the page changes while it is up, its
+ * cursor, its closing and its scroll in the game's memory, out to buf or
+ * back. The game's own menus lie in that memory and go back with it; this
+ * one doesn't, and a rollback over the frame that took the scroll off
+ * brought it back with nothing left to take it off again. The rest is the
+ * page's look, which nothing puts back. */
+size_t gdl_gfx_menu_sim_state(void *buf, size_t cap, int restore)
+{
+    char *live = (char *)&gdl_gfx_options + offsetof(OPTMENU, active);
+    size_t need = sizeof(OPTMENU) - offsetof(OPTMENU, active);
+
+    if (cap < need)
+        return 0;
+    if (restore)
+        memcpy(live, buf, need);
+    else
+        memcpy(buf, live, need);
+    return need;
+}
+
+/* DoOptions, as it starts the page from one of the three Options menus. */
+void gdl_gfx_menu_open(OPTMENU *menu, OPTMENU *from)
 {
     gdl_video_options_open();
+    gdl_gfx_restart_open(from == &title_options);
     place();
     compose();
     menu->choice = 0;
+    restart_line(menu);
 }
 
 /* DoOptions each frame the page is up, after it is drawn and read: res is
@@ -243,7 +292,14 @@ void gdl_gfx_menu_do(OPTMENU *menu, int res)
     int n = gdl_video_option_count();
     int i = menu->choice;
 
-    if (res == 3 || res == 4) {
+    /* Every console of a session runs the page: only its player's own
+     * console takes the change (and its gdl.ini, and Android's picker). */
+    if ((res == 3 || res == 4 || res > GDL_GFX_ARG) && !gdl_prefs_mine(menu->pidx))
+        res = 0;
+    if (gdl_gfx_restart_press(res, i, gfx_count)) {
+        /* The Restart now line's; A comes back only if the game couldn't
+         * be started again. */
+    } else if (res == 3 || res == 4) {
         gdl_video_option_step(i, res == 3 ? -1 : 1);
         compose();
         AudioCursorH();
@@ -257,24 +313,25 @@ void gdl_gfx_menu_do(OPTMENU *menu, int res)
     } else {
         recompose_changed();
     }
-    if (menu->finish || !gdl_video_option_restart(menu->choice) || menu->nentries <= 0)
+    restart_line(menu);
+    if (menu->finish || menu->nentries != gfx_count || !gdl_video_option_restart(menu->choice))
         return;
     {
         /* Under the last line, centred on the scroll. */
+        char *note = (char *)gdl_gfx_restart_note();
         int dh = FontHeight(OPTMENU_FONT, menu->scale);
         int y = menu->entries[menu->nentries - 1].y + dh + 2;
         int color = (optmenu_rgb_text[0] & 0xff) << 16 | (optmenu_rgb_text[1] & 0xff) << 8 |
                     (optmenu_rgb_text[2] & 0xff);
         int room = gdl_menu_fit_right(menu) - gdl_menu_fit_left(menu);
-        DrawTextScaled(-256, y, OPTMENU_FONT, color, gdl_menu_fit_scale(note_restart, menu->scale * 0.8f, room),
-                       note_restart);
+        DrawTextScaled(-256, y, OPTMENU_FONT, color, gdl_menu_fit_scale(note, menu->scale * 0.8f, room), note);
     }
 }
 
 /* GDL_MENU_FIT (menu_fit.c): every line the page can show, with each
- * option's every word, at each aspect's view (4:3, 3:2, 16:10, 5:3,
- * 16:9, 20:9 and 21:9, 480 lines) and Auto's every scale, and both restart
- * notes. */
+ * option's every word and the Restart now line, at each aspect's view
+ * (4:3, 3:2, 16:10, 5:3, 16:9, 20:9 and 21:9, 480 lines) and Auto's every
+ * scale, and both restart notes as they are drawn. */
 static int fit_i, fit_col;
 static void fit_word(const char *word, void *ctx)
 {
@@ -289,7 +346,7 @@ static void fit_word(const char *word, void *ctx)
 void gdl_gfx_menu_fit_check(void)
 {
     static const int views[] = {640, 720, 768, 800, 853, 1067, 1120};
-    char *notes[] = {note_restart_desktop, note_restart_android};
+    const char *const notes[] = {gdl_gfx_note_applies, gdl_gfx_note_title};
     float note_scale = gdl_gfx_options.scale * 0.8f;
     int v, k, i, was_w = gdl_video_view_w, was_scale = gdl_video_view_scale;
 
@@ -301,15 +358,21 @@ void gdl_gfx_menu_fit_check(void)
             fit_col = value_column();
             for (fit_i = 0; fit_i < gfx_count; fit_i++)
                 gdl_video_option_each_word(fit_i, fit_word, NULL);
+            gdl_menu_fit_line("Graphics", restart_text, gdl_gfx_options.x,
+                              gdl_gfx_options.x + gdl_menu_fit_width(restart_text, gdl_gfx_options.scale),
+                              &gdl_gfx_options, 0);
         }
     for (i = 0; i < 2; i++) {
-        int w = FontStringWidth(notes[i], OPTMENU_FONT, note_scale);
+        int room = gdl_menu_fit_right(&gdl_gfx_options) - gdl_menu_fit_left(&gdl_gfx_options);
+        int w = gdl_menu_fit_width(notes[i], gdl_menu_fit_scale(notes[i], note_scale, room));
         gdl_menu_fit_line("Graphics (note)", notes[i], 256 - w / 2, 256 + w / 2, &gdl_gfx_options, 0);
     }
     {
         int y = gdl_menu_fit_list_y(&gdl_gfx_options, gfx_count), dh = gdl_menu_fit_line_height(&gdl_gfx_options);
         gdl_menu_fit_rows("Graphics", "its lines", y, y + gfx_count * dh, &gdl_gfx_options);
-        y += gfx_count * dh + 2;
+        y += gfx_count * dh;
+        gdl_menu_fit_rows("Graphics", "the Restart now line", y, y + dh, &gdl_gfx_options);
+        y += 2;
         gdl_menu_fit_rows("Graphics", "the restart note", y, y + FontHeight(OPTMENU_FONT, note_scale),
                           &gdl_gfx_options);
     }

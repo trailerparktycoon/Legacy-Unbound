@@ -230,7 +230,32 @@ void gdl_mat_mul(const D3DMATRIX *a, const D3DMATRIX *b, D3DMATRIX *out);
 /* ---- GL backend (src/platform/gl/gl_d3d.c); every call is a no-op
  * without a GL context ---- */
 
+/* Whose the draws are: the object of the game's they are pieces of, rigid,
+ * placed by one matrix (gdl_draw_owner). The in-between picture moves its
+ * vertices by it (d3d_interp.c). Matrices take a column (x, y, z, 1). */
+#define GDL_FLAT (~(uint64_t)0)
+#define GDL_PARTICLE (GDL_FLAT - 1)
+#define GDL_LOOSE(model) ((model) >= GDL_PARTICLE) /* either: matched by its id, corner by corner */
+typedef struct GdlOwner {
+    uint64_t id, parent, model; /* the object, the joint it is on, its shape; GDL_FLAT: on the screen, only id counts;
+                               * GDL_PARTICLE: world doesn't */
+    float world[3][4];        /* the object's place in the world */
+    float cam[3][4];          /* from the world to the positions drawn */
+    uint64_t through;         /* drawn with the see-through things (gdl_draw_through) */
+} GdlOwner;
+
+/* A joint: something objects are on (gdl_draw_joint). */
+typedef struct GdlJoint {
+    uint64_t id, parent;
+    float on_parent[3][4];
+    uint64_t left; /* not 0: no joint, but an object of this shape that is there still and that the view
+                    * left behind since the last frame (gdl_draw_left); on_parent: its place in the world */
+} GdlJoint;
+
 typedef struct GdlDraw {
+    const GdlOwner *owner;   /* or NULL */
+    const GdlJoint *joints;  /* told since the draw before */
+    int njoints;
     const GdlShaderKey *key;
     const GdlFvfLayout *layout;
     const GdlUniforms *u;

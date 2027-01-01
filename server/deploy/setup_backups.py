@@ -15,9 +15,10 @@ past 5. Prints names and counts only.
 The report service's folder (/var/lib/gdl-report: players' private
 reports) is on the same boot volume, and a volume backup can't leave a
 folder out (a volume of its own would leave Always Free). So reports are
-deleted on the VM after 9 days (gdl-report-prune.service's -keep-days),
-and a deleted one is gone from the last backup KEEP_WEEKS weeks later:
-9 + 21 = 30 days in all, as the game and README promise. Restoring a
+deleted on the VM after 8 days (gdl-report-prune.service's -keep-days),
+up to a day later (the prune is daily), and a deleted one is gone from
+the last backup KEEP_WEEKS weeks after that: 8 + 1 + 21 = 30 days in all,
+as the game and README promise. Restoring a
 backup brings old reports back until the next daily prune deletes them.
 """
 import argparse
@@ -36,7 +37,7 @@ except ImportError:
 POLICY = "gdl-online-weekly"
 KEEP_WEEKS = 3
 FREE_BACKUPS = 5
-REPORT_DAYS = 9  # gdl-report-prune.service's -keep-days
+REPORT_DAYS = 8  # gdl-report-prune.service's -keep-days
 
 
 def say(msg):
@@ -94,7 +95,7 @@ def main():
         asset_id=bv_id, policy_id=pol.id))
     say("assigned %s to the boot volume (%d backups in the account now)" % (POLICY, len(others)))
     say("the backups hold the report service's folder too: a report lasts up to %d days in all"
-        % (REPORT_DAYS + KEEP_WEEKS * 7))
+        % (REPORT_DAYS + 1 + KEEP_WEEKS * 7))
     return 0
 
 

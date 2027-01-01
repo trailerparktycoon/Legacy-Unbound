@@ -28,13 +28,13 @@ read back:
   pickup: gamecheck_pickup_pad.txt, the stick held up from frame 2200:
           player 1 takes the green gem by the wall: the pickups count and
           player 1's crystals go up;
-  save:   after the pickup run (not on Android), its save and one in
-          v0.9.5's format read back after a relaunch.
+  save:   after the pickup run (not on Android), its save and every
+          released version's (docs/old-saves.md) read back after a
+          relaunch.
 
 Prints each run's totals, then PASS or every failure, and exits 0 or 1.
 """
 import argparse
-import hashlib
 import os
 import re
 import shutil
@@ -44,14 +44,17 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCR = os.path.join(ROOT, "tools", "scripts")
+sys.path.insert(0, SCR)
+import old_saves  # noqa: E402
 
 # name, pad, frames, what must hold
 RUNS = (("idle", "gamecheck_idle_pad.txt", 2400, ("attacks", "hits", "damage", "hurt", "deaths", "back")),
         ("fight", "gamecheck_fight_pad.txt", 2400, ("struck", "attacks", "hits", "damage", "hurt")),
         ("pickup", "gamecheck_pickup_pad.txt", 2400, ("pickups", "gems")))
 # The pickup run also saves player 1 to this slot just before its end
-# (gamecheck.c's GDL_GAMECHECK_SAVE), for the save check after it.
-SAVE_SLOT, FORMAT_SLOT = 3, 5
+# (gamecheck.c's GDL_GAMECHECK_SAVE), for the save check after it: one the
+# old saves leave free.
+SAVE_SLOT = 5
 WHY = {"attacks": "no enemy started an attack",
        "hits": "no enemy attack landed",
        "struck": "the player's blows never landed (the pad script missed the fight)",
@@ -90,15 +93,26 @@ def settings(name, pad, frames):
     as wide as it is) and the Xbox's button signs (the Switch's default is
     its own), so a device's pictures compare with this machine's. No
     crash-report prompt: a device keeps its crash files between runs, and
-    the prompt would take a start-screen script's presses (startsaves)."""
+    the prompt would take a start-screen script's presses (startsaves).
+    The headless look by name (the Xbox's 640x480 shown at the window's
+    size, no anisotropy, no MSAA): a console draws on its screen, not
+    headless, and took its own defaults, 2x and 16x on a Switch, which
+    drew the shop's scroll 10% brighter than every other platform at
+    0.9.8 (docs/screen-tour.md)."""
     return dict(GDL_FIXED_CLOCK="1", GDL_WATCHDOG="30", GDL_HEADLESS="1", SDL_AUDIODRIVER="dummy", GDL_MOVIES="0",
                 GDL_START_SCREEN="0", GDL_START_WAVE="0x100", GDL_WAITS_FREE="1", GDL_INTERPOLATE="0",
-                GDL_ASPECT="4:3", GDL_GLYPHS="xbox", GDL_REPORT_PROMPT="0", GDL_FRAMES=str(frames))
+                GDL_ASPECT="4:3", GDL_GLYPHS="xbox", GDL_SCALE=LOOK[0], GDL_ANISOTROPY=LOOK[1], GDL_MSAA=LOOK[2],
+                GDL_REPORT_PROMPT="0", GDL_FRAMES=str(frames))
 
 
-def run_here(exe, disc, d, pad, frames, extra=None, log="gdl.log", report="gamecheck.txt"):
+# Every check's internal resolution, anisotropy and MSAA (settings): what a
+# headless run picks by itself (src/platform/sdl/config.c).
+LOOK = ("1", "1", "0")
+
+
+def run_here(exe, disc, d, pad, frames, extra=None, log="gdl.log", report="gamecheck.txt", flags=0):
     """exe on this machine: its exit code, or None when it hung. pad None:
-    no pad script (and no start wave)."""
+    no pad script (and no start wave). flags: Windows creation flags."""
     env = dict(os.environ, GDL_DISC_DIR=disc, GDL_USER_DIR=os.path.join(d, "user"),
                GDL_LOG=os.path.join(d, log), GDL_GAMECHECK=os.path.join(d, report), **settings(None, pad, frames))
     if pad:
@@ -118,7 +132,7 @@ def run_here(exe, disc, d, pad, frames, extra=None, log="gdl.log", report="gamec
         del env[k]
     try:
         return subprocess.run([exe], cwd=d, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              timeout=300).returncode
+                              timeout=300, creationflags=flags).returncode
     except subprocess.TimeoutExpired:
         return None
 
@@ -212,34 +226,8 @@ def one(exe, disc, work, name, pad, frames, want, no_damage=False):
 
 # ---- saves ----
 
-# A save the way the game writes it (docs/xapi.md, "save"; checked against
-# one v0.9.5 wrote): <user>/U/0000000000<slot as UTF-16 hex>/Game.xsv is
-# the SHA-1 of the P_SAVE record, then the record (0x2A74 bytes, struct
-# P_SAVE in the decomp's shared/player.h), and SaveMeta.xbx is
-# "Name=<name>\r\n" in UTF-16 with a BOM.
-P_SAVE = 0x2A74
-FORMAT_SAVE = {"name": "CI", "class": 6, "leveltot": 16, "exp": 153, "gold_found": 77, "gems": 3}
-
-
-def write_save(user, slot, f):
-    body = bytearray(P_SAVE)
-    body[0:len(f["name"])] = f["name"].encode("ascii")
-    alt = f["class"]
-    struct.pack_into("<h", body, 0x8, alt)                          # last_alttype
-    struct.pack_into("<H", body, 0xE, f["leveltot"])                # leveltot
-    struct.pack_into("<i", body, 0x10 + alt * 0x18, f["exp"])       # atts[alt].exp
-    struct.pack_into("<i", body, 0x190 + alt * 0x1C + 0x14, f["gold_found"])  # stats[alt].gold_found
-    struct.pack_into("<h", body, 0x350 + alt * 0x254 + 0x1E, f["gems"])       # stuff[alt].crystals[0]
-    d = os.path.join(user, "U", "0000000000%02X" % ord(str(slot)))
-    os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, "Game.xsv"), "wb") as fh:
-        fh.write(hashlib.sha1(bytes(body)).digest() + bytes(body))
-    with open(os.path.join(d, "SaveMeta.xbx"), "wb") as fh:
-        fh.write(("\ufeffName=%s\r\n" % f["name"]).encode("utf-16-le"))
-
-
 SAVE_LINE = re.compile(r"(save|load) slot (\d+) rc (-?\d+) name (\S*) class (-?\d+) leveltot (\d+) exp (-?\d+) "
-                       r"gold_found (-?\d+) gems (-?\d+)")
+                       r"gold_found (-?\d+) gems (-?\d+) over (\d+)")
 
 
 def save_facts(path):
@@ -254,34 +242,64 @@ def save_facts(path):
         if m:
             g = m.groups()
             out[(g[0], int(g[1]))] = {"rc": int(g[2]), "name": g[3], "class": int(g[4]), "leveltot": int(g[5]),
-                                     "exp": int(g[6]), "gold_found": int(g[7]), "gems": int(g[8])}
+                                     "exp": int(g[6]), "gold_found": int(g[7]), "gems": int(g[8]), "over": int(g[9])}
     return out
+
+
+def old_facts(xsv):
+    """What the game should make of an old Game.xsv: gamecheck.c's facts,
+    from the P_SAVE record after its signature (the decomp's
+    shared/player.h)."""
+    def at(kind, offset):
+        return struct.unpack_from("<" + kind, xsv, old_saves.SIGNATURE + offset)
+
+    alt = at("h", 0x8)[0]
+    return {"rc": 1, "name": at("8s", 0)[0].rstrip(b"\0").decode("ascii"), "class": alt, "leveltot": at("H", 0xE)[0],
+            "exp": at("i", 0x10 + alt * 0x18)[0], "gold_found": at("i", 0x190 + alt * 0x1C + 0x14)[0],
+            "gems": sum(at("8h", 0x350 + alt * 0x254 + 0x1E)), "over": 0}
 
 
 def save_check(exe, disc, work):
     """After the pickup run: the game started again with its user folder
-    (a relaunch) reads back the save it wrote, and a save in v0.9.5's
-    format written here (write_save): every fact the same. The failures,
-    and a line."""
+    (a relaunch) reads back the save it wrote, and every released version's
+    (src/platform/tests/old_saves) copied in beside it: every fact the
+    same. The failures, and a line."""
     d = os.path.join(work, "pickup")
     wrote = save_facts(os.path.join(d, "gamecheck.txt")).get(("save", SAVE_SLOT))
     if not wrote or wrote["rc"] != 1:
         return ["save: the pickup run didn't save player 1 (%s)" % os.path.join(d, "gamecheck.txt")], ""
-    write_save(os.path.join(d, "user"), FORMAT_SLOT, FORMAT_SAVE)
-    rc = run_here(exe, disc, d, None, 60, {"GDL_GAMECHECK_LOAD": "%d,%d" % (SAVE_SLOT, FORMAT_SLOT)},
-                  log="relaunch.log", report="relaunch.txt")
-    got = save_facts(os.path.join(d, "relaunch.txt"))
     fails = []
-    if rc != 0:
-        fails.append("save: the relaunch exit %s (%s)" % (rc, os.path.join(d, "relaunch.log")))
-    for slot, want, what in ((SAVE_SLOT, dict(wrote), "the save it wrote"),
-                             (FORMAT_SLOT, dict(FORMAT_SAVE, rc=1), "a save in v0.9.5's format")):
-        have = got.get(("load", slot))
-        if have != want:
-            fails.append("save: after a relaunch the game read %s back as %s, not %s" % (what, have, want))
+    if wrote["over"]:
+        fails.append("save: %d fields the game wrote are past the limits an online game holds a character to "
+                     "(charrec.c)" % wrote["over"])
+    olds = old_saves.played_alone()
+    for n, (versions, files) in enumerate(olds):
+        if n:  # the versions whose saves differ, a relaunch each
+            d = os.path.join(work, "pickup%d" % n)
+            shutil.rmtree(d, ignore_errors=True)
+        want = {} if n else {SAVE_SLOT: dict(wrote)}
+        for path, data in files.items():
+            to = os.path.join(d, "user", *path.split("/"))
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            with open(to, "wb") as fh:
+                fh.write(data)
+            slot = re.fullmatch(r"U/0{10}3([0-7])/Game\.xsv", path)
+            if slot:
+                want[int(slot.group(1))] = old_facts(data)
+        rc = run_here(exe, disc, d, None, 60, {"GDL_GAMECHECK_LOAD": ",".join(map(str, sorted(want)))},
+                      log="relaunch.log", report="relaunch.txt")
+        got = save_facts(os.path.join(d, "relaunch.txt"))
+        if rc != 0:
+            fails.append("save: the relaunch exit %s (%s)" % (rc, os.path.join(d, "relaunch.log")))
+        for slot in sorted(want):
+            have = got.get(("load", slot))
+            if have != want[slot]:
+                fails.append("save: after a relaunch the game read %s back as %s, not %s" % (
+                    "the save it wrote" if slot == SAVE_SLOT and not n else
+                    "slot %d of %s" % (slot, old_saves.spell(versions)), have, want[slot]))
     return fails, ("save: slot %d written in A1 (class %d, level total %d, %d exp, %d gems) and read back after a "
-                   "relaunch, and a v0.9.5-format save read too" % (SAVE_SLOT, wrote["class"], wrote["leveltot"],
-                                                                    wrote["exp"], wrote["gems"]))
+                   "relaunch, and the saves of %s too" % (SAVE_SLOT, wrote["class"], wrote["leveltot"], wrote["exp"],
+                                                          wrote["gems"], old_saves.spell(old_saves.versions())))
 
 
 def main():
@@ -291,7 +309,7 @@ def main():
     ap.add_argument("--android", action="store_true",
                     help="on the attached Android device or emulator (APK installed, disc pushed) instead")
     ap.add_argument("--work", default=os.path.join(ROOT, "build", "gamecheck"))
-    ap.add_argument("--only", choices=[r[0] for r in RUNS])
+    ap.add_argument("--only", action="append", choices=[r[0] for r in RUNS], help="this run; again for another")
     ap.add_argument("--no-damage", action="store_true",
                     help="the check's own check: idle and fight with GDL_NO_DAMAGE=1 must fail on player 1's damage")
     ap.add_argument("--device", help="on another device instead (tools/scripts/devices.py: android:<serial>, "
@@ -321,7 +339,7 @@ def main():
         return 1 if missed else 0
     fails = []
     for name, pad, frames, want in RUNS:
-        if a.only and name != a.only:
+        if a.only and name not in a.only:
             continue
         f, summary = one(None if a.android else os.path.abspath(a.exe), a.disc, a.work, name, pad, frames, want)
         if summary:

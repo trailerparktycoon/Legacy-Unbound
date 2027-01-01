@@ -115,6 +115,72 @@ static void system_back(void)
     CHECK_EQ(gdl_system_back_key(&s, 5000 + GDL_SYSTEM_BACK_MS), 1);
     CHECK_EQ(gdl_system_back_read(&s, 0), 1);
     CHECK_EQ(gdl_system_back_pad(&s, 5000 + 2 * GDL_SYSTEM_BACK_MS), 1);
+
+    /* On the top menu a system Back alone leaves the app, once, when no
+     * pad's B can still come with it. */
+    {
+        uint64_t armed = 0;
+
+        memset(&s, 0, sizeof s);
+        CHECK_EQ(gdl_system_back_key(&s, 1000), 1);
+        CHECK_EQ(gdl_system_back_leave(&s, &armed, 1, 1005), 0);
+        CHECK_EQ(gdl_system_back_leave(&s, &armed, 0, 1000 + GDL_SYSTEM_BACK_MS - 1), 0);
+        CHECK_EQ(gdl_system_back_leave(&s, &armed, 0, 1000 + GDL_SYSTEM_BACK_MS), 1);
+        CHECK_EQ(gdl_system_back_leave(&s, &armed, 0, 1010 + GDL_SYSTEM_BACK_MS), 0);
+        /* Not one that came from a page the press closed. */
+        CHECK_EQ(gdl_system_back_key(&s, 3000), 1);
+        CHECK_EQ(gdl_system_back_leave(&s, &armed, 0, 3000 + GDL_SYSTEM_BACK_MS), 0);
+        /* Back, then the pad's B of the same press; the B first; B alone. */
+        CHECK_EQ(gdl_system_back_key(&s, 5000), 1);
+        CHECK_EQ(gdl_system_back_leave(&s, &armed, 1, 5005), 0);
+        CHECK_EQ(gdl_system_back_pad(&s, 5020), 0);
+        CHECK_EQ(gdl_system_back_leave(&s, &armed, 0, 5000 + GDL_SYSTEM_BACK_MS), 0);
+        CHECK_EQ(gdl_system_back_pad(&s, 7000), 1);
+        CHECK_EQ(gdl_system_back_leave(&s, &armed, 1, 7005), 0);
+        CHECK_EQ(gdl_system_back_key(&s, 7020), 0);
+        CHECK_EQ(gdl_system_back_leave(&s, &armed, 0, 7020 + GDL_SYSTEM_BACK_MS), 0);
+    }
+}
+
+/* Minus and plus on the Switch (pad.c, nx_setup_combo): the controller
+ * screen outside a network game, never in one, where the two held leave
+ * it (net.c, leave_wanted). */
+static void setup_combo(void)
+{
+    int st = 0;
+
+    /* Still held from before the run (a session just left): not until both
+     * are up. */
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 1, 0), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 0, 0), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 1, 0), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 0, 0, 0), 0);
+    /* On its own console: once per press, whichever goes down first; one
+     * alone never. */
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 0, 0), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 1, 0), 1);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 1, 0), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 0, 1, 0), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 1, 0), 1);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 0, 0, 0), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 1, 0), 1);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 0, 0, 0), 0);
+    /* In a network game: pressed, held for the two seconds, pressed again. */
+    CHECK_EQ(gdl_pad_setup_opens(&st, 0, 1, 1), 0);
+    for (int i = 0; i < 60; i++)
+        CHECK_EQ(gdl_pad_setup_opens(&st, 1, 1, 1), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 0, 0, 1), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 1, 1), 0);
+    /* It ends with the two held, or with minus alone (it leaves a lobby)
+     * and plus just after: nothing until both are up. */
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 1, 0), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 0, 0, 0), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 0, 1), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 0, 0), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 1, 0), 0);
+    CHECK_EQ(gdl_pad_setup_opens(&st, 0, 0, 0), 0);
+    /* Then as before. */
+    CHECK_EQ(gdl_pad_setup_opens(&st, 1, 1, 0), 1);
 }
 
 static void env_run(void)
@@ -283,6 +349,7 @@ int main(int argc, char **argv)
     gdl_clock_init(1);
     bindings();
     system_back();
+    setup_combo();
     if (argc > 1 && strcmp(argv[1], "env") == 0) {
         env_run();
         return check_result("xapi_pad_env");

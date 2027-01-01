@@ -7,6 +7,8 @@
  * connected controller and sends no hot-plug events, and the XAPI pad
  * module (src/platform/xdk/xapi/pad.c) asks here instead. Kept apart from
  * pad.c so libnx's headers never meet the XDK ones. */
+#include "gdl_platform.h"
+
 #include <switch.h>
 
 #include <stdio.h>
@@ -45,7 +47,9 @@ int gdl_nx_pad_setup(void)
         arg.identification_color[i] = colors[i];
     memset(&info, 0, sizeof(info));
     printf("gdl: pads: controller screen opened\n");
+    gdl_platform_away = 1; /* until the player closes it */
     rc = hidLaShowControllerSupportForSystem(&info, &arg, false);
+    gdl_platform_away = 0;
     if (R_FAILED(rc)) {
         printf("gdl: pads: controller screen failed (0x%X)\n", (unsigned)rc);
         return -1;

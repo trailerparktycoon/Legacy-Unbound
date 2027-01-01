@@ -360,6 +360,16 @@ def running():
     return p.returncode == 0 and p.stdout.strip() != ""
 
 
+def started_again(seconds=20):
+    """The game, just gone, is back within seconds."""
+    t0 = time.time()
+    while time.time() - t0 < seconds:
+        if running():
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def run_as_cat(name):
     p = subprocess.run([adb_path(), "exec-out", "run-as", PACKAGE, "cat", "files/" + name],
                        capture_output=True)
@@ -408,7 +418,15 @@ def cmd_run(a):
         "'" + ";".join(plain).replace("'", "'\\''") + "'", *extra, capture=False)
     t0 = time.time()
     time.sleep(2)
-    while running():
+    # Restart now (GDL_GFX_RESTART_TEST, feature_check.py): this process ends
+    # and StartAgain, in one of its own, starts the app again, once.
+    again = any(e.startswith("GDL_GFX_RESTART_TEST=") for e in env)
+    while True:
+        if not running():
+            if again and started_again():
+                again = False
+                continue
+            break
         if time.time() - t0 > a.timeout:
             print("android: still running after %d s; stopping it" % a.timeout)
             adb("shell", "am", "force-stop", PACKAGE)

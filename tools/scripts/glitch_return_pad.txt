@@ -1,0 +1,57 @@
+# Pad script for glitch_pictures.py's return run (format: docs/xapi.md): a new
+# character straight into A1 (GDL_START_WAVE=0x100), the level finished on
+# frame 1130 (GDL_SCREENLOG_EXIT), A through its tally, and in the Tower
+# GDL_GOTO puts them at the Forsaken Province's gate on frame 2150; then to
+# Portal I, whose light comes up at 2222.
+0 0 NONE
+200 0 START
+260 0 NONE
+300 0 A
+360 0 NONE
+400 0 A
+460 0 NONE
+620 0 UP
+626 0 NONE
+646 0 RIGHT
+652 0 NONE
+672 0 A
+678 0 NONE
+758 0 A
+764 0 NONE
+824 0 A
+830 0 NONE
+890 0 A
+896 0 NONE
+1000 0 START
+1006 0 NONE
+1060 0 B
+1066 0 NONE
+1290 0 A
+1296 0 NONE
+1356 0 A
+1362 0 NONE
+1422 0 A
+1428 0 NONE
+1488 0 A
+1494 0 NONE
+1554 0 A
+1560 0 NONE
+1620 0 A
+1626 0 NONE
+1686 0 A
+1692 0 NONE
+1752 0 A
+1758 0 NONE
+1818 0 A
+1824 0 NONE
+1884 0 A
+1890 0 NONE
+1950 0 A
+1956 0 NONE
+2016 0 A
+2022 0 NONE
+2082 0 A
+2088 0 NONE
+2145 0 NONE
+2170 0 LX=-29000 LY=15000
+2230 0 NONE

@@ -11,7 +11,8 @@ back after a drop.
    session's start and plays live. Every console must stop at its frame
    limit, all three state hashes must MATCH, and from LATE_SETTLE frames
    after it caught up joiner 2 must draw the host's screens (GDL_SCREENLOG,
-   sampled every 30 frames: the words, then the pictures' names).
+   sampled every 30 frames: the words, then the pictures' names). The host
+   and joiner 1 must say on screen that player 3 joined the game.
 2. Seat reclaim (net_reclaim.py, online through a local gdl-relay): a
    joiner dropped by the host's timeout takes its seat back; another
    profile can't; after a deliberate leave the seat stays closed. Needs
@@ -26,6 +27,7 @@ emulator, which a joiner here can't reach, joins a host here instead.
 --android: the late join with the game on the attached emulator or device
 as joiner 2 (host and joiner 1 here, --exe; through --address, the
 emulator's alias for this machine), its hashes and screens the host's.
+Joiner 1 leaves at the end, and the game on Android must say so.
 
 Logs in scratch/runs/<run>/ (netrun.py's folders). PASS, or every failure;
 exits 0 or 1.
@@ -51,6 +53,18 @@ def state_at(entries, frame):
     """(game_mode, words) on screen at frame, from screentour.screens."""
     e = screentour.on_screen(entries, frame)
     return (e[1], sorted(e[2])) if e else None
+
+
+def shown(d, line, what, fails):
+    """The console in folder d put line on its screen (quick_chat.c logs it)."""
+    try:
+        with open(os.path.join(d, "gdl.log"), encoding="utf-8", errors="replace") as f:
+            ok = "gdl: net: shown: " + line in f.read()
+    except OSError:
+        ok = False
+    print("%s: %s '%s'" % (what, "said" if ok else "never said", line))
+    if not ok:
+        fails.append("%s: the screen never said '%s' (%s)" % (what, line, d))
 
 
 def late_join(exe, disc, fails):
@@ -85,6 +99,8 @@ def late_join(exe, disc, fails):
     if not up:
         fails.append("late join: joiner 2 never caught up (%s)" % out)
         return
+    for role in ("host", "join1"):
+        shown(os.path.join(out, role), "player 3 joined the game", "late join: " + role, fails)
     compare_screens(os.path.join(out, "host", "screen.txt"), os.path.join(out, "join2", "screen.txt"),
                     int(up.group(1)), "late join", fails)
 
@@ -122,7 +138,9 @@ def android_late(exe, disc, address, fails, device=None):
     hd, he = env_for("host")
     he.update(GDL_NET="host", GDL_NET_PORT=str(port), GDL_NET_PLAYERS="2", GDL_PAD_SCRIPT=pads[0])
     jd, je = env_for("join1")
-    je.update(GDL_NET="join", GDL_NET_ADDRESS="127.0.0.1:%d" % port, GDL_PAD_SCRIPT=pads[1])
+    # Joiner 1 leaves once the frames below are compared: the emulator says so.
+    je.update(GDL_NET="join", GDL_NET_ADDRESS="127.0.0.1:%d" % port, GDL_PAD_SCRIPT=pads[1],
+              GDL_NET_LEAVE_AT=str(FRAMES - 45))
     t0 = time.time()
     procs.append(subprocess.Popen([exe], cwd=hd, env=he, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT))
     time.sleep(0.3)
@@ -170,6 +188,7 @@ def android_late(exe, disc, address, fails, device=None):
         fails.append("android late join: host vs android: %s" % last)
     compare_screens(os.path.join(hd, "screen.txt"), os.path.join(ad, "screen.txt"), int(up.group(1)),
                     "android late join", fails)
+    shown(ad, "player 2 left the game", "android late join", fails)
 
 
 def device_hosts(exe, disc, device, address, fails):

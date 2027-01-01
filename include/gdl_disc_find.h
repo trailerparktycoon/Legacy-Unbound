@@ -1,6 +1,7 @@
 /* Finding the player's game files next to the game or the launcher
  * (src/platform/sdl/disc_find.c): the files extracted from their disc in
- * disc/, or their disc image as gdl.iso. Windows and the Xbox ignore case,
+ * disc/, or their disc image, under any name
+ * (gdl_disc_pick.h; gdl.iso is what older versions asked for). Windows and the Xbox ignore case,
  * so a disc copied from either may hold Default.xbe or DEFAULT.XBE; off
  * Windows the name is matched in any case. */
 #ifndef GDL_DISC_FIND_H

@@ -2,6 +2,8 @@
 Description=Legacy Unbound report service: problem reports over HTTPS, behind Caddy (gdl-report)
 After=network-online.target
 Wants=network-online.target
+# Tried again for as long as it takes (Restart= below), not 5 times.
+StartLimitIntervalSec=0
 
 [Service]
 # Listens on 127.0.0.1:8475 only; Caddy terminates TLS and passes /v1/* on.
@@ -29,8 +31,20 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+CapabilityBoundingSet=
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 MemoryMax=128M
+OOMScoreAdjust=500
 CPUQuota=25%
 TasksMax=64
 

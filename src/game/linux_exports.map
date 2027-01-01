@@ -1,0 +1,6 @@
+/* The C library and zlib names the game defines itself (src/game/CMakeLists.txt). */
+{
+  local:
+    rand; srand; sprintf; vsprintf; isnan;
+    adler32; inflate; inflateEnd; inflateInit_; inflateInit2_; inflateReset; uncompress;
+};

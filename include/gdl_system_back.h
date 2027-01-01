@@ -53,4 +53,24 @@ static inline int gdl_system_back_read(GdlSystemBack *s, int key_down)
     return held;
 }
 
+/* The start screen's top menu, where a system Back leaves the app and a
+ * pad's B does nothing: 1 once, GDL_SYSTEM_BACK_MS after a system Back that
+ * no pad's B came with. pressed: a Back press was read on the menu just
+ * now; *armed (0 at first) is when the one waited for went down. */
+static inline int gdl_system_back_leave(const GdlSystemBack *s, uint64_t *armed, int pressed, uint64_t now)
+{
+    if (pressed && s->system && now - s->system < GDL_SYSTEM_BACK_MS)
+        *armed = s->system;
+    if (!*armed)
+        return 0;
+    if (s->pad >= *armed) {
+        *armed = 0;
+        return 0;
+    }
+    if (now - *armed < GDL_SYSTEM_BACK_MS)
+        return 0;
+    *armed = 0;
+    return 1;
+}
+
 #endif

@@ -22,7 +22,9 @@ char *strncat(char *dst, const char *src, unsigned int n);
 # unchanged. Their reads, seeks and closes go through file.c's wrappers,
 # which call the C library's: a closed disc file stays open for the next
 # open of the same file, and all three are timed for GDL_LOAD_STATS
-# (docs/load-speed.md).
+# (docs/load-speed.md). When one fails, the original shows the console's
+# message box for good; gdl_disc_failed goes back to the start screen first,
+# which says why, and only returns when the run has none.
 @@ src/code/fakeps2/fakelib.c
 <<<
 #include "shared/rdata.h"
@@ -37,6 +39,8 @@ FILE *gdl_fd_take(int fd);
 size_t gdl_disc_fread(void *buf, size_t size, size_t n, FILE *fp);
 int gdl_disc_fseek(FILE *fp, long off, int whence);
 int gdl_disc_fclose(FILE *fp);
+void gdl_disc_failed(void);
+#define EmergencyMessageBox(msg) (gdl_disc_failed(), (EmergencyMessageBox)(msg))
 #define fopen gdl_fopen
 #define fread gdl_disc_fread
 #define fseek gdl_disc_fseek
@@ -109,6 +113,31 @@ int gdl_disc_fclose(FILE *fp);
     size = ftell(FAKELIB_FP(fd));
     if (fclose(FAKELIB_TAKE(fd)) == 0)
         return size;
+>>>
+
+# FatalErrorC and FatalErrorf: bulletproof_printf draws with PS2 calls that
+# do nothing here, and pbErrorDie spins for good, so the picture froze and
+# nothing said why. gdl_fatal_text (fatal_log.c) logs the text and ends the
+# run.
+@@ src/code/mb/ml_error.c
+<<<
+void bulletproof_printf(const char *str);
+===
+#include <stdint.h>
+#if UINTPTR_MAX > 0xFFFFFFFFu
+#define bulletproof_printf gdl_fatal_text
+#endif
+void bulletproof_printf(const char *str);
+>>>
+@@ src/code/mb/ml_error.2.c
+<<<
+void bulletproof_printf(const char *str);
+===
+#include <stdint.h>
+#if UINTPTR_MAX > 0xFFFFFFFFu
+#define bulletproof_printf gdl_fatal_text
+#endif
+void bulletproof_printf(const char *str);
 >>>
 
 # g3dmain.4.cpp is the Xbox's main: it starts the display (g_3dhal's
@@ -351,7 +380,9 @@ gdl_long32 __stdcall IDirectSoundBuffer_SetMixBinVolumes(void *buffer, void *mix
 # Options > Graphics (src/game/gfx_menu.c): the port's [video] settings as
 # a page of the game's own option menus. DoOptions adds a Graphics entry
 # (arg 60) to the three Options menus before the first one starts, opens
-# the page (mode 40) from them and hands it each frame's answer. The numbers are ones the game uses for no entry or mode.
+# the page (mode 40) from them, saying which one it was (the title screen's
+# page can restart the game), and hands it each frame's answer. The numbers
+# are ones the game uses for no entry or mode.
 @@ src/code/game/options_all.h
 <<<
 int OptionsStart(int pidx)
@@ -365,7 +396,7 @@ int OptionsStart(int pidx)
 #define GDL_GFX_MODE 40
 extern OPTMENU gdl_gfx_options;
 void gdl_gfx_menu_install(void);
-void gdl_gfx_menu_open(OPTMENU *menu);
+void gdl_gfx_menu_open(OPTMENU *menu, OPTMENU *from);
 void gdl_gfx_menu_do(OPTMENU *menu, int res);
 
 int OptionsStart(int pidx)
@@ -399,7 +430,7 @@ int OptionsStart(int pidx)
             break;
         case GDL_GFX_ARG: /* src/game/patches.txt */
             start_optmenu(&gdl_gfx_options, pidx);
-            gdl_gfx_menu_open(&gdl_gfx_options);
+            gdl_gfx_menu_open(&gdl_gfx_options, menu);
             break;
         }
         break;
@@ -428,6 +459,8 @@ void gdl_btn_menu_open(OPTMENU *menu);
 void gdl_btn_menu_do(OPTMENU *menu, int res);
 void gdl_buttons_set_prompt_player(int player);
 void gdl_game_prefs_poll(void); /* src/game/prefs_save.c */
+int gdl_prefs_change(int pidx);
+int gdl_prefs_session(void);
 >>>
 
 @@ src/code/game/options_all.h
@@ -1041,6 +1074,7 @@ int GauntletMain(int argc, char **argv)
 {
 ===
 void gdl_netstate_mark(int where); /* src/game/patches.txt: netstate.c */
+void gdl_game_prefs_frame_end(void); /* src/game/prefs_save.c */
 #include <setjmp.h>
 jmp_buf *gdl_rollback_top(void);     /* src/game/netstate_mark.c */
 void gdl_rollback_set_top(int back);
@@ -1083,6 +1117,7 @@ int GauntletMain(int argc, char **argv)
 ===
         EnableTimers = !paused;
         printf();
+        gdl_game_prefs_frame_end();
         gdl_netstate_mark(3);
         MBEndFrame();
 >>>
@@ -1108,7 +1143,8 @@ int GauntletMain(int argc, char **argv)
 
 # Rollback (src/game/netstate.c, fakelib_files.c): the stream's file is the
 # sound side's, read as the mixer plays, so a restore must neither seek nor
-# close it. Each open tells fakelib_files.c so.
+# close it. Each open gives fakelib_files.c the handle and takes the one it
+# has for the sound side's.
 @@ src/code/iop/buffile.c
 <<<
     int ret = -1;
@@ -1116,10 +1152,9 @@ int GauntletMain(int argc, char **argv)
     file->fd = sceOpen(fo->pathname, 1);
 ===
     int ret = -1;
-    extern void gdl_fd_side(int fd);
+    extern int gdl_fd_side(int fd);
 
-    file->fd = sceOpen(fo->pathname, 1);
-    gdl_fd_side(file->fd);
+    file->fd = gdl_fd_side(sceOpen(fo->pathname, 1));
 >>>
 @@ src/code/iop/buffile.c
 <<<
@@ -1129,10 +1164,9 @@ int GauntletMain(int argc, char **argv)
 ===
         return NULL;
     }
-    file->fd = sceOpen(fo->pathname, 1);
     {
-        extern void gdl_fd_side(int fd);
-        gdl_fd_side(file->fd);
+        extern int gdl_fd_side(int fd);
+        file->fd = gdl_fd_side(sceOpen(fo->pathname, 1));
     }
 >>>
 
@@ -1448,6 +1482,21 @@ void MBSetupObject(struct mbnode *node, float (*mat)[4], float dist,
 {
 >>>
 
+# See-through things at one distance keep one order (src/game/blend_order.c):
+# the sort left them in an order that hung on everything else in the list,
+# and the boards behind a gate's crossbeam in A4 changed places as they stood.
+@@ src/code/mb/mb_objects.c
+<<<
+    if (sort)
+        qsort(list, count, sizeof(ViewObject),
+              (int (*)(const void *, const void *))CmpDist);
+===
+    void gdl_blend_order(ViewObject *list, int count); /* src/game/blend_order.c */
+
+    if (sort)
+        gdl_blend_order(list, count);
+>>>
+
 # Player name tags (WriteName) stack instead of overlapping. Each player's
 # name is drawn centred over them; when the four stand together (every boss
 # arena's start, a crowded fight) the tags printed on top of each other, as
@@ -1557,18 +1606,58 @@ extern "C" void pbLoadPalettes(void)
 {
 >>>
 
+# Options > Audio and Compass in a session (src/game/prefs_save.c): every
+# console runs the menu, and only the one whose player's menu it is changes
+# its volumes, stereo or compass. The two sliders start each frame from
+# GamePrefs, as the stereo line does: a rollback or a live copy put an older
+# volume or the host's in them. Outside a session nothing changes.
+@@ src/code/game/options_all.h
+<<<
+        do_audiomenu(menu);
+        switch (res) {
+===
+        if (gdl_prefs_session()) { /* src/game/patches.txt */
+            music_slider.vol = GamePrefs.music_volume;
+            sfx_slider.vol = GamePrefs.sfx_volume;
+        }
+        do_audiomenu(menu);
+        if (!gdl_prefs_change(pidx) && res != -1 && res != -2) /* src/game/patches.txt */
+            break;
+        switch (res) {
+>>>
+
+@@ src/code/game/options_all.h
+<<<
+            GamePrefs.compass = 1;
+===
+            if (gdl_prefs_change(pidx)) /* src/game/patches.txt */
+                GamePrefs.compass = 1;
+>>>
+
+@@ src/code/game/options_all.h
+<<<
+            GamePrefs.compass = 0;
+===
+            if (gdl_prefs_change(pidx)) /* src/game/patches.txt */
+                GamePrefs.compass = 0;
+>>>
+
 # Online and LAN games: the room's difficulty and Multiplayer Mode, which the
 # host picks in its lobby and every console takes at the start (T_START), go
 # over the game's own options once they are set up or read from
 # GameOptions.opt (docs/netplay.md, "Room settings"). Outside a session
-# gdl_net_session_prefs changes nothing. In-game changes from the pause
-# menu's Options are pad input, the same on every console, as before.
+# gdl_net_session_prefs changes nothing. In-game changes of these two from
+# the pause menu's Options are pad input, the same on every console, as
+# before. The other options are each console's own (src/game/prefs_save.c):
+# read from its own file as the game starts, before OptionsSetup applies
+# them, and put back over the host's file when the game reads that.
 @@ src/code/game/options.c
 <<<
     GamePrefs.multiplayer = 0;
 }
 ===
     GamePrefs.multiplayer = 0;
+    gdl_game_prefs_init();
     gdl_net_session_prefs(&GamePrefs.difficulty, &GamePrefs.multiplayer);
 }
 >>>
@@ -1577,6 +1666,7 @@ extern "C" void pbLoadPalettes(void)
 void init_prefs(void)
 ===
 void gdl_net_session_prefs(int *difficulty, int *mp_mode); /* include/gdl_net.h */
+void gdl_game_prefs_init(void);                            /* src/game/prefs_save.c */
 
 void init_prefs(void)
 >>>
@@ -1586,6 +1676,7 @@ void init_prefs(void)
 ===
         GamePrefs.mono_stereo = ~XGetAudioFlags() & 1;
         gdl_net_session_prefs(&GamePrefs.difficulty, &GamePrefs.multiplayer);
+        gdl_game_prefs_loaded();
 >>>
 @@ src/code/game/memcard.10.c
 <<<
@@ -1595,6 +1686,7 @@ void InitPreferences(void);
 int check_prefs_loaded(int port, int slot);
 void InitPreferences(void);
 void gdl_net_session_prefs(int *difficulty, int *mp_mode); /* include/gdl_net.h */
+void gdl_game_prefs_loaded(void);                          /* src/game/prefs_save.c */
 >>>
 
 # Netplay: each player's own characters (docs/netplay.md). In a session
@@ -1656,6 +1748,26 @@ int PlayerWriteSaveFile(int plyr, int slot)
     gdl_store_view(plyr);
     r = XBOX_SaveGauntletPlayer(&p->save, slot) != 0;
     gdl_store_view(-1);
+>>>
+# Stats bought in the shop survive starting another class (an original bug,
+# docs/handoff.md, 2026-12-23). A save holds all sixteen classes. Picking one
+# never played on it (its saved health is 0) starts it afresh with
+# clear_player, whose set_player_default_atts zeroes the bought strength,
+# armor, magic and speed of every class, not only the new one's, and the next
+# save keeps that. The save's own stats are put back around it: the new
+# class's are 0 there already, so it starts as it did.
+@@ src/code/game/player.13b.c
+<<<
+    if (p->save.atts[alt].health == 0.0f)
+        clear_player(p->index, 0);
+===
+    if (p->save.atts[alt].health == 0.0f) {
+        struct P_SAVE_ATTS bought[16];
+
+        memcpy(bought, p->save.atts, sizeof(bought));
+        clear_player(p->index, 0);
+        memcpy(p->save.atts, bought, sizeof(bought));
+    }
 >>>
 # The select screen's load and save lists, per player in a session. The game
 # reads the list into all_dirs[0][0] (XBOX_LoadSaveGameList, which never
@@ -1989,6 +2101,20 @@ int LineCylinderCollide(float *ppos, float *startp, float *endp, float *resp,
     MEM_BYTES = (MEM_BYTES & ~0xFFF) - 0x2000;
 >>>
 
+# PolyXfrmVerts drops a vertex whose screen x or y is negative by turning
+# it into a huge unsigned int. A negative double to unsigned int is
+# undefined C: x64 wraps it as the Xbox did, arm64 (the Switch, Android,
+# the Mac) gives 0, which kept the vertex at the screen's edge. Through a
+# 64-bit integer it wraps everywhere.
+@@ src/code/mb/mb_poly.cpp
+<<<
+                x = (unsigned int)(xpos[0] * invw * 16.0);
+                y = (unsigned int)(xpos[1] * invw * 16.0);
+===
+                x = (unsigned int)(long long)(xpos[0] * invw * 16.0);
+                y = (unsigned int)(long long)(xpos[1] * invw * 16.0);
+>>>
+
 # PlayerGetTarget reads epos (the target's position) when the player touches
 # a type 7 item, but only sets it for a target it was given, not for one
 # closest_enemy or CritterGetTarget finds; the original does the same, so it
@@ -2029,6 +2155,422 @@ int LineCylinderCollide(float *ppos, float *startp, float *endp, float *resp,
         if (enemies[eidx].type != 0x1f) {
 >>>
 
+# CritterGetSingleTargetPlayer keeps a player as the critter's target even
+# when CritterCalcTarget finds none (it returns a 1e21 sentinel then and
+# leaves the target unfilled): the first player it tries goes into
+# targets[0] whatever the distance, so with no player in sight targets[0]
+# holds dp, dist and dpos from whatever the stack did, and the critter's
+# moves test dist and dpos against its sight (CritterReCalcTarget, from
+# CritterMoveGetTarget). The original does the same;
+# MSVC and gcc leave different stack contents there, so a pc64 console and
+# a Linux one (or the Switch) moved a critter differently by a locked door
+# in G1 (issue #14's search, 2026-12-23: Windows held zeros, Linux old
+# positions). The copy starts the target at zero, as the Windows builds
+# happened to have it; a target filled for an earlier player still carries
+# over to a later one as before.
+@@ src/code/game/critter_ai_whole.c
+<<<
+    struct crit_target ttarget;
+    struct player *pp;
+    float dist;
+    int i;
+
+    critter->ntargets = 0;
+    if (critter->health <= 0.0f)
+        return;
+    for (i = 0, pp = players; i < 4; i++, pp++) {
+        if (pp->state != 1 || (pp->atts.special & 4))
+===
+    struct crit_target ttarget = {0}; /* src/game/patches.txt */
+    struct player *pp;
+    float dist;
+    int i;
+
+    critter->ntargets = 0;
+    if (critter->health <= 0.0f)
+        return;
+    for (i = 0, pp = players; i < 4; i++, pp++) {
+        if (pp->state != 1 || (pp->atts.special & 4))
+>>>
+
+# Results nobody returned (the search for uninitialised values, 2026-12-23).
+# The decomp declares functions file by file, as the original's units saw
+# them, so a file can call a void function as if it returned a value, or
+# leave out the arguments, and no compiler warns: the caller reads whatever
+# the callee left in the register. In the first five the callee's last act is
+# the very call whose result the caller wants, so it was still there; an
+# inlined copy, link-time optimisation or an instrumented build would lose
+# it. StdCamLimitPlayerDpos says whether a player is held at the camera's
+# edge (pmotion.6.c's limscr_res).
+@@ src/code/game/newcam_all.h
+<<<
+void StdCamLimitPlayerDpos(struct player *pp, float *dpos, int slideok)
+{
+    NewCamLimitPlayerDpos(StdCam, pp, dpos, slideok);
+}
+===
+int StdCamLimitPlayerDpos(struct player *pp, float *dpos, int slideok) /* src/game/patches.txt */
+{
+    return NewCamLimitPlayerDpos(StdCam, pp, dpos, slideok);
+}
+>>>
+
+@@ include/game/newcam.h
+<<<
+void StdCamLimitPlayerDpos(struct player *pp, float *dpos, int slideok);
+===
+int StdCamLimitPlayerDpos(struct player *pp, float *dpos, int slideok); /* src/game/patches.txt */
+>>>
+
+# CalcAnimData, read by world.3.c: whether the animation moved the object.
+@@ src/code/game/anim_play_2.c
+<<<
+void GetAnimAngXYZVal(struct animdata *data, struct tanimdata *tdata,
+                      struct anim *anim, int type, int count, float frame,
+===
+int GetAnimAngXYZVal(struct animdata *data, struct tanimdata *tdata, /* src/game/patches.txt */
+                      struct anim *anim, int type, int count, float frame,
+>>>
+
+@@ src/code/game/anim_play_2.c
+<<<
+void CalcAnimData(struct animdata *data, struct tanimdata *tdata,
+                  struct anim *anim, int type, int count, float frame,
+                  int numframes)
+{
+    GetAnimAngXYZVal(data, tdata, anim, type, count, frame, numframes);
+}
+===
+int CalcAnimData(struct animdata *data, struct tanimdata *tdata, /* src/game/patches.txt */
+                  struct anim *anim, int type, int count, float frame,
+                  int numframes)
+{
+    return GetAnimAngXYZVal(data, tdata, anim, type, count, frame, numframes);
+}
+>>>
+
+# WorldLoadModelDone, read by gauntworld.4b.c: whether the world's model is
+# in.
+@@ src/code/game/world_2.c
+<<<
+void MBOX_BGLoadModelDone(void);
+===
+int MBOX_BGLoadModelDone(void); /* src/game/patches.txt */
+>>>
+
+@@ src/code/game/world_2.c
+<<<
+void WorldLoadModelDone(void)
+{
+    MBOX_BGLoadModelDone();
+}
+===
+int WorldLoadModelDone(void) /* src/game/patches.txt */
+{
+    return MBOX_BGLoadModelDone();
+}
+>>>
+
+# LoadTowerDone, read by select.5.c and shop_all.h: whether the tower is in.
+@@ include/game/gamemain.h
+<<<
+void LoadTowerDone(void);
+===
+int LoadTowerDone(void); /* src/game/patches.txt */
+>>>
+
+@@ include/game/gamemain.h
+<<<
+void LoadGauntWorldDone(int a, int b);
+===
+int LoadGauntWorldDone(int a, int b); /* src/game/patches.txt */
+>>>
+
+@@ src/code/game/gamemain.2.c
+<<<
+void LoadTowerDone(void)
+{
+    LoadGauntWorldDone(1, 0);
+}
+===
+int LoadTowerDone(void) /* src/game/patches.txt */
+{
+    return LoadGauntWorldDone(1, 0);
+}
+>>>
+
+# GetUserDialogResponse gets the message, the choices and their number
+# (player.7.c) and hands them on, but both were declared with none: the
+# callee found them in the argument registers.
+@@ include/game/message.h
+<<<
+int GetUserDialogResponse(void);
+===
+int GetUserDialogResponse(char *msg, char **choices, int n); /* src/game/patches.txt */
+>>>
+
+@@ include/game/message.h
+<<<
+int XBOX_GetUserDialogResponse(void);
+===
+int XBOX_GetUserDialogResponse(char *msg, char **choices, int n); /* src/game/patches.txt */
+>>>
+
+@@ src/code/game/message.4.c
+<<<
+int GetUserDialogResponse(void)
+{
+    return XBOX_GetUserDialogResponse();
+}
+===
+int GetUserDialogResponse(char *msg, char **choices, int n) /* src/game/patches.txt */
+{
+    return XBOX_GetUserDialogResponse(msg, choices, n);
+}
+>>>
+
+# XBOX_SaveGauntletPlayer returned an unsigned char to a caller that reads an
+# int (player.13c.c). Only the low byte is set, and what the rest holds is up
+# to the compiler: with anything but zero there, a save that failed counted
+# as one that worked.
+@@ src/code/game/memcard.5.c
+<<<
+unsigned char XBOX_SaveGauntletPlayer(struct P_SAVE *saveInfo, int saveSlotNum)
+===
+int XBOX_SaveGauntletPlayer(struct P_SAVE *saveInfo, int saveSlotNum) /* src/game/patches.txt */
+>>>
+
+# The particle pool's block headers (PSYSMEMBLOCK) are 0x10 bytes on the
+# Xbox and 0x20 on 64-bit hosts, with 4 bytes of padding after bytes and
+# after id. allocPsysMem writes a new block's header over whatever the
+# block's last user left (particle data, a function pointer among it), and
+# the padding is never written, so it kept the top half of an old program
+# address: the game never reads it, but it differed between processes
+# (each program loads at its own address) and so between two consoles'
+# canonical images (issue #14's search, 2026-12-23). The copy clears each
+# header it makes.
+#
+# The same goes for a block's last bytes past what its caller asked for
+# (sizes round up to 16, and a block too small to split goes whole): no one
+# writes them, so the copy clears them too.
+@@ src/code/mb/mb_particle_whole.cpp
+<<<
+    start = psi.mempool.next;
+    // The block header plus 15, rounded down to 16: 0x1f on the Xbox, where
+===
+    int want = size; /* src/game/patches.txt */
+    start = psi.mempool.next;
+    // The block header plus 15, rounded down to 16: 0x1f on the Xbox, where
+>>>
+
+@@ src/code/mb/mb_particle_whole.cpp
+<<<
+        psi.mempool.free_bytes -= size;
+        return mb + 1;
+===
+        psi.mempool.free_bytes -= size;
+        for (int k = want; k < size - (int)sizeof *mb; k++) /* src/game/patches.txt */
+            ((unsigned char *)(mb + 1))[k] = 0;
+        return mb + 1;
+>>>
+
+@@ src/code/mb/mb_particle_whole.cpp
+<<<
+    psi.mempool.free_bytes -= bytes;
+    return mb + 1;
+===
+    psi.mempool.free_bytes -= bytes;
+    for (int k = want; k < bytes - (int)sizeof *mb; k++) /* src/game/patches.txt */
+        ((unsigned char *)(mb + 1))[k] = 0;
+    return mb + 1;
+>>>
+
+@@ src/code/mb/mb_particle_whole.cpp
+<<<
+        nb = (PSYSMEMBLOCK *)((char *)mb + size);
+===
+        nb = (PSYSMEMBLOCK *)((char *)mb + size);
+        for (size_t k = 0; k < sizeof *nb; k++) /* src/game/patches.txt */
+            ((unsigned char *)nb)[k] = 0;
+>>>
+
+@@ src/code/mb/mb_particle_whole.cpp
+<<<
+    mb = (PSYSMEMBLOCK *)AllocMem(bytes);
+    mp->addr = mb;
+===
+    mb = (PSYSMEMBLOCK *)AllocMem(bytes);
+    for (size_t k = 0; k < sizeof *mb; k++) /* src/game/patches.txt */
+        ((unsigned char *)mb)[k] = 0;
+    mp->addr = mb;
+>>>
+
+# Element -1 (the search for uninitialised values, 2026-12-23). -1 means
+# "none" in much of the game's data, and a few places index an array with it
+# without asking. They get whatever the linker put before the array, which
+# is up to each build, so two consoles can go apart there. Where the
+# original's own neighbour is known (config/xbox/symbols.txt), these copies
+# read what it reads.
+#
+# An enemy flees a suicide bomber with AI 24, whose code reads the bomber's
+# slot, -1 when there is none. That is a guard only: do_enemies puts each
+# enemy's AI back at the end of its turn (old_ai), so the code runs only in
+# the step in which FoundSuicideBomber has just found a live bomber. An
+# enemy that starts with AI 24 would get here, and no level on the disc
+# has one. The copy uses the world's origin.
+@@ src/code/game/enemy.11.c
+<<<
+        float t;
+
+        t = get_yaw(enemies[lbl_00BDB1C0].objgrp.worldmat[3], e->objgrp.worldmat[3]) +
+            off + PI;
+===
+        float t;
+        float origin[3] = {0.0f, 0.0f, 0.0f}; /* src/game/patches.txt */
+
+        t = get_yaw(lbl_00BDB1C0 < 0 ? origin : enemies[lbl_00BDB1C0].objgrp.worldmat[3],
+                    e->objgrp.worldmat[3]) +
+            off + PI;
+>>>
+
+# An enemy on patrol (AI 15) walks from look-out to look-out. The last of a
+# chain that doesn't loop has -1 for the next one (NextWaypoint tests for
+# it), and the enemy would then walk to Lookouts[-1]. A guard too: the
+# disc's two ordinary patrols (A3, B1) walk chains that loop, and the others
+# are critters with their own AI. On the Xbox that is a
+# frame counter, a pointer and the main state, all read as floats: zeros.
+# Its next is zero too, so an enemy that got there would start again at the
+# first look-out.
+@@ src/code/game/enemy.12b.c
+<<<
+    case 1:
+        lp = &Lookouts[e->flag1];
+        e->ang = get_yaw(lp->objgrp.worldmat[3], e->objgrp.worldmat[3]);
+        d[0] = lp->objgrp.worldmat[3][0] - e->objgrp.worldmat[3][0];
+        d[1] = lp->objgrp.worldmat[3][1] - e->objgrp.worldmat[3][1];
+        d[2] = lp->objgrp.worldmat[3][2] - e->objgrp.worldmat[3][2];
+        if (fabs(d[1]) < 4.0 && fqdist(d[0], d[2]) < 1.0)
+            e->flag1 = lp->next;
+    }
+===
+    case 1: {
+        struct LOOKOUT none = {0}; /* src/game/patches.txt */
+
+        lp = e->flag1 < 0 ? &none : &Lookouts[e->flag1];
+        e->ang = get_yaw(lp->objgrp.worldmat[3], e->objgrp.worldmat[3]);
+        d[0] = lp->objgrp.worldmat[3][0] - e->objgrp.worldmat[3][0];
+        d[1] = lp->objgrp.worldmat[3][1] - e->objgrp.worldmat[3][1];
+        d[2] = lp->objgrp.worldmat[3][2] - e->objgrp.worldmat[3][2];
+        if (fabs(d[1]) < 4.0 && fqdist(d[0], d[2]) < 1.0)
+            e->flag1 = lp->next;
+        }
+    }
+>>>
+
+# GetTransmitter3D picks the nearest camera transmitter but never the
+# current one, so with a single one it gives -1 every second frame, and
+# UpdateCam took its angles from Transmitters[-1] and faded that one's
+# node. On the Xbox that is the end of the 20th look-out and OnRotator:
+# zeros and no node, unless a level uses all 20. GetTransmitter has the same
+# guard in the decomp.
+@@ src/code/game/newcam_all.h
+<<<
+    return &Transmitters[Cur3DTransmitter];
+}
+===
+    if (Cur3DTransmitter < 0) {
+        static const struct TRANSMITTER none3d = {0}; /* src/game/patches.txt */
+        return (struct TRANSMITTER *)&none3d;
+    }
+    return &Transmitters[Cur3DTransmitter];
+}
+>>>
+
+@@ src/code/game/newcam_all.h
+<<<
+    transmitter = GetTransmitter3D(avgpos);
+    MBTreeSetAlpha(Transmitters[Cur3DTransmitter].node, curTransAlpha, 0);
+===
+    transmitter = GetTransmitter3D(avgpos);
+    if (Cur3DTransmitter >= 0) /* src/game/patches.txt */
+        MBTreeSetAlpha(Transmitters[Cur3DTransmitter].node, curTransAlpha, 0);
+>>>
+
+# Two loops over the players point into the record and take pointers for 32
+# bits. GauntWorldInit compared them cut to int: where players[] straddles
+# an address ending in 0x80000000 (about one start in 40,000, as the system
+# places the program) the loop never ran, and nobody got the quest item on
+# that console alone.
+@@ src/code/game/gauntworld.7.c
+<<<
+        for (i = 0, q = &players[0].quest_item; (int)q < (int)&players[4].quest_item; q = (int *)((char *)q + sizeof(players[0])), i++) {
+===
+        for (i = 0, q = &players[0].quest_item; i < 4; q = (int *)((char *)q + sizeof(players[0])), i++) { /* src/game/patches.txt */
+>>>
+
+# activate_player reads each player's state 0x8AC bytes before next_level,
+# where it is with 4-byte pointers. On a 64-bit build that is a word of the
+# power-up list, so a player who joined while the others were leaving the
+# level stayed in play instead of leaving with them.
+@@ src/code/game/player.15.c
+<<<
+            int st = *(int *)((char *)q - 0x8AC);
+===
+            int st = ((struct player *)((char *)q - offsetof(struct player, next_level)))->state; /* src/game/patches.txt */
+>>>
+
+# The camera units tell 64-bit builds by __SIZEOF_POINTER__, which gcc and
+# clang define and MSVC doesn't, so pc64 took the 32-bit branches. In
+# camera.2.c that is CopyCam: on pc64 it copied struct CAMERA by its Xbox
+# word offsets, which past camobj (8 bytes here) land on the wrong fields,
+# so a camera saved and put back (CAM_BAK, the recorder's cam_bak, a slot
+# set from Cam[0]) came back with offset, attn, old_attn, delta, attn_dest,
+# attn_dest_no_offset and cam_dest shifted on pc64 alone (issue #14's
+# search, 2026-12-23: the secret level's Cam[0] differed between pc64 and
+# Linux from frame 2550). The other four only check the layout. They test
+# GDL_PTR32 (shared/gdl_int.h, which knows MSVC's _M_IX86) instead, and
+# tools/scripts/ptr_gate_check.py (ci.py's lint) fails on any raw
+# __SIZEOF_POINTER__ test left in the game's units.
+@@ src/code/game/camera.2.c
+<<<
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ > 4
+===
+#include "shared/gdl_int.h" /* src/game/patches.txt: GDL_PTR32 */
+#if !GDL_PTR32
+>>>
+
+@@ src/code/game/camera.6.c
+<<<
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ > 4
+===
+#include "shared/gdl_int.h" /* src/game/patches.txt: GDL_PTR32 */
+#if !GDL_PTR32
+>>>
+
+@@ src/code/game/camera.8.c
+<<<
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ > 4
+===
+#include "shared/gdl_int.h" /* src/game/patches.txt: GDL_PTR32 */
+#if !GDL_PTR32
+>>>
+
+@@ src/code/game/camera.10.c
+<<<
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ > 4
+===
+#include "shared/gdl_int.h" /* src/game/patches.txt: GDL_PTR32 */
+#if !GDL_PTR32
+>>>
+
+@@ src/code/game/camera.11.c
+<<<
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ > 4
+===
+#include "shared/gdl_int.h" /* src/game/patches.txt: GDL_PTR32 */
+#if !GDL_PTR32
+>>>
+
 # The pool from gdl_big_alloc (src/platform/big_alloc.c): on the Mac apart
 # from the large mallocs, whose top word it would otherwise share, so a
 # pointer slot the game wrote 32 bits into over a malloc pointer doesn't
@@ -2053,6 +2595,32 @@ void InitMemHandler(void)
         MEM_BYTES -= 0x4000;
         lbl_00B89168 = gdl_big_alloc(MEM_BYTES);
     }
+>>>
+
+# Rollback's resync and the live copy (src/game/rollback.c, resync and
+# copy_point). The state they put in can be in the middle of a file serve_io
+# reads 32 KB a frame (the next level, under the map screen between levels):
+# it holds the file's name and how much is read, not the open file, which
+# this console has closed since, or has at another place, or never opened.
+@@ src/code/mb/ml_mem.c
+<<<
+void serve_io(void)
+{
+===
+void gdl_io_reopen(void)
+{
+    void gdl_fd_close_game(void); /* src/game/fakelib_files.c */
+    struct fileinfo *f = &finfo_list[0];
+
+    gdl_fd_close_game();
+    if (f->done == 0) {
+        f->fd = sceOpen(f->filename, 0x8001);
+        sceLseek(f->fd, f->bytes_read, 0);
+    }
+}
+
+void serve_io(void)
+{
 >>>
 
 # Live copy (docs/livecopy.md, "Host pointers"): the 64-bit builds' host
@@ -2135,4 +2703,324 @@ void FreeUnlockedMem(int level)
         gdl_alloc_note("FreeUnlockedMem", level, &lbl_00B89168[lbl_00B89180[level] / 4]);
     }
     lbl_00B891A0 = lbl_00B89180[level];
+>>>
+
+# GetPlayerAvgPos is a draft in the decomp (newcam_all.h) that returns
+# nothing, but its callers all declare it float, and BossCamBossCalc
+# (bosscam.11.c) uses the result: GetBossAvgPos leaves the players out of the
+# average at 0 or less, and the view keeps its yaw at exactly 0. What it got
+# was left in the float register: the party's middle z from MSVC, the
+# smallest x from GCC and the largest y from Clang on x64. So at the
+# Forest world's boss, whose camera uses this (flags 0x10), the camera could
+# differ between them where the values' signs do. The players' movement
+# follows the camera, so a game between two such systems falls out of step.
+# The original (.text 0x5C400) returns 0.0 with nobody alive and 1.0 / n
+# with n players: at each of its three rets st(0) holds the 1.0 / n it
+# scales by, and BossCamBossCalc stores that (fstp at 0x1F1CB and 0x1F36F).
+@@ src/code/game/newcam_all.h
+<<<
+void GetPlayerAvgPos(float *avgpos, float *minp, float *maxp, int mode)
+{
+    float max[3];
+    float min[3];
+    float n = 0.0f;
+    float *p;
+    int i;
+    double inv;
+===
+float GetPlayerAvgPos(float *avgpos, float *minp, float *maxp, int mode) /* src/game/patches.txt */
+{
+    float max[3];
+    float min[3];
+    float n = 0.0f;
+    float *p;
+    int i;
+    double inv = 0.0;
+>>>
+
+@@ src/code/game/newcam_all.h
+<<<
+        avgpos[2] = avgpos[2] < level_data->camera->min[2] ? level_data->camera->min[2] : (avgpos[2] > level_data->camera->max[2] ? level_data->camera->max[2] : avgpos[2]);
+    }
+}
+===
+        avgpos[2] = avgpos[2] < level_data->camera->min[2] ? level_data->camera->min[2] : (avgpos[2] > level_data->camera->max[2] ? level_data->camera->max[2] : avgpos[2]);
+    }
+    return (float)inv; /* src/game/patches.txt */
+}
+>>>
+
+# The firework an exploding effect starts (sfx.9.c) declares MBPsysFirework's
+# matrix and delay as ints. On the Xbox every argument is four bytes of
+# stack and 0 is 0.0f. In registers the ints and floats go separately: off
+# Windows the count became the first colour, 0 the count (so 100 particles)
+# and the widths moved up by one; on Windows only the delay was wrong, and
+# was whatever the float register held. Each particle draws on the game's
+# rand, so the two kinds of system also drew different numbers from then on.
+@@ src/code/game/sfx.9.c
+<<<
+void MBPsysFirework(int a, struct mbnode *node, float rad, int b, int count,
+                    unsigned int c1, unsigned int c2, unsigned int c3, float f1,
+                    float f2, float f3);
+===
+/* As mb/mb_particle_whole.cpp defines it (src/game/patches.txt). */
+struct mbnode *MBPsysFirework(float (*mtx)[4], struct mbnode *parent, float radius, float delay, int count,
+                              unsigned int color0, unsigned int color1, unsigned int color2,
+                              float width0, float width1, float width2);
+>>>
+
+# The shop's gold pile (the game's own code, LU #6): its height is the gold on
+# hand over the gold the player came in with, with no top. Selling a
+# quarter more than that made it taller than its 256-line picture, which
+# then started again at the bottom: a gap in the coins on both sides, which
+# rose as more was sold. The pile now stops at the whole picture. Only what
+# is drawn: pile_cury and the gold are as before.
+@@ src/code/game/shop_all.h
+<<<
+        MBBlitSetY(blit, PILE_BOTY - cury);
+        MBBlitSetSize(blit, 0, cury);
+        MBBlitSetCrop(blit, 0, 1.0f, 0, cury * (1.0 / 256));
+        pile_cury[player][i] = cury;
+===
+        {
+            int h = cury > 256 ? 256 : cury; /* the picture's lines (src/game/patches.txt) */
+
+            MBBlitSetY(blit, PILE_BOTY - h);
+            MBBlitSetSize(blit, 0, h);
+            MBBlitSetCrop(blit, 0, 1.0f, 0, h * (1.0 / 256));
+        }
+        pile_cury[player][i] = cury;
+>>>
+
+# The light over an open exit or portal (the game's own code, LU #6): its
+# texture runs once up the cylinder, bright at the floor and clear at the
+# top, and wraps, as every texture of the game does, so the filter mixed
+# the bright bottom line into the top one: a thin ring rose above the light
+# each time it grew. gdl_exit_light (src/game/exit_light.c) stops the
+# texture at its edges, up and down only and for these models only.
+# gdl_owner_draw (src/game/draw_owner.c) tells the renderer whose the draws
+# are, for the pictures in between at 60 fps.
+@@ src/code/mb/pb_objects.c
+<<<
+    if (obj->SubObjCnt) {
+        {
+            zatr_flags = node->flags & 0x1090d7c0;
+===
+    if (obj->SubObjCnt) {
+        void gdl_exit_light(const char *name); /* src/game/exit_light.c */
+
+        void gdl_owner_draw(float (*mtx)[4], const struct mbnode *node, const void *model); /* src/game/draw_owner.c */
+
+        gdl_exit_light((const char *)obj->ObjDef);
+        gdl_owner_draw(mtx, node, obj);
+        {
+            zatr_flags = node->flags & 0x1090d7c0;
+>>>
+@@ src/code/mb/pb_objects.c
+<<<
+                } while (--so_cnt);
+            }
+        }
+    }
+===
+                } while (--so_cnt);
+            }
+        }
+        gdl_exit_light(0);
+        gdl_owner_draw(0, 0, 0);
+    }
+>>>
+
+# What the view leaves behind (gdl_owner_left, src/game/draw_owner.c): an
+# object outside it, which the picture in between may still need.
+@@ src/code/mb/pb_tree.c
+<<<
+        } else {
+            skiped_nodes++;
+        }
+        break;
+    case PSYS_NODE:
+===
+        } else {
+            void gdl_owner_left(float (*mtx)[4], const struct mbnode *node); /* src/game/draw_owner.c */
+
+            gdl_owner_left(mat, node);
+            skiped_nodes++;
+        }
+        break;
+    case PSYS_NODE:
+>>>
+
+# Streaks behind the menus (the game's own code, LU #6): the trails of arrows
+# and shots (SfxSetStreak, the only polygons in MBPolyDefaultNode) were the
+# last thing drawn in a frame, after the blits and the text, and showed
+# over a pause menu's parchment. They are drawn before the blits, straight
+# after the last of the scene's objects. They wrote their depth too, which
+# nothing drawn after them saw; now that would cut their shape out of the
+# parchment, so they are drawn without it, as see-through as they look.
+# The players' panels cover them too now, and a spark or flash over a
+# trail is drawn after it, not before (a shade at most).
+@@ src/code/mb/mb_tree_all.h
+<<<
+    MBNodeOrder(MBBlitLastNode, MBLastObjParentNode);
+===
+    MBNodeOrder(MBBlitLastNode, MBLastObjParentNode);
+    MBNodeOrder(MBDistObjParentNode, MBPolyDefaultNode); /* src/game/patches.txt */
+>>>
+@@ src/code/mb/mb_poly.3.cpp
+<<<
+        hal_SetVertexXYZ(vec3(VertBuf[i].Pt3d[0], VertBuf[i].Pt3d[1], VertBuf[i].Pt3d[2]));
+    }
+    hal_EndPrimitive();
+===
+        hal_SetVertexXYZ(vec3(VertBuf[i].Pt3d[0], VertBuf[i].Pt3d[1], VertBuf[i].Pt3d[2]));
+    }
+    {
+        DWORD zwrite = D3D__RenderState[D3DRS_ZWRITEENABLE];
+
+        D3DDevice_SetRenderState(D3DRS_ZWRITEENABLE, 0); /* src/game/patches.txt */
+        hal_EndPrimitive();
+        D3DDevice_SetRenderState(D3DRS_ZWRITEENABLE, zwrite);
+    }
+>>>
+
+# A node made anew is another object than the one it was before (the
+# pictures in between at 60 fps, src/game/draw_owner.c).
+@@ src/code/mb/mb_tree_all.h
+<<<
+        MBNodeInit(node, type);
+        CopyMat4(mat, node->mat);
+===
+        void gdl_owner_new_node(const struct mbnode *node); /* src/game/draw_owner.c */
+
+        gdl_owner_new_node(node);
+        MBNodeInit(node, type);
+        CopyMat4(mat, node->mat);
+>>>
+
+# Each walk of the tree tells of its joints anew (src/game/draw_owner.c).
+@@ src/code/mb/pb_tree.c
+<<<
+    CopyMat4(lbl_00B891C4->cammat, matrix_stack[0]);
+===
+    void gdl_owner_walk(void); /* src/game/draw_owner.c */
+
+    gdl_owner_walk();
+    CopyMat4(lbl_00B891C4->cammat, matrix_stack[0]);
+>>>
+
+# Whose each letter and picture on the screen is (src/game/draw_owner.c,
+# "Text and pictures on the screen"; LU #6).
+@@ src/code/mb/mb_font.3b.c
+<<<
+                x += (int)(blitw * msg->ScaleX_sp);
+                DrawBlit((struct blitinst *)&blit);
+===
+                x += (int)(blitw * msg->ScaleX_sp);
+                {
+                    void gdl_owner_letter(const struct FontMessage *msg, int letter); /* src/game/draw_owner.c */
+                    void gdl_owner_none(void);
+                    gdl_owner_letter(msg, (int)(s - (unsigned char *)msg->String));
+                    DrawBlit((struct blitinst *)&blit);
+                    gdl_owner_none();
+                }
+>>>
+@@ src/code/mb/mb_blit.6.cpp
+<<<
+                DrawBlit(blit);
+            }
+===
+                gdl_owner_blit(blit, 0); /* src/game/draw_owner.c */
+                DrawBlit(blit);
+                gdl_owner_none();
+            }
+>>>
+@@ src/code/mb/mb_blit.6.cpp
+<<<
+            for (i = 0; i < NumTempBlits; i++)
+                DrawBlit(&TempBlitList[i]);
+===
+            for (i = 0; i < NumTempBlits; i++) {
+                gdl_owner_blit(&TempBlitList[i], 1);
+                DrawBlit(&TempBlitList[i]);
+                gdl_owner_none();
+            }
+>>>
+@@ src/code/mb/mb_blit.6.cpp
+<<<
+extern "C" int MBDrawBlits(struct mbnode *node)
+{
+===
+extern "C" void gdl_owner_blit(const blitinst *blit, int one_frame);
+extern "C" void gdl_owner_none(void);
+
+extern "C" int MBDrawBlits(struct mbnode *node)
+{
+>>>
+
+# A picture on the screen drawn larger than its texture (the shop's scrolls;
+# LU #6): not wrapped at its edges (src/game/exit_light.c).
+@@ src/code/mb/mb_blit_draw.cpp
+<<<
+extern "C" void DrawBlit(blitinst *blit)
+{
+===
+extern "C" void gdl_blit_edges(int once);
+
+extern "C" void DrawBlit(blitinst *blit)
+{
+>>>
+@@ src/code/mb/mb_blit_draw.cpp
+<<<
+    BottomV = (blit->t_bot - 4) / (float)TexHeight * 0.0625f;
+===
+    BottomV = (blit->t_bot - 4) / (float)TexHeight * 0.0625f;
+    gdl_blit_edges(blit->s_left <= TexWidth * 16 && blit->s_right <= TexWidth * 16 &&
+                   blit->t_top <= TexHeight * 16 && blit->t_bot <= TexHeight * 16);
+>>>
+@@ src/code/mb/mb_blit_draw.cpp
+<<<
+    g_3d.EndPrimitive();
+    nBlit++;
+===
+    g_3d.EndPrimitive();
+    gdl_blit_edges(0);
+    nBlit++;
+>>>
+
+# Whose each particle is (src/game/draw_owner.c, gdl_owner_particle; LU #6).
+@@ src/code/mb/mb_particle_whole.cpp
+<<<
+#define PSYS_ABS(x) ((x) < 0.0f ? -(x) : (x))
+===
+#define PSYS_ABS(x) ((x) < 0.0f ? -(x) : (x))
+extern "C" void gdl_owner_particle(const struct mbnode *node, unsigned slot, unsigned what, unsigned born);
+extern "C" void gdl_owner_none(void);
+>>>
+@@ src/code/mb/mb_particle_whole.cpp
+<<<
+        DrawPsysSub(pos, color, width, psys->p_texidx, texw, texh);
+===
+        gdl_owner_particle(node, (unsigned)(p_ptr - p_lst), p >> age_bits, psi.current_time - (unsigned)p_age_f);
+        DrawPsysSub(pos, color, width, psys->p_texidx, texw, texh);
+        gdl_owner_none();
+>>>
+
+# The Switch's pacing of a scene too heavy for its display (timer.c,
+# gdl_vsync_behind) lasts until the next scene. ResetModels is where every
+# level, the Tower, the shop and the select screen come in, after their load
+# screen. On the other platforms the call does nothing.
+@@ src/code/game/gamemain_all.h
+<<<
+    InitGameTimers();
+    InitLighting(0);
+    return ret;
+===
+    InitGameTimers();
+    InitLighting(0);
+    {
+        void gdl_timer_new_scene(void); /* src/platform/xdk/xapi/timer.c */
+        gdl_timer_new_scene();
+    }
+    return ret;
 >>>

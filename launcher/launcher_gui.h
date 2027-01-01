@@ -5,6 +5,11 @@
 
 /* Runs the window until it closes; the exit code. */
 int launcher_gui_run(void);
+/* The size the window opens at with room_w x room_h of the screen free
+ * (points on Windows and the Mac, pixels on Linux): about three quarters of
+ * it in quarter steps of the 960 x 600 layout, not under 960 x 600, and
+ * never more than there is. */
+void launcher_gui_window_size(int room_w, int room_h, int *w, int *h);
 /* Renders one page or state to a PNG with no window: home, graphics,
  * graphics-open, controls, controls-pad, controls-pad-open,
  * controls-capture, home-modal. Seconds pick the time of day. 0 on

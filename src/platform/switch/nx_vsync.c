@@ -112,3 +112,11 @@ void gdl_nx_vsync_mode_changed(void)
     gdl_nx_vsync_stop();
     gdl_nx_vsync_start();
 }
+
+int gdl_nx_two_waiting(int *interval)
+{
+    NWindow *w = nwindowGetDefault();
+
+    *interval = (int)w->swap_interval;
+    return nwindowIsConsumerRunningBehind(w);
+}

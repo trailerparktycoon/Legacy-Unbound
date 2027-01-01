@@ -23,19 +23,27 @@ The checks:
     it (LU #6: a grunt's vertex blended with the same vertex of the grunt
     next to it, d3d_interp.c's blend_by_vertex). At most STILL_MAX of the
     picture. Every run.
+  - gaps: on the camera's zoom at A1's start, each in-between picture has
+    no black where frame N-1 and N both show something: pieces of the level
+    drawn apart from the ones they join (LU #6, seen on an AYN Odin 2;
+    d3d_interp.c, scene_check). At most GAP_MAX of the picture. Every run.
   - against: with --against, another platform's run of the same frames
     (the Mac's for the emulator): on the fixed clock their games are the
     same frame for frame (fighthash.py), so their pictures are too, up to
     GPU rounding. An in-between picture that differs from the other's much
     more than its game picture does fails.
   - menu: a second, short run on the title menu (interp_menu_pad.txt: the
-    cursor down to Options and back up), in <work>/menu. Menu text comes
+    cursor down to Options and back up, then down the lines of Options and
+    of its Controls), in <work>/menu. Menu text comes
     a letter a draw, and the in-between picture once paired a line's
     letters with the same letters of the line the cursor moved to and drew
-    them half way between the two (d3d_interp.c, pair_check_flat). Each
+    them half way between the two (src/game/draw_owner.c, "Text and
+    pictures on the screen"). Each
     in-between picture of the move may show at most MENU_MAX of the
     picture unlike both frames: 0.04% now, 0.2 to 0.34% with the letters
-    between the lines (GDL_INTERP_FLAT=0). Every run.
+    between the lines (GDL_INTERP_FLAT=0); on 316 and 370, two lines that
+    start alike ("Compass" and "Controls"), 0.7 and 1.5% with
+    GDL_INTERP_OWNER=0. Every run.
 
 Pictures are compared in the game's 4:3 picture (the window's letterbox
 left out), reduced to 320x240, a cell differing when a colour channel is
@@ -61,6 +69,9 @@ PAD = "gamecheck_fight_pad.txt"
 # A1 starts at 800; from 830 the player turns, steps and swings among the
 # grunts, which close in and hit back from about 930 (gamecheck_fight_pad.txt).
 SHOTS = (840, 900, 960, 1020, 1100, 1200, 1300)
+# zoom: the camera zooming in on the player at A1's start, 879 to 888, where
+# the pieces at the picture's edges move out, each its own way.
+ZOOM_SHOTS = tuple(range(879, 889))
 FRAMES = max(SHOTS) + 10
 W, H = 320, 240
 TOL = 24
@@ -77,7 +88,7 @@ AGAINST_MIN, AGAINST_EXTRA = 0.02, 2.0
 # emulator's gate run once stayed in the Tower, 57%, and passed).
 AGAINST_GAME_MAX = 0.05
 MENU_PAD = "interp_menu_pad.txt"
-MENU_SHOTS = (232, 247)
+MENU_SHOTS = (232, 247, 316, 370)
 MENU_FRAMES = max(MENU_SHOTS) + 10
 MENU_MAX = 0.0012
 # still: cells unlike both frames where they agree, this far from any cell
@@ -85,6 +96,11 @@ MENU_MAX = 0.0012
 # GDL_INTERP_VGUARD=0, 14, 111 and 39 on the crowd's frames.
 STILL_GROW = 3
 STILL_MAX = 0.0003
+# gaps: cells darker than GAP_DARK (r + g + b) where both frames are lighter
+# than GAP_LIT. On the zoom's frames 0.03 to 0.32% on the Mac, 0.40% on an Odin 2; with
+# GDL_INTERP_SCENE=0, up to 1.78% (LU #6).
+GAP_DARK, GAP_LIT = 12, 45
+GAP_MAX = 0.005
 CROWD_SHOTS = (1418, 1460, 2201)
 CROWD_FRAMES = max(CROWD_SHOTS) + 5
 CROWD_ENV = {"GDL_BOT": "0", "GDL_BOT_FROM": "830", "GDL_NO_DAMAGE": "1"}
@@ -261,6 +277,20 @@ def check_still(work, n, p, fails):
                      "(a piece stretched across): %s" % (n, u * 100, n - 1, n, path))
 
 
+def check_gaps(work, n, p, fails):
+    """No black in the in-between picture where frames n-1 and n both show
+    something."""
+    odd = [sum(m) < GAP_DARK and sum(a) > GAP_LIT and sum(b) > GAP_LIT
+           for m, a, b in zip(p["mid"], p["prev"], p["game"])]
+    u = sum(odd) / float(W * H)
+    print("frame %d gaps: %.2f%% black where both frames show something (limit %.2f%%)" % (n, u * 100, GAP_MAX * 100))
+    if u > GAP_MAX:
+        path = os.path.join(work, "diff-%d-gaps.ppm" % n)
+        save_diff(path, p["mid"], odd)
+        fails.append("frame %d: %.2f%% of the in-between picture is black where frame %d and %d show something "
+                     "(pieces drawn apart): %s" % (n, u * 100, n - 1, n, path))
+
+
 def check_against(work, other, n, p, fails):
     q = pictures(other, n)
     if not q["mid"] or not q["game"]:
@@ -316,6 +346,14 @@ def self_test():
             write(d, "window-%d.ppm" % n, mid)
 
     bad = []
+    lit = [(60, 60, 60)] * (W * H)
+    for name, mid, want in (("no gaps", lit, 0), ("a gap", [(0, 0, 0)] * 500 + lit[500:], 1)):
+        fails = []
+        d = tempfile.mkdtemp(prefix="interp-pictures-gaps-")
+        check_gaps(d, 1, {"mid": mid, "prev": lit, "game": lit}, fails)
+        shutil.rmtree(d, ignore_errors=True)
+        if bool(fails) != bool(want):
+            bad.append("%s: gaps %s" % (name, "failed" if fails else "passed"))
     tmp = tempfile.mkdtemp(prefix="interp-pictures-test-")
     try:
         for name, mid, noise, want_between, want_against, want_still in (
@@ -368,7 +406,7 @@ def main():
     work = os.path.abspath(a.work)
     fails = []
     if not a.no_run:
-        why = run(None if a.android else os.path.abspath(a.exe), a.disc, work)
+        why = run(None if a.android else os.path.abspath(a.exe), a.disc, work, shots=SHOTS + ZOOM_SHOTS)
         if why:
             print("FAIL " + why)
             return 1
@@ -388,6 +426,18 @@ def main():
     if made < len(SHOTS) // 2:
         fails.append("only %d of %d frames had an in-between picture (see %s)" % (made, len(SHOTS),
                                                                                   os.path.join(work, "gdl.log")))
+    for n in ZOOM_SHOTS:
+        p = pictures(work, n)
+        if not p["game"] or not p["mid"] or not p["prev"]:
+            fails.append("zoom frame %d: no in-between picture (see %s)" % (n, os.path.join(work, "gdl.log")))
+            continue
+        print("zoom", end=" ")
+        check_between(work, n, p, fails)
+        print("zoom", end=" ")
+        check_gaps(work, n, p, fails)
+        if a.against:
+            print("zoom", end=" ")
+            check_against(work, os.path.abspath(a.against), n, p, fails)
     menu = os.path.join(work, "menu")
     if not a.no_run:
         why = run(None if a.android else os.path.abspath(a.exe), a.disc, menu, MENU_PAD, MENU_FRAMES, MENU_SHOTS)

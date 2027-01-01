@@ -13,7 +13,7 @@
 #define FADE 28.0f
 
 /* One word's width, bold where it is between "**"s; *bold carries over. */
-static float word_width(UiCanvas *c, float size, const char *w, int *bold)
+static float word_width(UiCanvas *c, float size, const char *w, int *bold, int head)
 {
     char seg[256];
     float sum = 0;
@@ -26,7 +26,7 @@ static float word_width(UiCanvas *c, float size, const char *w, int *bold)
         memcpy(seg, w, n);
         seg[n] = 0;
         if (n)
-            sum += ui_text_width(c, *bold ? UI_BOLD : UI_REGULAR, size, seg);
+            sum += ui_text_width(c, head || *bold ? UI_BOLD : UI_REGULAR, size, seg);
         if (!star)
             break;
         *bold = !*bold;
@@ -117,7 +117,7 @@ static float layout(UiCanvas *c, const UiNotesStyle *st, const char *notes, floa
                 k = sizeof word - 1;
             memcpy(word, s, k);
             word[k] = 0;
-            ww = word_width(c, size, word, &b);
+            ww = word_width(c, size, word, &b, head);
             if (pen > left && pen + ww > x + w) {
                 y += lh;
                 pen = left;

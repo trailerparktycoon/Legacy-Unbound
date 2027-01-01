@@ -27,6 +27,9 @@
 typedef SOCKET sock_t;
 #define BAD_SOCK INVALID_SOCKET
 #define close_sock closesocket
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
 #else
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -44,12 +47,14 @@ typedef int sock_t;
 #endif
 
 #include "gdl_net.h"
+#include "gdl_own_path.h"
 #include "gdl_platform.h"
 #include "gdl_server.h"
 #include "net_chat.h"
 #include "net_log.h"
 #include "net_resume.h"
 #include "net_sim.h"
+#include "net_who.h"
 #include "net_wire.h"
 #include "savestore.h"
 #include "xapi_internal.h"
@@ -115,17 +120,24 @@ int (*gdl_net_inputs)(const char *dump, const unsigned char *gdll, size_t n, uin
 void (*gdl_net_desync_hook)(unsigned frame, const char *report);
 void (*gdl_net_notice_hook)(const char *text, const char *line);
 void (*gdl_net_end_hook)(const char *title, const char *line);
+/* gdl_net_say's words, over the game until then. */
+static struct {
+    char text[64], line[96];
+    uint64_t until_us;
+} tell;
 void (*gdl_net_title_hook)(int code, const char *next);
 void (*gdl_net_chat_hook)(int port, int phrase);
+void (*gdl_net_player_hook)(int port, int what);
 static char report_dir[1024];
 int (*gdl_net_lobby_hook)(const GdlNetLobby *lobby);
 static GdlNetLobby lobby;
 /* Rejoining (below, "Rejoining"). */
 static void rejoin_drop(int i, int removed);
 static void rejoin_refuse(const NetHeader *h, const struct sockaddr_in *from);
-static const char *rejoin_handoff(void);
+static const char *rejoin_handoff(int all_leave);
 static int rejoin_restore(void);
 static int rejoin_seat(const struct sockaddr_in *from);
+static void late_out_places(void);
 static void rejoin_lobby_tick(void);
 /* Joining mid-game (below, "Joining mid-game"). */
 static void late_tick(void);
@@ -230,7 +242,9 @@ static struct {
     int small_said;           /* the claimant said it has too few answers */
     int silent;               /* the host went silent (it counts for the quorum), not said goodbye */
     uint64_t vote_us[4];      /* each port's last VOTE or CLAIM: a vote not said again lately is withdrawn */
+    uint32_t vote_ft[4];      /* ... and its last final frame then */
     int handoff_to;           /* the host's HANDOFF heard: the port it hands its place to, + 1 (0 none) */
+    int answered;             /* this console answered cand's claim with its last final frame */
 } mig = {0, 0, 0, 0, {0}, -1};
 /* Best connection hosts (below, "Host migration"): the host's handover in
  * progress (to: the port, ft: the last frame it merges, acked: each port's
@@ -316,6 +330,11 @@ static struct sockaddr_in host_addr;
 static uint64_t host_heard_us;
 static int host_lost;
 static unsigned host_bye; /* the host's T_BYE reason, 0 while it plays */
+static uint64_t final_us; /* when the last frame became final here */
+/* Players on their way out whose reason this console knows, by port: the
+ * host's drops, a host that was replaced. went_lost: of them, those who
+ * lost the connection. */
+static unsigned went_known, went_lost;
 static int host_gone_stop; /* the host stopped on a desync before this frame's pads came */
 static GdlNetPad mine[RING];
 static uint32_t input_through, host_acked;
@@ -385,7 +404,14 @@ static uint64_t now_us(void)
     static uint64_t freq;
     if (!freq)
         freq = SDL_GetPerformanceFrequency();
-    return SDL_GetPerformanceCounter() * 1000000u / freq;
+    return gdl_ticks_us(SDL_GetPerformanceCounter(), freq);
+}
+
+void gdl_net_say(const char *text, const char *line)
+{
+    snprintf(tell.text, sizeof(tell.text), "%s", text);
+    snprintf(tell.line, sizeof(tell.line), "%s", line);
+    tell.until_us = now_us() + 6000000u;
 }
 
 static void say(const char *fmt, ...)
@@ -402,14 +428,26 @@ static void say(const char *fmt, ...)
     fflush(stdout);
 }
 
+/* Text out of a packet, before it is logged or shown: anything but
+ * printable ASCII (a new line, a terminal's escape) becomes "_". */
+static void plain(char *s)
+{
+    for (; *s; s++)
+        if ((unsigned char)*s < 32 || (unsigned char)*s > 126)
+            *s = '_';
+}
+
 /* Why the last gdl_net_start couldn't join, for the start screen to say
  * (gdl_net_refused): the host has another build, no room for this
  * console, the online server at its limits, or this network at its share
- * of them. 0 when it joined, or failed for another reason. */
+ * of them; or the server has no such room, says nothing, or closed the room
+ * this console was in. 0 when it joined, or failed for another reason. */
 enum { REFUSED_NONE, REFUSED_BUILD, REFUSED_FULL, REFUSED_BUSY, REFUSED_NETWORK, REFUSED_HOST_LEFT, REFUSED_PLAYING,
-       REFUSED_REMOVED, REFUSED_SETTING, REFUSED_OLD_GAME, REFUSED_OLD_SERVER, REFUSED_LOCKED };
+       REFUSED_REMOVED, REFUSED_SETTING, REFUSED_OLD_GAME, REFUSED_OLD_SERVER, REFUSED_LOCKED, REFUSED_NO_ROOM,
+       REFUSED_NO_ANSWER, REFUSED_GONE, REFUSED_MY_ROOM_GONE, REFUSED_SLOW_DOWN, REFUSED_ROOMS, REFUSED_KEPT,
+       REFUSED_LOST };
 static int refused;
-static char refused_line[200]; /* REFUSED_SETTING's, naming the setting */
+static char refused_line[200]; /* REFUSED_SETTING's, naming the setting; REFUSED_KEPT's, the minutes */
 static int refused_online; /* the refusal came online (the text names the room code) */
 
 static void refuse(int why)
@@ -450,14 +488,43 @@ const char *gdl_net_refused(const char **line)
     } else if (refused == REFUSED_SETTING) {
         title = "The host has other game settings";
         l = refused_line;
+    } else if (refused == REFUSED_KEPT) {
+        title = "The last place is kept for a player";
+        l = refused_line;
+    } else if (refused == REFUSED_LOST) {
+        title = "Couldn't join the game";
+        l = "The host left while this console was joining, and no one else in the game answered.";
     } else if (refused == REFUSED_PLAYING) {
         title = "The game has already started";
         l = refused_online ? "Join again once the host is back in its lobby; the room code stays the same."
                    : "Join again once the host is back in its lobby.";
+    } else if (refused == REFUSED_NO_ROOM) {
+        title = "That room isn't open";
+        l = "Its host may have closed it. If you typed the code, check it with the host.";
+    } else if (refused == REFUSED_NO_ANSWER) {
+        title = "The online server doesn't answer";
+        l = "Check this console's internet connection, then try again.";
+    } else if (refused == REFUSED_GONE) {
+        title = "The room has closed";
+        l = "Its host was away for too long. Ask the host for a new code.";
+    } else if (refused == REFUSED_MY_ROOM_GONE) {
+        title = "Your room has closed";
+        l = "The online server closes a room when its host is away for two minutes. Host online again for a new code.";
+    } else if (refused == REFUSED_SLOW_DOWN) {
+        title = "Too many tries";
+        l = "Wait a minute, then try again.";
+    } else if (refused == REFUSED_ROOMS) {
+        title = "Too many rooms on this network";
+        l = "The online server keeps only so many rooms open for one internet connection at once.";
     }
     if (line)
         *line = l;
     return title;
+}
+
+int gdl_net_no_room(void)
+{
+    return refused == REFUSED_NO_ROOM;
 }
 
 /* The sim settings (net_sim.h): this console's, and the session's (the
@@ -592,7 +659,7 @@ static void resume_load_local(void)
     if (!room_key)
         return;
     if (!dir || !*dir)
-        dir = pref = SDL_GetPrefPath("gdl-port", "gdl");
+        dir = pref = gdl_pref_path();
     if (!dir)
         return;
     n = snprintf(path, sizeof path, "%s/rejoin-%016llx.dat", dir, (unsigned long long)room_key);
@@ -668,6 +735,7 @@ static uint64_t promote_us;
 #define S_FLAG_PUBLIC 1
 #define S_FLAG_LOCKED 2
 #define S_FLAG_IN_GAME 4
+#define S_FLAG_TAKES_NEW 8 /* a game of this build takes newcomers after its host changed too */
 #define S_ENTRY 16 /* a TRooms entry: code, players, max, flags, difficulty, multiplayer, name (5) */
 /* TList's want byte S_WANT_PING asks for TRoomsPing: each entry then the
  * host's round trip to the server (16 bits, ms, 0 unknown). A server from
@@ -856,7 +924,14 @@ static int open_socket(uint16_t port)
 #ifdef _WIN32
     {
         u_long nb = 1;
+        DWORD got = 0;
+        BOOL off = FALSE;
         ioctlsocket(sock, FIONBIO, &nb);
+        /* A datagram to a port nothing listens on (a console that closed, a
+         * punch) comes back as an ICMP error, which only Windows gives an
+         * unconnected socket: the next recvfrom fails, and recv_one takes
+         * that for an empty socket with the others' packets behind it. */
+        WSAIoctl(sock, SIO_UDP_CONNRESET, &off, sizeof(off), NULL, 0, &got, NULL, NULL);
     }
 #else
     fcntl(sock, F_SETFL, fcntl(sock, F_GETFL, 0) | O_NONBLOCK);
@@ -928,12 +1003,34 @@ static void send_to(const struct sockaddr_in *to, const Buf *o)
     send_raw(to, o->b, o->n);
 }
 
+/* Online, to a joiner in the lobby: the game under way has a host that took
+ * the place over (docs/online.md, "Host migration"). It plays on with its
+ * own port, not 0 as in a lobby, and in a game the ports are the places as
+ * they are: from its first packet on they are here too. 1 when h is that. */
+static int host_plays_as(const NetHeader *h)
+{
+    unsigned k = host_place;
+
+    if (mode != 2 || active || my_peer != NETW_NO_PEER || !k || h->peer != k || (h->key != room_key && h->key != 0))
+        return 0;
+    host_place = 0;
+    host_port = k;
+    links[k] = links[0];
+    memset(&links[0], 0, sizeof(links[0]));
+    stand_in(&host_addr, k);
+    say("the game under way has player %u as its host", k + 1);
+    return 1;
+}
+
 /* Waits up to `us` for a datagram. 1: one of this protocol's, its header
  * in *h, *in at what follows; -1: another protocol's (h->proto, h->type);
  * -2: not ours; 0: nothing came. */
 /* The last time the socket was seen empty, and how long the last datagram
  * read may have waited in it (for the lobby's round trips). */
 static uint64_t empty_us, hold_us;
+/* The most datagrams a pass reads before the rest of its work (its sends,
+ * the timeouts, the window): a flood of them can't hold it up. */
+#define READ_MAX 1000
 
 static int recv_one(Buf *in, NetHeader *h, struct sockaddr_in *from, uint64_t us)
 {
@@ -996,6 +1093,8 @@ static int recv_one(Buf *in, NetHeader *h, struct sockaddr_in *from, uint64_t us
             }
             if (netw_parse(in, raw, (size_t)n, h) != 1)
                 return -2;
+            if (k == 0 && host_plays_as(h))
+                k = (int)host_port;
             /* A joiner's hello (before the welcome) has no key or port
              * yet; the session code checks them from there on. */
             if ((h->key != room_key && h->key != 0) || (h->peer != (unsigned)k && h->peer != NETW_NO_PEER))
@@ -1014,8 +1113,14 @@ static int recv_one(Buf *in, NetHeader *h, struct sockaddr_in *from, uint64_t us
         if (n < NETW_RELAY_PREFIX || raw[0] != 'R' || room_state != 1 ||
             (unsigned)(raw[1] | raw[2] << 8) != room_handle || raw[3] >= PORTS)
             return -2;
-        stand_in(from, swap_place(raw[3]));
         r = netw_parse(in, raw + NETW_RELAY_PREFIX, (size_t)n - NETW_RELAY_PREFIX, h);
+        if (r == 1 && raw[3] == host_place)
+            host_plays_as(h);
+        /* As straight from another console: nobody speaks for another
+         * player. The server says who sent it. */
+        if (r == 1 && h->peer != swap_place(raw[3]) && h->peer != NETW_NO_PEER)
+            return -2;
+        stand_in(from, swap_place(raw[3]));
         return r == 1 ? 1 : r < 0 ? -1 : -2;
     }
     r = netw_parse(in, raw, (size_t)n, h);
@@ -1084,6 +1189,16 @@ static const char *setting(const char *env, const char *def)
 {
     const char *v = gdl_setting(env);
     return v && *v ? v : def;
+}
+
+/* What the run before left for its room (rejoin_handoff): this process's
+ * first lobby as a host only. The player may leave that lobby, which closes
+ * the room, and host again from the menu: a new room, with nothing of the
+ * old one's settings, places or removed players. */
+static unsigned host_lobbies; /* so far, this one included */
+static const char *room_setting(const char *env)
+{
+    return host_lobbies > 1 ? "" : setting(env, "");
 }
 
 /* Online: the server -------------------------------------------------------- */
@@ -1217,7 +1332,8 @@ static void server_send(unsigned type, const unsigned char *payload, size_t n, s
     memcpy(b, "GDLS", 4);
     b[4] = (unsigned char)srv_ver;
     b[5] = (unsigned char)type;
-    memcpy(b + 6, payload, n);
+    if (n)
+        memcpy(b + 6, payload, n);
     if (pad_to > len && pad_to <= sizeof(b)) {
         memset(b + len, 0, pad_to - len);
         len = pad_to;
@@ -1416,6 +1532,7 @@ static void online_control(const unsigned char *p, size_t n)
         room_set = lobby.room;
         room_in_game = 1;
         room_resend();
+        late_out_places();
         return;
     case S_SETTINGS:
         room_echo = 1;
@@ -1644,7 +1761,7 @@ static void wake_check(void)
     last_keepalive_us = 0;
     online_keepalive(1);
     for (int k = 0; k < PORTS; k++) {
-        int in = mode == 1 ? (k > 0 && peers[k].used && !peers[k].dropped) : k == 0;
+        int in = mode == 1 ? (peers[k].used && !peers[k].dropped) : k == (int)host_port;
         if (in) {
             links[k].reintro_us = 0;
             online_reintro(k);
@@ -1737,7 +1854,8 @@ static void punch_tick(void)
  * unknown code. */
 static int room_ask(int more)
 {
-    uint64_t start = now_us(), last = 0;
+    uint64_t start = now_us(), last = 0, wait = 500000u;
+    int back = mode == 2 && atoi(setting("GDL_NET_BACK", "0")) != 0;
     unsigned char b[6 + 1 + 128 + 6 + 8];
     size_t n = 0, bl = strlen(GDL_NET_BUILD), cookie_at;
 
@@ -1794,9 +1912,10 @@ static int room_ask(int more)
         }
         if (t - start > 10000000u) {
             say("the server %s doesn't answer", srv_list[srv_at]);
+            refuse(REFUSED_NO_ANSWER);
             return -1;
         }
-        if (t - last > 500000u || cookie_new) {
+        if ((int64_t)(t - last) > 500000 || cookie_new) {
             for (int i = 0; i < 8; i++)
                 b[cookie_at + i] = (unsigned char)(server_cookie >> (8 * i));
             cookie_new = 0;
@@ -1808,6 +1927,16 @@ static int room_ask(int more)
             room_state = -2;
             return 1;
         }
+        /* Back from a regroup, sooner than the host's word that its
+         * players left the room (rejoin_handoff): it only looks full.
+         * Asked again after 0.5, 1, 2 and 4 s. */
+        if (room_state < 0 && room_error == 1 && back && wait <= 4000000u) {
+            say("the room still has its players from before; asking again in %.1f s", wait / 1e6);
+            room_state = 0;
+            start = now_us();
+            last = start + wait - 500000u;
+            wait *= 2;
+        }
     }
     if (room_state < 0) {
         say("the server: %s", server_error(room_error));
@@ -1817,6 +1946,12 @@ static int room_ask(int more)
             refuse(REFUSED_BUILD);
         else if (room_error == 1)
             refuse(REFUSED_FULL);
+        else if (room_error == 2)
+            refuse(REFUSED_NO_ROOM);
+        else if (room_error == 4)
+            refuse(REFUSED_SLOW_DOWN);
+        else if (room_error == 6)
+            refuse(REFUSED_ROOMS);
         else if (room_error == 8)
             refuse(REFUSED_BUSY);
         else if (room_error == 9)
@@ -1840,18 +1975,24 @@ static int room_ask(int more)
  * next too. The server that gave the room is remembered for next time. */
 static int online_room_get(void)
 {
-    int r;
+    int r, unknown = 0;
 
     for (;;) {
         int more = srv_at + 1 < srv_n;
         r = room_ask(more);
         if (r != ROOM_NO_ANSWER && r != ROOM_UNKNOWN)
             break;
+        unknown |= r == ROOM_UNKNOWN;
         if (servers_next(srv_at + 1, 1) < 0) {
             r = -1; /* none left: room_ask said why */
+            refuse(REFUSED_NO_ANSWER);
             break;
         }
     }
+    /* One server's "no such room" tells the player more than another's
+     * silence. */
+    if (r == -1 && unknown && refused == REFUSED_NO_ANSWER)
+        refuse(REFUSED_NO_ROOM);
     if (r == 0)
         servers_remember();
     return r;
@@ -1860,6 +2001,11 @@ static int online_room_get(void)
 const char *gdl_net_room_code(void)
 {
     return room_code;
+}
+
+const char *gdl_net_note(void)
+{
+    return lobby.note;
 }
 
 int gdl_net_configured(void)
@@ -1906,7 +2052,9 @@ static int make_blob(void)
             nrecs[i] = peers[i].chars_done ? peers[i].nchars : 0;
         }
     have_prefs = gdl_store_own_prefs(prefs);
-    if (!blob && !(blob = (unsigned char *)malloc(GDL_STORE_MAX)))
+    /* One of its own: a set that came from a host is only as long as it was. */
+    free(blob);
+    if (!(blob = (unsigned char *)malloc(GDL_STORE_MAX)))
         return -1;
     blob_len = (uint32_t)gdl_store_assign(blob, have_prefs ? prefs : NULL, seats, recs, nrecs);
     blob_chunks = (blob_len + CHUNK - 1) / CHUNK;
@@ -2025,6 +2173,17 @@ static int unpack_blob(void)
 
 /* The frame loop ------------------------------------------------------------ */
 
+/* The window's events, and with them the pads and keys. The lobby reads
+ * them on every pass, so that a quick tap of a button is seen. */
+static void read_events(void)
+{
+    if (!gdl_platform_poll()) {
+        say("window closed");
+        exit(0);
+    }
+}
+
+/* The same at most 20 times a second, for a frame that waits. */
 static void pump_events(void)
 {
     static uint64_t last;
@@ -2032,10 +2191,7 @@ static void pump_events(void)
     if (t - last < 50000u)
         return;
     last = t;
-    if (!gdl_platform_poll()) {
-        say("window closed");
-        exit(0);
-    }
+    read_events();
 }
 
 /* What a frame that waits says on screen, from STALL_US on, a few times a
@@ -2076,6 +2232,8 @@ static const char *bye_reason(unsigned why)
     return "no reason given";
 }
 
+static const struct sockaddr_in *late_joining(void);
+
 static void send_bye(unsigned why)
 {
     Buf o;
@@ -2090,9 +2248,12 @@ static void send_bye(unsigned why)
         if (r)
             SDL_Delay(4);
         if (mode == 1) {
+            const struct sockaddr_in *joining = late_joining();
             for (int i = 0; i < PORTS; i++)
                 if (peers[i].used && !peers[i].dropped)
                     send_to(&peers[i].addr, &o);
+            if (joining)
+                send_to(joining, &o);
         } else {
             send_to(&host_addr, &o);
         }
@@ -2185,6 +2346,7 @@ static void copy_heard(unsigned serial, uint32_t at, unsigned targets);
 static int copy_host_packet(int i, Buf *in, const NetHeader *h);
 static int copy_join_packet(Buf *in, const NetHeader *h);
 static void regroup(const char *why);
+static void regroup_join(void);
 
 /* rollback.c: the resync asked for is done (ok 0: no checkpoint to go back to). */
 void gdl_net_resync_result(int ok)
@@ -2230,6 +2392,32 @@ static struct {
 } cu;
 static void join_end(int code, const char *title, const char *line);
 static void join_send(void);
+static void late_seats_in(void);
+
+/* Joining again (below, "Joining again"): the host went while this console
+ * was joining a game under way. */
+#define JOIN_AGAIN 2             /* join_lobby's answer */
+#define AGAIN_SILENT_US 5000000u /* the host silent this long: the others have a new one (MIG_SILENT_US, then the choosing) */
+#define AGAIN_FOR_US 60000000u   /* the new host is looked for this long */
+#define AGAIN_ANSWER_US 3000000u /* a hello not answered in this long: asked afresh */
+#define AGAIN_MIG_US 5000000u    /* a player for less than AGAIN_NEW frames: no new host took it over in this long */
+#define AGAIN_NEW 60u
+#define AGAIN_MAX 3u             /* ... and this many times, one join after another */
+static struct {
+    unsigned n;        /* this join follows n stopped ones */
+    int going;         /* the game was under way when this console came (T_WELCOME) */
+    uint64_t until_us;
+    unsigned waits;    /* the pauses so far */
+    int member;        /* online, after starting again: its place in the room, to take over */
+    uint16_t handle;
+    uint64_t room_key;
+    unsigned place;
+    struct sockaddr_in at[PORTS]; /* a LAN: where the players in the game are, one of them the host now */
+    int at_n;
+} again;
+static int again_can(int others);
+static void again_restart(const char *why);
+static int again_bye(unsigned why);
 
 static void log_finals(void)
 {
@@ -2312,6 +2500,8 @@ static void cu_send_ack(void)
     cu.ack_due = 0;
 }
 
+static void join_roster(Buf *in);
+
 static void cu_packet(Buf *in, const NetHeader *h)
 {
     if (h->key != key || h->peer != host_port)
@@ -2350,7 +2540,17 @@ static void cu_packet(Buf *in, const NetHeader *h)
             cu.j = j;
             cu.go_delay = d;
         }
+    } else if (h->type == T_ROSTER) {
+        join_roster(in);
     } else if (h->type == T_BYE) {
+        unsigned why = g8(in);
+        say("the host stopped this console's join: %s", bye_reason(why));
+        if (why == NETW_BYE_REGROUP)
+            regroup_join();
+        if (again_bye(why) && again_can(1))
+            again_restart(bye_reason(why));
+        if (again_bye(why))
+            join_end(0, "The host ended the game", "The session is over on every console.");
         join_end(3, "Couldn't join the game", "The host stopped this console's join.");
     }
 }
@@ -2365,7 +2565,7 @@ static void cu_pump(uint64_t wait)
     int r;
     uint64_t t;
 
-    while ((r = recv_one(&in, &h, &from, 0)) != 0)
+    for (int k = 0; k < READ_MAX && (r = recv_one(&in, &h, &from, 0)) != 0; k++)
         if (r == 1)
             cu_packet(&in, &h);
     if (wait && recv_one(&in, &h, &from, wait) == 1)
@@ -2375,6 +2575,8 @@ static void cu_pump(uint64_t wait)
     t = now_us();
     if ((cu.ack_due && t - cu.ack_us > 4000u) || t - cu.ack_us > 100000u)
         cu_send_ack();
+    if (t - host_heard_us > AGAIN_SILENT_US && again_can(t - host_heard_us > timeout_us ? 1 : 2))
+        again_restart("is silent");
     if (t - host_heard_us > timeout_us)
         join_end(3, "Connection lost", "Nothing came from the host while this console joined.");
 }
@@ -2405,6 +2607,7 @@ static void cu_switch(uint32_t n)
     gdl_net_catching_up = 0;
     delay = cu.go_delay;
     host_acked = cu.j - 1;
+    final_us = now_us(); /* the frames so far came from the log */
     input_through = n + delay - 1; /* below cu.j: the host chose it past every frame played here */
     cu.fast = 1;
     say("joining the game: this console's pads count from frame %u (it is at frame %u, final %u, in %.1f s, "
@@ -2447,6 +2650,7 @@ static void catchup_frame(uint32_t n)
         cu.wait_us += now_us() - t0;
         cu_pump(0);
         log_finals();
+        late_seats_in();
         if (gdl_net_notice_hook && now_us() - cu.note_us > 250000u) {
             char line[96];
             uint32_t of = cu.host_final > n ? cu.host_final : n;
@@ -2729,17 +2933,23 @@ static void mesh_begin(void)
     }
 }
 
-/* At the session's end, with the packet sizes. */
-static void mesh_say(void)
+/* How player k + 1's own pads came, when this console heard any. */
+static void mesh_say_one(int k)
 {
-    for (int k = 1; k < PORTS; k++) {
-        Mate *m = &mates[k];
-        if (!m->packets)
-            continue;
+    const Mate *m = &mates[k];
+
+    if (m->packets)
         say("mesh: player %d: %u packets heard, round trip %d ms; its pads came before the merged pads for %u "
             "frames (%u the same)",
             k + 1, (unsigned)m->packets, m->rtt_ms, (unsigned)m->early, (unsigned)m->same);
-    }
+}
+
+/* At the session's end, with the packet sizes. A player who left before it
+ * was said then (late_seat_out). */
+static void mesh_say(void)
+{
+    for (int k = 1; k < PORTS; k++)
+        mesh_say_one(k);
 }
 
 /* Rollback (src/game/rollback.c, docs/rollback.md). gdl_net_run_ahead:
@@ -2983,7 +3193,7 @@ static void host_check_hashes(void)
              * joiner last matched. */
             int all = 1;
             uint32_t from = UINT32_MAX;
-            for (int j = 1; j < PORTS; j++)
+            for (int j = 0; j < PORTS; j++)
                 if (peers[j].used && !peers[j].dropped) {
                     all &= peers[j].differs;
                     if (peers[j].last_match < from)
@@ -2996,7 +3206,7 @@ static void host_check_hashes(void)
                     i + 1, (unsigned)from);
                 gdl_net_resync_from = from;
                 gdl_net_resync_want = 1;
-                for (int j = 1; j < PORTS; j++)
+                for (int j = 0; j < PORTS; j++)
                     if (peers[j].used && !peers[j].dropped) {
                         Peer *q = &peers[j];
                         q->rs_state = RS_DONE;
@@ -3019,13 +3229,13 @@ static void host_resync_tick(uint32_t n)
 {
     if (host_rs_failed) {
         host_rs_failed = 0;
-        for (int i = 1; i < PORTS; i++)
+        for (int i = 0; i < PORTS; i++)
             if (peers[i].used && !peers[i].dropped && peers[i].rs_state != RS_NONE) {
                 peers[i].rs_state = RS_NONE;
                 tell_desync(peers[i].rs_from + HASH_EVERY, i, 0, 0);
             }
     }
-    for (int i = 1; i < PORTS; i++) {
+    for (int i = 0; i < PORTS; i++) {
         Peer *p = &peers[i];
         if (!p->used || p->dropped || p->rs_state == RS_NONE || n <= p->rs_deadline + HASH_EVERY * 2)
             continue;
@@ -3086,29 +3296,72 @@ static void host_other(const NetHeader *h, const struct sockaddr_in *from)
 /* A joiner the host dropped (at the timeout) is still sending: its link
  * came back too late. Say so, once a second, so it goes back to its start
  * screen at once instead of waiting out its own timeout. */
-static void tell_dropped(Peer *p)
+static void tell_dropped(const struct sockaddr_in *to)
 {
     static uint64_t last;
     Buf o;
 
-    if (p->addr.sin_family == 0 || now_us() - last < 1000000u)
+    if (to->sin_family == 0 || now_us() - last < 1000000u)
         return;
     last = now_us();
     header(&o, T_BYE);
     p8(&o, NETW_BYE_DROPPED);
-    send_to(&p->addr, &o);
+    send_to(to, &o);
 }
+
+/* Player i is on the way out: it lost the connection, or left. */
+static void went(int i, int lost)
+{
+    went_known |= 1u << i;
+    went_lost = lost ? went_lost | 1u << i : went_lost & ~(1u << i);
+}
+
+/* The next final frame's players against the last one's: the game layer
+ * hears who left and who came (gdl_net_player_hook), not of this console's
+ * own player. */
+static void presence(unsigned was, unsigned now)
+{
+    uint64_t t = now_us();
+
+    for (int i = 0; i < PORTS; i++) {
+        unsigned b = 1u << i;
+        int lost;
+        if (!((was ^ now) & b))
+            continue;
+        lost = went_known & b ? (went_lost & b) != 0
+                              : netwho_lost(t - final_us, mesh_with(i) ? t - mig.heard_us[i] : UINT64_MAX);
+        went_known &= ~b;
+        if (i != local_port && gdl_net_player_hook)
+            gdl_net_player_hook(i, now & b ? GDL_NET_JOINED : lost ? GDL_NET_LOST : GDL_NET_LEFT);
+    }
+}
+/* A LAN: where the last player who left each seat, or dropped out of it,
+ * sent from. Another console may have the seat since (late_seat_open), and
+ * a packet is known by its seat and the key: the old one's, back after a
+ * cut, isn't the new one's from another address. */
+static struct sockaddr_in out_addr[PORTS];
 
 static void host_drop(int i, const char *why)
 {
     Peer *p = &peers[i];
     p->dropped = 1;
     p->drop_frame = final_through + 1;
+    out_addr[i] = p->addr;
     say("player %d %s (from frame %u on)", i + 1, why, (unsigned)p->drop_frame);
+    /* It can't be the host any more (Best connection hosts): a handover to
+     * it would be waited for without an end, the game standing still. */
+    if (hand.cand == i)
+        hand.cand = -1;
+    if (hand.on && hand.to == i) {
+        hand.on = 0;
+        hand.to = -1;
+        say("the handover to player %d is off; this console stays the host", i + 1);
+    }
     rejoin_drop(i, 0);
 }
 
 /* One packet on the host, in a session. */
+static int mig_newcomer(Buf *in, const NetHeader *h, const struct sockaddr_in *from);
 static void host_replaced(int i);
 static void host_to_joiner(int i, Buf *in);
 static void join_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *from);
@@ -3133,11 +3386,17 @@ static int merged_newer_term(const Buf *in)
 
 static void host_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *from)
 {
-    int i = peer_of(h, from);
+    int i;
     Peer *p;
 
+    if (!online && h->key == key && h->peer < PORTS && peers[h->peer].used && !peers[h->peer].dropped &&
+        same_addr(from, &out_addr[h->peer]) && !same_addr(from, &peers[h->peer].addr)) {
+        tell_dropped(from);
+        return;
+    }
+    i = peer_of(h, from);
     if (i < 0) {
-        if (!late_packet(in, h, from))
+        if (!mig_newcomer(in, h, from) && !late_packet(in, h, from))
             rejoin_refuse(h, from);
         return;
     }
@@ -3165,7 +3424,7 @@ static void host_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *f
             return;
         if (h->type == T_BYE && in->left && in->r[0] == NETW_BYE_DROPPED)
             host_replaced(i);
-        tell_dropped(p);
+        tell_dropped(&p->addr);
         return;
     }
     p->heard_us = now_us();
@@ -3180,6 +3439,7 @@ static void host_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *f
         char what[96];
         snprintf(what, sizeof(what), "left: %s", bye_reason(why));
         resume_until[i] = 0; /* a player who left can't reclaim the seat */
+        went(i, 0);
         host_drop(i, what);
         return;
     }
@@ -3278,7 +3538,9 @@ static int host_finalize(void)
                 m->mask |= (uint8_t)(1u << i);
                 m->pad[i] = peers[i].in[f & (RING - 1)];
             }
+        presence(slot(final_through)->mask, m->mask);
         final_through = f;
+        final_us = now_us();
         any = 1;
     }
     return any;
@@ -3444,7 +3706,7 @@ static void repick_check(uint32_t n)
     /* A raise already on its way, a takeover or a hand-over: wait. */
     if (raise_to > delay || mig.on || hand.on)
         return;
-    for (int i = 1; i < PORTS; i++) {
+    for (int i = 0; i < PORTS; i++) {
         uint32_t q;
         if (!peers[i].used || peers[i].dropped)
             continue;
@@ -3524,6 +3786,8 @@ static void stats_end(void)
         fflush(wait_log);
     snprintf(path, sizeof(path), "%s/netplay-stats.txt", report_dir[0] ? report_dir : ".");
     f = fopen(path, "a");
+    if (f)
+        fseek(f, 0, SEEK_END); /* MSVC's append starts at 0 until a write */
     if (f && ftell(f) > 256 * 1024) { /* a line a session: keep it small */
         fclose(f);
         f = fopen(path, "w");
@@ -3538,6 +3802,75 @@ static void stats_end(void)
 
 static void mig_host_tick(void);
 static void best_tick(uint32_t n);
+
+/* The host, every pass of a frame's wait and of rollback's barrier
+ * (gdl_net_wait_final): the joiners gone quiet. 1 if one was dropped: look
+ * again at what can be final before saying who the wait is for, as it may
+ * have been for that one alone. */
+static int host_lost_check(uint32_t n, uint64_t t)
+{
+    int dropped = 0;
+
+    for (int i = 0; i < PORTS; i++) {
+        Peer *p = &peers[i];
+        if (!p->used || p->dropped)
+            continue;
+        /* Lost: the host keeps sending (the link may come back, from
+         * another address too), online asks the server to introduce
+         * both sides again (a fresh punch, else the relay), and drops
+         * it only at the timeout. Lockstep holds everyone meanwhile. */
+        if (!p->lost && t - p->heard_us > (p->have_through > delay ? LOST_US : START_GRACE_US)) {
+            p->lost = 1;
+            say("player %d: nothing heard for %u s at frame %u; the link is lost (dropped after %u s)", i + 1,
+                (unsigned)(LOST_US / 1000000u), (unsigned)n, (unsigned)(timeout_us / 1000000u));
+        }
+        if (p->lost)
+            online_reintro(i);
+        if (t - p->heard_us > timeout_us) {
+            char what[96];
+            snprintf(what, sizeof(what), "dropped: nothing heard for %u s", (unsigned)(timeout_us / 1000000u));
+            if (online && gdl_resume_present(resume_token[i]))
+                resume_until[i] = t + RESUME_FOR_US;
+            went(i, 1);
+            host_drop(i, what);
+            dropped = 1;
+        }
+    }
+    return dropped;
+}
+
+/* Who the host's frame n waits for, after "Waiting for ": "player 3" or
+ * "players 3, 4". "another player" when every pad is here (one just coming
+ * in). */
+static void host_waits_for(char *out, size_t cap, uint32_t n)
+{
+    unsigned in = 0, late = 0;
+
+    for (int i = 0; i < PORTS; i++)
+        if (peers[i].used && !peers[i].dropped) {
+            in |= 1u << i;
+            if (peers[i].have_through < n)
+                late |= 1u << i;
+        }
+    netwho_waiting(out, cap, 1, in | 1u << local_port, late);
+}
+
+/* The host's notice, waiting for who. */
+static void host_notice(uint64_t waited, const char *who, uint32_t n)
+{
+    char shown[64], line[96];
+    int lost = 0;
+
+    for (int i = 0; i < PORTS; i++)
+        if (peers[i].used && !peers[i].dropped && peers[i].have_through < n)
+            lost |= peers[i].lost;
+    snprintf(shown, sizeof(shown), "Waiting for %s", who);
+    line[0] = 0;
+    if (lost)
+        snprintf(line, sizeof(line), "The connection was lost; it drops out after %u s.",
+                 (unsigned)(timeout_us / 1000000u));
+    notice(waited, shown, line);
+}
 
 static void host_frame(uint32_t n)
 {
@@ -3565,7 +3898,7 @@ static void host_frame(uint32_t n)
         NetHeader h;
         struct sockaddr_in from;
         int r;
-        while ((r = recv_one(&in, &h, &from, 0)) != 0)
+        for (int k = 0; k < READ_MAX && (r = recv_one(&in, &h, &from, 0)) != 0; k++)
             if (r == 1)
                 host_packet(&in, &h, &from);
             else if (r == -1)
@@ -3582,7 +3915,7 @@ static void host_frame(uint32_t n)
         uint64_t t = now_us();
         int progress, r;
 
-        while ((r = recv_one(&in, &h, &from, 0)) != 0)
+        for (int k = 0; k < READ_MAX && (r = recv_one(&in, &h, &from, 0)) != 0; k++)
             if (r == 1)
                 host_packet(&in, &h, &from);
             else if (r == -1)
@@ -3609,29 +3942,8 @@ static void host_frame(uint32_t n)
             if (due)
                 last_send_us = t;
         }
-        for (int i = 0; i < PORTS; i++) {
-            Peer *p = &peers[i];
-            if (!p->used || p->dropped)
-                continue;
-            /* Lost: the host keeps sending (the link may come back, from
-             * another address too), online asks the server to introduce
-             * both sides again (a fresh punch, else the relay), and drops
-             * it only at the timeout. Lockstep holds everyone meanwhile. */
-            if (!p->lost && t - p->heard_us > (p->have_through > delay ? LOST_US : START_GRACE_US)) {
-                p->lost = 1;
-                say("player %d: nothing heard for %u s at frame %u; the link is lost (dropped after %u s)", i + 1,
-                    (unsigned)(LOST_US / 1000000u), (unsigned)n, (unsigned)(timeout_us / 1000000u));
-            }
-            if (p->lost)
-                online_reintro(i);
-            if (t - p->heard_us > timeout_us) {
-                char what[96];
-                snprintf(what, sizeof(what), "dropped: nothing heard for %u s", (unsigned)(timeout_us / 1000000u));
-                if (online && gdl_resume_present(resume_token[i]))
-                    resume_until[i] = t + RESUME_FOR_US;
-                host_drop(i, what);
-            }
-        }
+        if (host_lost_check(n, t))
+            continue;
         if (final_through + (uint32_t)gdl_net_run_ahead >= n && !have)
             have = t;
         if (final_through + (uint32_t)gdl_net_run_ahead >= n && t >= deadline_us) {
@@ -3643,29 +3955,15 @@ static void host_frame(uint32_t n)
             break;
         }
         if (final_through < n) {
-            char text[64], line[96];
-            int k = 0, lost = 0;
+            char text[64];
             if (!waited_from)
                 waited_from = t;
-            text[0] = 0;
-            for (int i = 0; i < PORTS; i++)
-                if (peers[i].used && !peers[i].dropped && peers[i].have_through < n) {
-                    snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s%d", k++ ? ", " : "", i + 1);
-                    lost |= peers[i].lost;
-                }
+            host_waits_for(text, sizeof(text), n);
             if (t - waited_from > 1000000u && t - told > 2000000u) {
-                say("frame %u: waiting for player %s", (unsigned)n, text);
+                say("frame %u: waiting for %s", (unsigned)n, text);
                 told = t;
             }
-            {
-                char shown[64];
-                snprintf(shown, sizeof(shown), "Waiting for player%s %s", k > 1 ? "s" : "", text);
-                line[0] = 0;
-                if (lost)
-                    snprintf(line, sizeof(line), "The connection was lost; it drops out after %u s.",
-                             (unsigned)(timeout_us / 1000000u));
-                notice(t - waited_from, shown, line);
-            }
+            host_notice(t - waited_from, text, n);
             if (t - waited_from > 100000u)
                 pump_events();
         }
@@ -3742,6 +4040,171 @@ static void join_end(int code, const char *title, const char *line)
     to_title(code, NULL);
 }
 
+/* Joining again (docs/netplay-joining.md, "The host stops while a newcomer
+ * is getting the game") ----------------------------------------------------------
+ *
+ * Only the host knows a console joining a game under way. When that host
+ * leaves or goes silent, the others play on with a new one (Host migration)
+ * that has never heard of this console, so it joins again through the new
+ * host, by itself. While it is still in the lobby's loop (join_lobby) it
+ * asks again at once. Once its game has started, the game starts again
+ * (to_title) with GDL_NET_REJOIN, which says how often it has done so and
+ * where to ask: on a LAN each player's address (any may be the host now),
+ * online its own place in the room, which it takes along. From then on what
+ * may still change ("the game has started", a room without a host, no
+ * answer) is waited out for AGAIN_FOR_US. */
+
+/* The players the game goes on with when its host is gone: as the host last
+ * told (T_ROSTER), or once this console plays, the last final frame's. */
+static int again_others(void)
+{
+    unsigned in = active && !cu.on ? slot(final_through)->mask & ~mig.gone : lobby.in_mask;
+    return (int)bits4(in & ~(1u << local_port) & ~(1u << host_port));
+}
+
+/* A player for less than AGAIN_NEW frames. */
+static int only_just_in(void)
+{
+    return cu.j && final_through < cu.j + AGAIN_NEW;
+}
+
+/* Whether there is a game to join again: `others` players or more left in
+ * it (a host that said goodbye leaves it to one; a silent one counts for
+ * the takeover's majority, so it needs two), and a way to reach them. */
+static int again_can(int others)
+{
+    int known = 0;
+
+    for (int k = 0; k < PORTS; k++)
+        known |= k != local_port && mates[k].known;
+    return again.n < AGAIN_MAX && again_others() >= others && (online ? room_state == 1 : known);
+}
+
+/* A host's goodbye after which the others may play on. */
+static int again_bye(unsigned why)
+{
+    return why == NETW_BYE_HANDOVER || why == NETW_BYE_HOST_ENDED || why == NETW_BYE_LOBBY;
+}
+
+/* A LAN: where the players are, the host this console came through too (it
+ * may be back). */
+static void again_places(void)
+{
+    again.at_n = 0;
+    for (int k = 0; k < PORTS && !online; k++)
+        if (k != local_port && mates[k].known)
+            again.at[again.at_n++] = mates[k].addr;
+    if (!online && again.at_n < PORTS)
+        again.at[again.at_n++] = host_addr;
+}
+
+static void again_restart(const char *why)
+{
+    static char next[400];
+    size_t n;
+
+    say("the host is gone while this console was joining (%s): starting again to join through the new one", why);
+    if (gdl_net_notice_hook)
+        gdl_net_notice_hook("The host left", "Joining the game again.");
+    send_bye(NETW_BYE_LEFT); /* heard, if the host is there after all */
+    again_places();
+    if (online) {
+        snprintf(next, sizeof(next), "join-online;GDL_NET_ROOM=%s;GDL_NET_REJOIN=%u:%u:%016llx:%u", room_code,
+                 again.n + 1, (unsigned)room_handle, (unsigned long long)room_key, room_peer);
+    } else {
+        n = (size_t)snprintf(next, sizeof(next), "join;GDL_NET_REJOIN=%u", again.n + 1);
+        for (int k = 0; k < again.at_n; k++) {
+            uint32_t ip = ntohl(again.at[k].sin_addr.s_addr);
+            n += (size_t)snprintf(next + n, sizeof(next) - n, ",%u.%u.%u.%u:%u", ip >> 24, (ip >> 16) & 255,
+                                  (ip >> 8) & 255, ip & 255, (unsigned)ntohs(again.at[k].sin_port));
+        }
+    }
+    stats_end();
+    say_sizes();
+    active = 0;
+    to_title(0, next);
+}
+
+/* The same in the lobby's loop, where nothing of the game has started. */
+static int again_lobby(const char *why)
+{
+    Buf o;
+
+    say("the host is gone while this console was joining (%s): joining again through the new one", why);
+    header(&o, T_BYE);
+    p8(&o, NETW_BYE_CANCEL);
+    send_to(&host_addr, &o);
+    again_places();
+    again.n++;
+    again.until_us = now_us() + AGAIN_FOR_US;
+    again.waits = 0;
+    return JOIN_AGAIN;
+}
+
+/* GDL_NET_REJOIN, for this process's first session only: the player may
+ * start others from the start screen. */
+static void again_read(void)
+{
+    static int used;
+    const char *s = used ? "" : setting("GDL_NET_REJOIN", "");
+    unsigned n = 0, handle = 0, place = 0;
+    unsigned long long k = 0;
+
+    used = 1;
+    memset(&again, 0, sizeof(again));
+    if (mode != 2 || sscanf(s, "%u", &n) != 1 || n < 1 || n > AGAIN_MAX)
+        return;
+    if (online && sscanf(s, "%u:%u:%llx:%u", &n, &handle, &k, &place) == 4 && k && handle <= 0xFFFF && place < PORTS) {
+        again.member = 1;
+        again.handle = (uint16_t)handle;
+        again.room_key = k;
+        again.place = place;
+    }
+    for (const char *a = strchr(s, ','); !online && a && again.at_n < PORTS; a = strchr(a + 1, ',')) {
+        char one[24];
+        snprintf(one, sizeof(one), "%.*s", (int)strcspn(a + 1, ","), a + 1);
+        if (parse_ip(one, &again.at[again.at_n], udp_port) == 0)
+            again.at_n++;
+    }
+    if (!online && !again.at_n)
+        return;
+    again.n = n;
+    again.until_us = now_us() + AGAIN_FOR_US;
+    say("joining the game again (time %u): its host left while this console was joining", n);
+}
+
+/* Between two tries, a pause, longer each time (the server takes ten joins
+ * a minute from an address). 0 to ask again, 1 when the player backs out,
+ * -1 when the time is up: refused then says what the last answer was. */
+static int again_wait(void)
+{
+    static const unsigned char secs[] = {1, 2, 3, 5, 8};
+    uint64_t start = now_us(), pause = secs[again.waits < sizeof(secs) ? again.waits : sizeof(secs) - 1] * 1000000u;
+
+    again.waits++;
+    if (start + pause >= again.until_us) {
+        say("couldn't join the game again in %u s", (unsigned)(AGAIN_FOR_US / 1000000u));
+        if (!refused)
+            refuse(REFUSED_LOST);
+        return -1;
+    }
+    refused = REFUSED_NONE;
+    lobby.stage = GDL_NET_JOINING;
+    while (now_us() - start < pause) {
+        if (lobby_events() == GDL_NET_CANCEL)
+            return 1;
+        SDL_Delay(5);
+    }
+    return 0;
+}
+
+/* The server's refusals that may pass while the game changes hosts: no
+ * answer, one ask too many, a room with no host yet (as a closed one). */
+static int again_room_error(void)
+{
+    return again.n && (room_state == 0 || room_error == 4 || room_error == 5 || room_error == S_ERR_LOCKED);
+}
+
 /* A frame final here already, merged again by the host (a resend): it must
  * be the same. A different one means two consoles merged it (the merged
  * history forked, as a handover once did): said once, with the frame. */
@@ -3764,6 +4227,10 @@ static void merged_check(uint32_t f, const Merged *m)
         "merged history forked", (unsigned)f, m->mask, have->mask);
 }
 
+/* A joiner: the seat of a player on the way in, a bit, from its characters
+ * (T_SEATRECS) to its first final frame. */
+static unsigned coming;
+
 /* Frame f's merged pads, when it is the next one: final here. */
 static void take_merged(uint32_t f, Merged *m)
 {
@@ -3776,10 +4243,13 @@ static void take_merged(uint32_t f, Merged *m)
     if (f != final_through + 1)
         return;
     was = slot(final_through)->mask;
+    presence(was, m->mask); /* before this frame is the last final one: it asks how long that took */
     m->frame = f;
     m->final = 1;
     *slot(f) = *m;
     final_through = f;
+    final_us = now_us();
+    coming &= ~(unsigned)m->mask;
     mesh_final(f, m);
     for (int i = 0; i < PORTS; i++)
         if ((was & ~m->mask) & (1u << i))
@@ -3791,6 +4261,7 @@ static void mig_start(const char *why);
 static void mig_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *from);
 static void mig_adopt(Buf *in, const NetHeader *h);
 static void mig_tick(void);
+static void seat_recv_new_host(void);
 
 /* Host migration (docs/netplay.md, "Host migration") ----------------------------
  *
@@ -3860,6 +4331,7 @@ static void mig_reset(void)
     mig.skip = 0;
     mig.silent = 0;
     mig.handoff_to = 0;
+    mig.answered = 0;
 }
 
 static void mig_send_all(unsigned what)
@@ -3871,6 +4343,10 @@ static void mig_send_all(unsigned what)
         if (k == local_port || !((left >> k) & 1) || !mig_addr(k, &a))
             continue;
         mig_head(&o, what);
+        /* Joining mid-game, not yet at its first frame: the others don't
+         * know of it, so its vote says when it plays (mig_newcomer). */
+        if (what == NETW_MIGRATE_VOTE && cu.j > final_through && !((slot(final_through)->mask >> local_port) & 1))
+            p32(&o, cu.j);
         send_to(&a, &o);
     }
 }
@@ -3959,6 +4435,7 @@ static void mig_become_host(int planned)
         if (i == (int)old || !answered) {
             p->dropped = 1;
             p->drop_frame = s;
+            went(i, i != (int)old || mig.silent);
             if (i != (int)old)
                 say("player %d didn't answer the claim: out from frame %u too", i + 1, (unsigned)s);
         }
@@ -3977,6 +4454,8 @@ static void mig_become_host(int planned)
     host_port = (unsigned)local_port;
     mode = 1;
     lobby.mode = 1;
+    if (!online && lobby.room_known)
+        room_set = lobby.room; /* for whoever joins later (online S_PROMOTE's answer does it) */
     mig_reset();
     if (!planned)
         mig.gone |= 1u << old;
@@ -3993,6 +4472,53 @@ static void mig_become_host(int planned)
     promote_begin();
 }
 
+/* The new host: a vote from a console the old host had given a first frame
+ * (T_LATEGO) still to come when it went. Only the two of them knew it, so it
+ * is in no merged frame yet and got no claim. It plays from that frame as it
+ * was told; it says its vote again until it hears this console's merged
+ * pads. 1 if the packet was such a vote. */
+static int mig_newcomer(Buf *in, const NetHeader *h, const struct sockaddr_in *from)
+{
+    unsigned k = h->peer, what, tt;
+    uint32_t ft, j;
+    Peer *p;
+
+    if (h->type != T_MIGRATE || h->key != key || mode != 1 || !term || k >= PORTS || (int)k == local_port)
+        return 0;
+    what = g8(in);
+    tt = g8(in);
+    g8(in);
+    ft = g32(in);
+    j = in->left >= 4 ? g32(in) : 0;
+    p = &peers[k];
+    if (in->bad || what != NETW_MIGRATE_VOTE || tt != term || p->used || ((mig.gone >> k) & 1) ||
+        ft > final_through || final_through - ft >= RING / 2 || j <= final_through || j - final_through >= RING / 2)
+        return 1;
+    memset(p, 0, sizeof(*p));
+    p->used = 1;
+    p->playing = 1;
+    p->chars_done = 1;
+    p->rollback = 1;
+    p->rollback_window = gdl_net_rollback_window;
+    p->addr = *from;
+    p->heard_us = p->in_us = now_us();
+    p->have_through = j - 1;
+    p->acked = ft;
+    p->join_frame = j;
+    say("player %u was joining when the host went: it plays from frame %u", k + 1, (unsigned)j);
+    return 1;
+}
+
+/* Whether another player voted that doesn't have this console's first frame
+ * yet: it wouldn't take it for its host. */
+static int mig_unknown_to(unsigned left)
+{
+    for (int k = 0; k < PORTS && cu.j; k++)
+        if (k != local_port && ((mig.votes & left) >> k & 1) && mig.vote_ft[k] < cu.j)
+            return 1;
+    return 0;
+}
+
 /* In the joiner's frame wait (and rollback's), every pass. */
 static void mig_tick(void)
 {
@@ -4001,10 +4527,16 @@ static void mig_tick(void)
 
     if (!mig_possible())
         return;
-    if (!mig.on && t - host_heard_us > (final_through > delay ? MIG_SILENT_US : START_GRACE_US))
+    if (!mig.on && t - host_heard_us > (final_through > delay ? MIG_SILENT_US : START_GRACE_US)) {
         mig_start("is silent");
+        t = now_us(); /* not before mig.since_us: the waits below count from there */
+    }
     if (!mig.on)
         return;
+    /* A console that only just joined: the others may not have its first
+     * frame, and then choose without it. */
+    if (only_just_in() && t - mig.since_us > AGAIN_MIG_US && again_can(mig.silent ? 2 : 1))
+        again_restart(mig.silent ? "is silent" : bye_reason(host_bye));
     left = mig_left();
     /* Votes are said again every MIG_EVERY_US while the host is gone
      * there: one not said lately was withdrawn (the host came back to that
@@ -4030,6 +4562,10 @@ static void mig_tick(void)
         for (int k = PORTS - 1; k >= 0; k--)
             if ((mig.votes & left & ~mig.skip) >> k & 1)
                 low = k;
+        if (low == local_port && mig_unknown_to(left)) {
+            mig.skip |= 1u << local_port;
+            return;
+        }
         if (low < 0)
             return;
         mig.cand = low;
@@ -4126,16 +4662,20 @@ static void mig_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *fr
     if (what == NETW_MIGRATE_VOTE || what == NETW_MIGRATE_CLAIM) {
         mig.votes |= 1u << k;
         mig.vote_us[k] = now_us();
+        mig.vote_ft[k] = ft;
     }
     if (what == NETW_MIGRATE_CLAIM) {
         if (!mig.on)
             return; /* the host is still here: no answer */
+        if (!((mig_left() >> k) & 1))
+            return; /* no player yet, as far as is final here: it can't be the host */
         if (mig.cand < 0 || k <= mig.cand) {
             if (mig.cand != k)
                 say("player %d claims the host's place (term %u)", k + 1, tt);
             mig.cand = k;
             mig.cand_us = now_us();
             mig_ack(k, ft + 1);
+            mig.answered = 1;
         }
         return;
     }
@@ -4144,6 +4684,10 @@ static void mig_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *fr
         uint32_t rf = g32(in), dsf = g32(in), first = g32(in);
         unsigned count = g8(in);
         if (in->bad)
+            return;
+        /* The takeover waits for the frames an answer names: none is
+         * further ahead than the log its sender keeps. */
+        if (ft > final_through && ft - final_through >= RING / 2)
             return;
         if (!((mig.acked >> k) & 1))
             say("player %d answered: its last final frame is %u", k + 1, (unsigned)ft);
@@ -4187,6 +4731,12 @@ static void mig_adopt(Buf *in, const NetHeader *h)
     /* A newer term (modulo 16: takeovers come one at a time). */
     if (peek.bad || ((tt - term) & 15u) == 0 || ((tt - term) & 15u) > 8)
         return;
+    /* After a handover the old host plays on: where it is, for the next
+     * takeover (no roster says where the first host is). */
+    if (!online && !mates[old].known) {
+        mates[old].addr = host_addr;
+        mates[old].known = 1;
+    }
     term += (tt - term) & 15u;
     host_port = k;
     if (online)
@@ -4199,6 +4749,7 @@ static void mig_adopt(Buf *in, const NetHeader *h)
     host_bye = 0;
     if (mig.on && mig.handoff_to != (int)k + 1) {
         mig.gone |= 1u << old;
+        went((int)old, mig.silent);
         say("player %u is the host now (term %u); player %u is out", k + 1, term, old + 1);
         snprintf(mig.said, sizeof(mig.said), "The host left. Player %u is the host now.", k + 1);
     } else {
@@ -4208,6 +4759,7 @@ static void mig_adopt(Buf *in, const NetHeader *h)
         snprintf(mig.said, sizeof(mig.said), "Player %u is the host now.", k + 1);
     }
     mig_reset();
+    seat_recv_new_host();
     mig.said_until_us = now_us() + MIG_SAY_US;
 }
 
@@ -4251,7 +4803,9 @@ static void promote_begin(void)
  * turns the old host into a joiner (host_to_joiner) and the others follow
  * it as after a takeover (mig_adopt). Online only to a joiner the host has
  * a direct path to: the server's PROMOTE takes the old host out of the room,
- * so its relayed links end. */
+ * so its relayed links end. Not while someone joins, up to their first
+ * final frame: the new host wouldn't know them. */
+static int late_busy(void);
 #define BEST_GAIN_US 20000u
 #define SESSION_PING_US 1000000u
 static uint32_t peer_p90(const Peer *p);
@@ -4346,7 +4900,8 @@ static void best_tick(uint32_t n)
  * anyway; a level started straight into play has no other). */
 static void best_try(uint32_t n, int lockstep)
 {
-    if (!active || !room_set.best_host || hand.on || hand.cand < 0 || hand.done_here || !lockstep ||
+    /* Not while a player is joining mid-game: only this host knows of it. */
+    if (!active || !room_set.best_host || hand.on || hand.cand < 0 || hand.done_here || !lockstep || late_busy() ||
         (int32_t)(n - hand.cand_since) < (int32_t)((uint64_t)hand.hold_s * 1000000u / FRAME_US))
         return;
     hand.on = 1;
@@ -4480,11 +5035,13 @@ static void mig_host_tick(void)
     if (srv_ver < 2) {
         say("the server speaks control version 1: it can't move the room's host; links through it end");
         promote_want = 0;
+        room_echo = 1; /* not this console's room: nothing to say about it */
         return;
     }
     if (++promote_tries > 20) {
         say("the server didn't answer the move of the room's host");
         promote_want = 0;
+        room_echo = 1;
         return;
     }
     promote_us = t;
@@ -4605,6 +5162,14 @@ static void join_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *f
         rt &= 15u;
         if (in->bad || tt != (term & 15u))
             return;
+        /* This console told a claimant its last final frame, and that one
+         * is the host from the next. The old host, back just now, may have
+         * merged more with its own pads in: taken here, this console would
+         * play those frames with other pads than the rest. A claim not said
+         * again for a second was called off (the claimant heard the host
+         * too): then the host is heard as before. */
+        if (mig.on && mig.answered && now_us() - mig.cand_us < MIG_VOTE_US)
+            return;
         host_lead = lead;
         if (rt > delay && rt <= 10) {
             raise_frame = (uint32_t)((int64_t)first + rel);
@@ -4655,7 +5220,7 @@ static void join_recv_all(void)
     NetHeader h;
     struct sockaddr_in from;
     int r;
-    while ((r = recv_one(&in, &h, &from, 0)) != 0)
+    for (int k = 0; k < READ_MAX && (r = recv_one(&in, &h, &from, 0)) != 0; k++)
         if (r == 1)
             join_packet(&in, &h, &from);
 }
@@ -4686,6 +5251,69 @@ static void join_sync(uint32_t n)
             avg_there / 256.0, avg_here / 256.0);
         sync_said = sync_us;
     }
+}
+
+/* A joiner's, the same: the host gone quiet. */
+static void join_lost_check(uint32_t n, uint64_t t)
+{
+    /* Until the host's first frame comes, it may still be loading:
+     * not lost yet (the timeout still holds). */
+    if (!host_lost && t - host_heard_us > (final_through > delay ? LOST_US : START_GRACE_US)) {
+        host_lost = 1;
+        say("nothing heard from the host for %u s at frame %u; the link is lost (the session ends after %u s)",
+            (unsigned)(LOST_US / 1000000u), (unsigned)n, (unsigned)(timeout_us / 1000000u));
+    }
+    if (host_lost && !mig.on)
+        online_reintro((int)host_port);
+    if (t - host_heard_us > timeout_us) {
+        char line[96];
+        if (only_just_in() && again_can(1))
+            again_restart("is silent");
+        snprintf(line, sizeof(line), "Nothing came from the host for %u seconds.",
+                 (unsigned)(timeout_us / 1000000u));
+        join_end(3, "Connection lost", line);
+    }
+}
+
+/* Who a joiner's frame waits for (net_who.h). A host that is heard, has
+ * this console's pads for the frame and still made none final for a while
+ * stands in its own frame's wait, for another player: while it waits it
+ * sends every few ms (host_send_paced), and while it loads or is slow it
+ * doesn't, or makes frames final. With nobody in who could be late, that is
+ * for a player on the way in, whose first pads everyone waits for. */
+static void join_waits_for(char *out, size_t n, uint64_t t)
+{
+    unsigned in = slot(final_through)->mask & ~(1u << local_port) & ~(1u << host_port), late = 0, told = 0;
+    int host_ok = !mig.on && !host_lost && t - host_heard_us < STALL_US && t - final_us >= STALL_US &&
+                  host_acked > final_through;
+
+    for (int k = 0; k < PORTS; k++)
+        if (mesh_with(k) && mig.heard_us[k] && mig.heard_us[k] + NETWHO_DIRECT_US >= final_us) {
+            told |= 1u << k;
+            if (mates[k].have_through <= final_through)
+                late |= 1u << k;
+        }
+    if (coming && !late) {
+        if (!(in & ~told))
+            late = coming;
+        in |= coming;
+    }
+    netwho_waiting(out, n, host_ok, in, late);
+}
+
+/* A joiner's notice, waiting for who. */
+static void join_notice(uint64_t waited, const char *who)
+{
+    char shown[48], line[96];
+
+    line[0] = 0;
+    snprintf(shown, sizeof(shown), "Waiting for %s", who);
+    if (host_lost)
+        snprintf(line, sizeof(line), "The connection was lost; the game ends after %u s.",
+                 (unsigned)(timeout_us / 1000000u));
+    if (mig.on)
+        snprintf(line, sizeof(line), "Choosing a new host among the players left.");
+    notice(waited, mig.on ? "The host left" : shown, line);
 }
 
 static void join_frame(uint32_t n)
@@ -4723,21 +5351,7 @@ static void join_frame(uint32_t n)
         t = now_us();
         mid_frame(t, 0);
         join_send_paced(t - last_send_us >= 8000u, t);
-        /* Until the host's first frame comes, it may still be loading:
-         * not lost yet (the timeout still holds). */
-        if (!host_lost && t - host_heard_us > (final_through > delay ? LOST_US : START_GRACE_US)) {
-            host_lost = 1;
-            say("nothing heard from the host for %u s at frame %u; the link is lost (the session ends after %u s)",
-                (unsigned)(LOST_US / 1000000u), (unsigned)n, (unsigned)(timeout_us / 1000000u));
-        }
-        if (host_lost && !mig.on)
-            online_reintro((int)host_port);
-        if (t - host_heard_us > timeout_us) {
-            char line[96];
-            snprintf(line, sizeof(line), "Nothing came from the host for %u seconds.",
-                     (unsigned)(timeout_us / 1000000u));
-            join_end(3, "Connection lost", line);
-        }
+        join_lost_check(n, t);
         if (final_through + (uint32_t)gdl_net_run_ahead >= n && !have)
             have = t;
         if (final_through + (uint32_t)gdl_net_run_ahead >= n && t >= deadline_us) {
@@ -4745,10 +5359,12 @@ static void join_frame(uint32_t n)
             break;
         }
         if (final_through < n) {
+            char who[32];
+            join_waits_for(who, sizeof(who), t);
             if (!waited_from)
                 waited_from = t;
             else if (t - waited_from > 1000000u && t - told > 2000000u) {
-                say("frame %u: waiting for the host", (unsigned)n);
+                say("frame %u: waiting for %s", (unsigned)n, who);
                 told = t;
             }
             if (host_bye == NETW_BYE_DESYNC && t - waited_from > 1000000u) {
@@ -4758,16 +5374,7 @@ static void join_frame(uint32_t n)
                 host_gone_stop = 1;
                 return;
             }
-            {
-                char line[96];
-                line[0] = 0;
-                if (host_lost)
-                    snprintf(line, sizeof(line), "The connection was lost; the game ends after %u s.",
-                             (unsigned)(timeout_us / 1000000u));
-                if (mig.on)
-                    snprintf(line, sizeof(line), "Choosing a new host among the players left.");
-                notice(t - waited_from, mig.on ? "The host left" : "Waiting for the host", line);
-            }
+            join_notice(t - waited_from, who);
             if (t - waited_from > 100000u)
                 pump_events();
         }
@@ -4973,13 +5580,18 @@ static void copy_ack(CopyOut *o, Buf *in, int type)
         o->next = next;
 }
 
+/* The longest digest a joiner sends (a game's is under 200 KB) and delta a
+ * host does (at most its whole image). */
+#define COPY_DIGEST_MAX (16u << 20)
+#define COPY_DELTA_MAX (256u << 20)
+
 /* A chunk in, acknowledged; 1 once the whole stream is here. */
 static int copy_take(CopyIn *c, Buf *in, int type, const struct sockaddr_in *to)
 {
     uint32_t len = g32(in), k = g32(in), at, l;
     uint64_t t = now_us();
 
-    if (in->bad || len > (256u << 20))
+    if (in->bad || len > (type == T_PAGEHASH ? COPY_DIGEST_MAX : COPY_DELTA_MAX))
         return 0;
     if (!c->known) {
         c->len = len;
@@ -5095,8 +5707,15 @@ static void copy_heard(unsigned serial, uint32_t at, unsigned targets)
 {
     uint32_t n = (uint32_t)gdl_clock_frame();
 
-    if (serial == cp.seen)
+    if (serial == cp.seen) {
+        /* The host may add consoles to a copy it has named already
+         * (copy_wanted). Every T_MERGED names them all, and the one with
+         * the copy point's pads was made after the last was added. */
+        if (targets & ~cp.targets & (1u << local_port))
+            say("the host copies its game to this console too at frame %u", (unsigned)at);
+        cp.targets |= targets;
         return;
+    }
     cp.seen = cp.serial = serial;
     cp.at = at;
     cp.targets = targets;
@@ -5211,9 +5830,8 @@ static void copy_host(uint32_t f, int settled)
         NetHeader h;
         struct sockaddr_in from;
         uint64_t t;
-        int r, first = 1;
-        while ((r = recv_one(&in, &h, &from, first ? 1000u : 0u)) != 0) {
-            first = 0;
+        int r;
+        for (int k = 0; k < READ_MAX && (r = recv_one(&in, &h, &from, k ? 0u : 1000u)) != 0; k++) {
             if (r == 1)
                 host_packet(&in, &h, &from);
             else if (r == -1)
@@ -5224,7 +5842,7 @@ static void copy_host(uint32_t f, int settled)
             host_send_paced(1, t, 0); /* the frames up to the point, and keepalives */
             merged_us = t;
         }
-        for (int i = 1; i < PORTS && ok; i++) {
+        for (int i = 0; i < PORTS && ok; i++) {
             Peer *p = &peers[i];
             if (!(left & (1u << i)))
                 continue;
@@ -5266,7 +5884,7 @@ static void copy_host(uint32_t f, int settled)
     for (int r = 0; r < 3; r++) {
         if (r)
             SDL_Delay(4);
-        for (int i = 1; i < PORTS; i++)
+        for (int i = 0; i < PORTS; i++)
             if (peers[i].used && !peers[i].dropped)
                 copy_done_send(&peers[i].addr, cp.serial, NETW_COPY_RESUME, 0);
     }
@@ -5306,9 +5924,8 @@ static int copy_join(uint32_t f, int settled)
         NetHeader h;
         struct sockaddr_in from;
         uint64_t t;
-        int r, first = 1;
-        while ((r = recv_one(&in, &h, &from, first ? 1000u : 0u)) != 0) {
-            first = 0;
+        int r;
+        for (int k = 0; k < READ_MAX && (r = recv_one(&in, &h, &from, k ? 0u : 1000u)) != 0; k++) {
             if (r == 1)
                 join_packet(&in, &h, &from); /* a regroup's bye leaves from in there */
         }
@@ -5341,6 +5958,8 @@ static int copy_join(uint32_t f, int settled)
             copy_done_send(&host_addr, cp.seen, result, newhash);
             done_us = t;
         }
+        if (t - host_heard_us > timeout_us)
+            join_lost_check(f, t); /* gone: it keeps every joiner posted while it copies */
         if (t - t0 > COPY_TIMEOUT_US + 10000000u)
             join_end(3, "Connection lost", "The host didn't finish putting the games back together.");
         copy_note(t, here ? "The host's game is coming to this console." : "The host's game goes to another console.");
@@ -5377,7 +5996,6 @@ int gdl_net_copy_point(uint32_t f, int settled)
  * pick: everyone keeps their own last save). */
 static void regroup(const char *why)
 {
-    static char next[160];
     char path[1200];
 
     desync_write((uint32_t)gdl_clock_frame(), 0, path, sizeof path);
@@ -5388,10 +6006,19 @@ static void regroup(const char *why)
     if (mode == 1) {
         send_bye(NETW_BYE_REGROUP);
         active = 0;
-        to_title(0, rejoin_handoff());
+        to_title(0, rejoin_handoff(1));
     }
+    regroup_join();
+}
+
+/* A joiner: to the host's lobby, which it finds again where it was. */
+static void regroup_join(void)
+{
+    static char next[160];
+
     if (online) {
-        snprintf(next, sizeof(next), "join-online;GDL_NET_ROOM=%s", room_code);
+        online_leave(); /* its place is free, and kept for it, when it asks again */
+        snprintf(next, sizeof(next), "join-online;GDL_NET_ROOM=%s;GDL_NET_BACK=1", room_code);
     } else {
         const struct sockaddr_in *a = first_host_addr.sin_addr.s_addr ? &first_host_addr : &host_addr;
         uint32_t ip = ntohl(a->sin_addr.s_addr);
@@ -5410,6 +6037,8 @@ static void regroup(const char *why)
 #define LEAVE_HOLD_US 2000000u
 static uint32_t leave_at;
 static uint64_t leave_held_us;
+static char late_end_how[16]; /* GDL_NET_LATE_END (tests) */
+static void late_end_test(void);
 
 static int leave_wanted(uint32_t n)
 {
@@ -5456,7 +6085,7 @@ static void session_leave(uint32_t n)
     send_bye(mode == 1 ? NETW_BYE_LOBBY : NETW_BYE_LEFT);
     active = 0;
     if (mode == 1)
-        next = rejoin_handoff();
+        next = rejoin_handoff(0);
     to_title(0, next);
 }
 
@@ -5493,6 +6122,7 @@ void gdl_net_frame(void)
         deadline_us = now_us();
         say("caught up at frame %u: playing live", (unsigned)n);
     }
+    late_end_test();
     if (leave_wanted(n))
         session_leave(n);
     if (beat_us && n % beat_every == 0) {
@@ -5530,7 +6160,10 @@ void gdl_net_frame(void)
     chat_tick(n);
     if (mig.said_until_us && now_us() < mig.said_until_us && gdl_net_notice_hook)
         gdl_net_notice_hook(mig.said, "");
+    else if (tell.until_us && now_us() < tell.until_us && gdl_net_notice_hook)
+        gdl_net_notice_hook(tell.text, tell.line);
     log_finals();
+    late_seats_in();
     /* A desync: the games can't be brought back together (only pads cross
      * the network), so every console writes what it has and stops, at the
      * same frame, DESYNC_GRACE after the hash that differed. By then a
@@ -5556,14 +6189,43 @@ void gdl_net_frame(void)
 /* Rollback (src/game/rollback.c): leaving gameplay, wait until every
  * console's pads up to frame f are known, as a lockstep frame would, so a
  * last misprediction is put right before a load. Pumps the network the
- * way a frame's wait does; gives up after 5 s (the session's own timeouts
- * then say what happened). */
+ * way a frame's wait does, and drops a player gone quiet at the session's
+ * timeout as one does: without that a player that crashed just before a
+ * load froze everyone for 5 s a frame here, up to 45 s, and the load then
+ * ran on predicted pads. Gives up only past the timeout. */
 static void best_try(uint32_t n, int lockstep);
 static void best_send(void);
 
+/* Who gdl_net_wait_final waits for, on screen and in the log as a frame's
+ * own wait has it: the title, the select screen, the menus and a load. A
+ * wait inside a frame (a load's, past the clock's frame) shows it later:
+ * the picture may be half drawn, and consoles seldom load as fast as each
+ * other. */
+#define LOAD_SAYS_US 2000000u
+static void wait_notice(uint32_t f, uint64_t waited, uint64_t *told)
+{
+    uint64_t t = now_us();
+    char who[64];
+
+    if (waited < STALL_US || (f > gdl_clock_frame() && waited < LOAD_SAYS_US))
+        return;
+    if (mode == 1)
+        host_waits_for(who, sizeof(who), f);
+    else
+        join_waits_for(who, sizeof(who), t);
+    if (waited > 1000000u && t - *told > 2000000u) {
+        say("frame %u: waiting for %s", (unsigned)f, who);
+        *told = t;
+    }
+    if (mode == 1)
+        host_notice(waited, who, f);
+    else
+        join_notice(waited, who);
+}
+
 void gdl_net_wait_final(uint32_t f)
 {
-    uint64_t t0 = now_us();
+    uint64_t t0 = now_us(), told = 0;
 
     /* Rollback's barrier (a load): Best connection hosts may hand over
      * here (best_try). */
@@ -5579,6 +6241,7 @@ void gdl_net_wait_final(uint32_t f)
             catchup_fill(f + 8);
             pump_events();
         }
+        late_seats_in();
         if (!cu.go || final_through >= f)
             return;
         cu_switch(f + 1); /* the rest of the wait as any joiner's */
@@ -5586,13 +6249,13 @@ void gdl_net_wait_final(uint32_t f)
     if (mode == 1)
         best_try(f, 1);
 
-    while (active && final_through < f && now_us() - t0 < 5000000u) {
+    while (active && final_through < f && now_us() - t0 < timeout_us + 5000000u) {
         if (mode == 1) {
             Buf in;
             NetHeader h;
             struct sockaddr_in from;
             int r;
-            while ((r = recv_one(&in, &h, &from, 0)) != 0)
+            for (int k = 0; k < READ_MAX && (r = recv_one(&in, &h, &from, 0)) != 0; k++)
                 if (r == 1)
                     host_packet(&in, &h, &from);
                 else if (r == -1)
@@ -5618,14 +6281,23 @@ void gdl_net_wait_final(uint32_t f)
             }
             best_send();
             late_tick();
+            if (host_lost_check(f, now_us()))
+                continue;
         } else {
             join_recv_all();
             mig_tick();
-            if (mode == 2)
+            if (mode == 2) {
                 join_send_paced(1, now_us());
+                join_lost_check(f, now_us());
+            }
         }
+        if (now_us() - t0 > 100000u)
+            pump_events();
+        if (active && final_through < f)
+            wait_notice(f, now_us() - t0, &told);
         SDL_Delay(1);
     }
+    late_seats_in();
 }
 
 int gdl_net_port_connected(int port)
@@ -5930,8 +6602,7 @@ static void host_roster(void)
     uint64_t t = now_us();
     Buf o;
 
-    lobby.in_mask = 1;
-    lobby.ready_mask = 1; /* the host is always ready */
+    lobby.in_mask = lobby.ready_mask = 1u << host_port; /* the host is always ready */
     for (int i = 0; i < PORTS; i++)
         for (int k = 0; k < PORTS; k++)
             lobby.mesh_ping[i][k] = i > 0 && k > 0 && i != k && peers[i].used && peers[k].used &&
@@ -6148,7 +6819,7 @@ static struct {
  * server lets that address into the room no more. */
 static void rejoin_drop(int i, int removed)
 {
-    if (i < 1 || i >= PORTS)
+    if (i < 0 || i >= PORTS)
         return;
     if (online && mode == 1) {
         /* Removed: its public address, so the host itself refuses it too
@@ -6160,17 +6831,21 @@ static void rejoin_drop(int i, int removed)
         memset(&links[i], 0, sizeof(links[i]));
     }
     if (online && room_state == 1 && mode == 1) {
-        unsigned char b[12];
+        unsigned char b[13];
         b[0] = (unsigned char)room_handle;
         b[1] = (unsigned char)(room_handle >> 8);
         b[2] = (unsigned char)swap_place((unsigned)i);
         for (int k = 0; k < 8; k++)
             b[3 + k] = (unsigned char)(room_key >> (8 * k));
         b[11] = (unsigned char)(removed != 0);
+        /* In a game: the seat is kept for nobody, its player having left on
+         * purpose, so nor need the place be. (Padding to an older server,
+         * which keeps it.) */
+        b[12] = (unsigned char)(active && !(resume_until[i] && now_us() < resume_until[i]));
         server_send(S_DROP, b, sizeof(b), 32);
         return;
     }
-    if (!online && !removed && peers[i].addr.sin_addr.s_addr) {
+    if (!online && i > 0 && !removed && peers[i].addr.sin_addr.s_addr) {
         kept[i].ip = peers[i].addr.sin_addr.s_addr;
         kept[i].until_us = now_us() + KEEP_US;
     }
@@ -6198,38 +6873,55 @@ static int rejoin_seat(const struct sockaddr_in *from)
 
 /* Joining mid-game (docs/netplay.md, "Joining mid-game") ---------------------
  *
- * A console that says hello once the game is under way gets a seat no one
- * has had in this session (online, its place in the room, if no one had
- * it), sends its characters, and gets the saves the session started with,
- * with the characters of everyone who joined mid-game since (T_BLOB, then
- * T_LATE). It boots and plays the session's log from frame 0, unpaced,
- * silent and undrawn in gameplay (T_LOG, answered with T_LOGACK), while
- * its characters go to the other joiners (T_SEATRECS, T_SEATACK). Every
- * console puts them in its saves when they arrive: no one can read that
- * seat's saves before its first frame, so when doesn't matter. Once its
- * game is within LATE_GO_GAP frames of the final ones and every joiner has
- * its characters, the host picks the frame it joins at, LATE_GO_AHEAD
- * frames past the last final one and the delay (T_LATEGO, until its first
- * pads come): its pads count from there, and the frames it still lacks
- * come as any joiner's do (T_MERGED). One console at a time. A seat whose
- * player left stays empty: that player's saves in the log would otherwise
- * be written over the new one's on the console catching up.
+ * A console that says hello once the game is under way gets a seat with no
+ * player in it (online, its place in the room, if it has none), sends its
+ * characters, and gets the saves the session started with, with the
+ * characters of everyone who joined mid-game since (T_BLOB, then T_LATE).
+ * It boots and plays the session's log from frame 0, unpaced, silent and
+ * undrawn in gameplay (T_LOG, answered with T_LOGACK), while its characters
+ * go to the other joiners (T_SEATRECS, T_SEATACK). Once its game is within
+ * LATE_GO_GAP frames of the final ones and every joiner has its characters,
+ * the host picks the frame it joins at, LATE_GO_AHEAD frames past the last
+ * final one and the delay (T_LATEGO, until its first pads come): its pads
+ * count from there, and the frames it still lacks come as any joiner's do
+ * (T_MERGED). One console at a time.
+ *
+ * The seat may have had other players before (late_seat_open), and a
+ * console that joins later plays all of their frames again. So a seat's
+ * saves become the new player's at that player's first frame, on every
+ * console (late_seats_in): until then the characters that came wait in
+ * late_pend, and from then on they are in late_list with that frame, for
+ * the consoles that join after. The console catching up keeps what an
+ * earlier player saves in its seat off its own disk (gdl_store_load_late).
  * GDL_NET_LATE=0 refuses as before (rejoin_refuse). */
-#define LATE_MAX (BLOB_MAX + 1 + (PORTS - 1) * (5 + UP_MAX))
+#define LATE_LIST_MAX 32                /* mid-game arrivals in one session; after them only the first players' seats' owners come back */
+#define LATE_NO_FRAME UINT32_MAX        /* a first frame not known yet */
+#define LATE_ENTRY 9                    /* a T_BLOB list entry's head: seat, first frame, length */
+#define LATE_MAX (BLOB_MAX + 1 + LATE_LIST_MAX * (LATE_ENTRY + UP_MAX))
 #define LATE_GO_GAP 90u
 #define LATE_GO_AHEAD 75u
 static int late_allowed = 1;
-static unsigned char late_recs[PORTS][UP_MAX]; /* each mid-game player's characters ("GDLU", n, records) */
-static uint32_t late_recs_len[PORTS];
-static unsigned late_seats; /* the seats with late_recs */
+typedef struct LateRecs {
+    unsigned seat;
+    uint32_t frame;   /* the player's first frame */
+    uint32_t len;
+    unsigned char *u; /* its characters as T_CHARS brings them ("GDLU", n, records) */
+} LateRecs;
+static LateRecs late_list[LATE_LIST_MAX]; /* by first frame */
+static int late_list_n;
+static LateRecs late_pend[PORTS]; /* characters that came, whose player's first frame isn't final yet (u NULL: none) */
+static uint32_t late_in_next;     /* late_seats_in: the next final frame to look at */
+static uint8_t late_in_mask;      /* ... and the players of the one before it */
 static unsigned late_serial; /* the host: each console joining mid-game gets the next (T_SEATRECS) */
 static struct {
     int on;                  /* 1 its characters coming, 2 saves and T_LATE, 3 the log, 4 T_LATEGO */
     int seat;
     int resuming;            /* the verified original owner of a dropped seat */
+    int reused;              /* a seat another player had: packets from elsewhere are that one's */
+    uint8_t token[GDL_RESUME_BYTES]; /* what its hello brought to take the seat back with, once it is in */
     unsigned serial;
     struct sockaddr_in addr;
-    uint64_t heard_us, sent_us, began_us, roster_us, idle_us;
+    uint64_t heard_us, sent_us, began_us, roster_us, idle_us, hello_us;
     int rollback, window;    /* its sim settings' (as a hello's in the lobby) */
     uint32_t up_len, up_next, up_chunks; /* its characters (T_CHARS), into up_got[seat] */
     unsigned char *blob;     /* the saves it gets */
@@ -6251,33 +6943,132 @@ static int recs_count(const unsigned char *u, uint32_t len)
     return (int)n;
 }
 
-/* Seat's player, joining mid-game, brings these characters: into the
- * saves here, and kept for the next console that joins. 0, or -1. */
-static int late_seat_apply_history(unsigned seat, const unsigned char *u, uint32_t len, int restore)
+/* No player came mid-game: nothing of an earlier session is left. */
+static void late_forget(void)
+{
+    while (late_list_n)
+        free(late_list[--late_list_n].u);
+    for (int k = 0; k < PORTS; k++) {
+        free(late_pend[k].u);
+        memset(&late_pend[k], 0, sizeof(late_pend[k]));
+    }
+}
+
+/* Seat's player, joining mid-game, brings these characters: they wait for
+ * its first frame (late_seats_in). 0, or -1 when they don't check out. */
+static int late_pend_set(unsigned seat, const unsigned char *u, uint32_t len)
 {
     int n = recs_count(u, len);
-    if (seat < 1 || seat >= PORTS || n < 0 ||
-        (restore ? gdl_store_seat_restore(seat, u + 5, n) : gdl_store_seat_set(seat, u + 5, n)) != 0)
+    LateRecs *p = &late_pend[seat < PORTS ? seat : 0];
+    unsigned char *copy;
+
+    if (seat < 1 || seat >= PORTS || n < 0 || gdl_store_seat_check(seat, u + 5, n) != 0 ||
+        !(copy = (unsigned char *)malloc(len)))
         return -1;
-    memcpy(late_recs[seat], u, len);
-    late_recs_len[seat] = len;
-    late_seats |= 1u << seat;
+    memcpy(copy, u, len);
+    free(p->u);
+    p->seat = seat;
+    p->frame = LATE_NO_FRAME;
+    p->len = len;
+    p->u = copy;
     return 0;
 }
 
-static int late_seat_apply(unsigned seat, const unsigned char *u, uint32_t len)
+static LateRecs *late_list_add(unsigned seat, uint32_t frame, unsigned char *u, uint32_t len)
 {
-    return late_seat_apply_history(seat, u, len, 0);
+    LateRecs *r;
+    if (late_list_n >= LATE_LIST_MAX)
+        return NULL;
+    r = &late_list[late_list_n++];
+    r->seat = seat;
+    r->frame = frame;
+    r->len = len;
+    r->u = u;
+    return r;
+}
+
+/* Seat's player has its first frame at f: the seat's saves are that
+ * player's from here on. From late_pend while the game is played, from
+ * late_list when a console catching up plays the frame again. Neither: the
+ * player who dropped out of the seat took it back, and its saves stay. */
+static void late_seat_in(unsigned seat, uint32_t f)
+{
+    LateRecs *p = &late_pend[seat], *r = NULL;
+    int own = 0;
+
+    mig.gone &= ~(1u << seat); /* its player before may have been a host that left */
+    for (int i = 0; i < late_list_n; i++)
+        if (late_list[i].seat == seat && late_list[i].frame == f)
+            r = &late_list[i];
+    if (!r && p->u) {
+        r = late_list_add(seat, f, p->u, p->len);
+        own = (int)seat == local_port;
+        if (!r) {
+            say("no room to keep player %u's characters; no late joins from this console", seat + 1);
+            log_on = 0;
+            log_off_why = "too many players joined";
+            gdl_store_seat_set(seat, p->u + 5, p->u[4]);
+            free(p->u);
+        }
+        memset(p, 0, sizeof(*p));
+    }
+    if (!r)
+        return;
+    if ((int)seat == local_port && !own ? gdl_store_seat_restore(seat, r->u + 5, r->u[4])
+                                        : gdl_store_seat_set(seat, r->u + 5, r->u[4]))
+        say("player %u's characters didn't go in at frame %u", seat + 1, (unsigned)f);
+}
+
+/* On a joiner in the game: seat's player is out, and whoever has the seat
+ * next sends from elsewhere. On a LAN its first pads say where (mesh_packet);
+ * online it goes through the server, unless its own punch finds a direct
+ * path (punch_got, which wants the link known). */
+static void late_seat_out(unsigned seat)
+{
+    Mate *m = &mates[seat];
+
+    if (mode != 2 || cu.on || (int)seat == local_port)
+        return; /* the host's peers and links start afresh at each hello */
+    mesh_say_one((int)seat); /* the counts start again for the next player */
+    m->known = m->stamp_ok = 0;
+    m->rtt_ms = -1;
+    m->packets = m->early = m->same = 0;
+    if (online) {
+        memset(&links[seat], 0, sizeof(links[seat]));
+        links[seat].known = 1;
+        links[seat].path = GDL_NET_PATH_RELAYED;
+    }
+}
+
+/* The frames final since the last call, in order: whose first frame came,
+ * and who is out. Called before a frame runs or runs again on them
+ * (gdl_net_frame, gdl_net_wait_final), so no one reads a new player's saves
+ * too early. */
+static void late_seats_in(void)
+{
+    for (; late_in_next <= final_through; late_in_next++) {
+        const Merged *m = slot(late_in_next);
+        if (final_through - late_in_next >= RING || m->frame != late_in_next || !m->final)
+            continue;
+        for (unsigned i = 1; i < PORTS; i++)
+            if ((m->mask & ~late_in_mask) >> i & 1)
+                late_seat_in(i, late_in_next);
+            else if ((late_in_mask & ~m->mask) >> i & 1)
+                late_seat_out(i);
+        late_in_mask = m->mask;
+    }
 }
 
 /* The joiner: the saves T_LATE says came whole. The session's start set,
- * then each mid-game player's characters (seat, length, "GDLU" block). */
+ * then each mid-game player's characters (seat, first frame, length,
+ * "GDLU" block), this console's own last, its first frame still to come. */
 static int late_unpack(uint32_t start_len, int resuming)
 {
     const unsigned char *x = blob + start_len;
     uint32_t left = blob_len - start_len;
     unsigned n;
 
+    late_forget();
     if (left < 1 ||
         (resuming ? gdl_store_load_resume(blob, start_len, (unsigned)local_port)
                   : gdl_store_load_late(blob, start_len, (unsigned)local_port)) != 0)
@@ -6287,16 +7078,29 @@ static int late_unpack(uint32_t start_len, int resuming)
     left--;
     for (unsigned k = 0; k < n; k++) {
         unsigned seat;
-        uint32_t len;
-        if (left < 5)
+        uint32_t frame, len;
+        unsigned char *u;
+        if (left < LATE_ENTRY)
             return -1;
         seat = x[0];
-        len = x[1] | (uint32_t)x[2] << 8 | (uint32_t)x[3] << 16 | (uint32_t)x[4] << 24;
-        x += 5;
-        left -= 5;
-        if (len > left || len > UP_MAX ||
-            late_seat_apply_history(seat, x, len, resuming && seat == (unsigned)local_port) != 0)
+        frame = x[1] | (uint32_t)x[2] << 8 | (uint32_t)x[3] << 16 | (uint32_t)x[4] << 24;
+        len = x[5] | (uint32_t)x[6] << 8 | (uint32_t)x[7] << 16 | (uint32_t)x[8] << 24;
+        x += LATE_ENTRY;
+        left -= LATE_ENTRY;
+        if (len > left || len > UP_MAX || seat < 1 || seat >= PORTS || recs_count(x, len) < 0)
             return -1;
+        if (frame == LATE_NO_FRAME) {
+            if (resuming || seat != (unsigned)local_port || late_pend_set(seat, x, len) != 0)
+                return -1;
+        } else {
+            if (!(u = (unsigned char *)malloc(len)))
+                return -1;
+            memcpy(u, x, len);
+            if (!late_list_add(seat, frame, u, len)) {
+                free(u);
+                return -1;
+            }
+        }
         x += len;
         left -= len;
     }
@@ -6305,18 +7109,57 @@ static int late_unpack(uint32_t start_len, int resuming)
     return 0;
 }
 
-/* A seat for a console joining mid-game: one no player has had in this
- * session; online the room's place for it, if it is such a seat. -1 none. */
+/* Whether seat i has no player: no one had it, or whoever did left or
+ * dropped out, and it isn't kept for them to take back (resume_until). */
+static int late_seat_open(int i)
+{
+    return i >= 1 && i < PORTS && i != (int)host_port && !(peers[i].used && !peers[i].dropped) &&
+           !(resume_until[i] && now_us() < resume_until[i]);
+}
+
+/* A seat for a console joining mid-game; online the room's place for it, if
+ * no one is in it. On a LAN the one it had before (rejoin_drop), then one
+ * kept for no other console, then any. -1 none. */
 static int late_seat_for(const struct sockaddr_in *from)
 {
+    uint64_t t = now_us();
+
     if (online) {
         int i = is_stand_in(from) ? (int)ntohl(from->sin_addr.s_addr) - 1 : -1;
-        return i >= 1 && i < PORTS && !peers[i].used && !(start_mask & (1u << i)) ? i : -1;
+        return late_seat_open(i) ? i : -1;
     }
-    for (int i = 1; i < PORTS; i++)
-        if (!peers[i].used && !(start_mask & (1u << i)))
-            return i;
+    for (int pass = 0; pass < 3; pass++)
+        for (int i = 1; i < PORTS; i++) {
+            int held = kept[i].ip && t < kept[i].until_us, its = held && kept[i].ip == from->sin_addr.s_addr;
+            if (late_seat_open(i) && (pass == 0 ? its : pass == 1 ? !held : 1))
+                return i;
+        }
     return -1;
+}
+
+/* A console joining, not a player yet: the host's goodbye goes to it too. */
+static const struct sockaddr_in *late_joining(void)
+{
+    return late.on && late.on != 4 ? &late.addr : NULL;
+}
+
+/* Online, once the server has a new host's room: the old host is out, and
+ * whoever didn't answer the claim. The game keeps no seat for them, so the
+ * server needn't keep their places: they may come back at another. */
+static void late_out_places(void)
+{
+    for (int i = 0; i < PORTS; i++)
+        if (peers[i].used && peers[i].dropped && !(late.on && late.seat == i))
+            rejoin_drop(i, 0);
+}
+
+/* Someone is joining, or is a player whose first frame isn't final. */
+static int late_busy(void)
+{
+    int busy = late.on;
+    for (int i = 0; i < PORTS; i++)
+        busy |= peers[i].used && !peers[i].dropped && peers[i].join_frame > final_through;
+    return busy;
 }
 
 static void late_welcome(void)
@@ -6326,13 +7169,24 @@ static void late_welcome(void)
     p8(&o, (unsigned)late.seat);
     p8(&o, (unsigned)strlen(sim_session));
     pbytes(&o, sim_session, strlen(sim_session));
+    p8(&o, 1); /* the game is under way */
     send_to(&late.addr, &o);
 }
+
+/* The header of a refusal mid-game: with the host's own port. A joiner that
+ * has heard from a host that took over takes nothing from any other
+ * (host_plays_as). */
+static void refusal(Buf *o)
+{
+    netw_header(o, T_REJECT, online ? my_peer : 0, 0);
+}
+
+static void late_roster(void);
 
 static void late_reject(const struct sockaddr_in *from, unsigned why)
 {
     Buf o;
-    netw_header(&o, T_REJECT, 0, 0);
+    refusal(&o);
     p8(&o, why);
     send_to(from, &o);
 }
@@ -6362,7 +7216,23 @@ static int late_hello(Buf *in, const struct sockaddr_in *from)
 
     int repeat = late.on && same_addr(from, &late.addr);
 
-    if (!late_allowed || (late.on && !repeat) || mode != 1 || !log_on || !blob ||
+    /* A console joining from the old host's address, or at its place, isn't
+     * the old host playing on: it isn't told it was replaced. */
+    if (mig.old_until_us && same_addr(from, &mig.old_addr))
+        mig.old_until_us = 0;
+    if (late.on && late.on != 4 &&
+        (repeat ? (late.on > 1 || late.up_next) && now_us() - late.hello_us > 2000000u
+                : !online && from->sin_addr.s_addr == late.addr.sin_addr.s_addr && now_us() - late.heard_us > 3000000u)) {
+        /* It had its welcome long ago, so its game started again: online at
+         * the same place, on a LAN from another port. */
+        say("player %d's console starts its join over", late.seat + 1);
+        free(late.blob);
+        memset(&late, 0, sizeof(late));
+        repeat = 0;
+    }
+    if (repeat)
+        late.hello_us = now_us();
+    if (!late_allowed || mode != 1 || !log_on || !blob ||
         desync_frame != UINT32_MAX || mig.on || hand.on)
         return 0;
     n = g8(in);
@@ -6390,7 +7260,7 @@ static int late_hello(Buf *in, const struct sockaddr_in *from)
         Buf o;
         char what[120];
         snprintf(what, sizeof(what), "%s=%s", env, hv);
-        netw_header(&o, T_REJECT, 0, 0);
+        refusal(&o);
         p8(&o, NETW_REJECT_SETTING);
         p8(&o, (unsigned)strlen(what));
         pbytes(&o, what, strlen(what));
@@ -6406,10 +7276,22 @@ static int late_hello(Buf *in, const struct sockaddr_in *from)
         }
         return 0;
     }
+    if (late.on) {
+        /* One at a time: no answer, so this one says hello again (every
+         * 250 ms) until the one before it is in, and then takes its turn. */
+        static uint64_t noted;
+        if (now_us() - noted > 2000000u) {
+            noted = now_us();
+            say("%s wants to join too: it waits until player %d is in", addr_str(from), late.seat + 1);
+        }
+        return 1;
+    }
     seat = late_seat_for(from);
     if (seat < 0 && online && !term && is_stand_in(from) && resume_read_hello(in, proof)) {
         int returning = (int)ntohl(from->sin_addr.s_addr) - 1;
-        if (returning >= 1 && returning < PORTS && (start_mask & (1u << returning)) &&
+        /* A seat of the start's or one first taken mid-game alike: its
+         * player is in peers either way. */
+        if (returning >= 1 && returning < PORTS &&
             gdl_resume_permits(resume_token[returning], proof, now_us(), resume_until[returning],
                                peers[returning].used && peers[returning].dropped, 0)) {
             seat = returning;
@@ -6420,26 +7302,54 @@ static int late_hello(Buf *in, const struct sockaddr_in *from)
         late_reject(from, NETW_REJECT_LOCKED);
         return 1;
     }
-    for (int i = 1; i < PORTS; i++)
+    for (int i = 0; i < PORTS; i++)
         players += peers[i].used && !peers[i].dropped;
     if (players >= room_set.max_players) {
         late_reject(from, NETW_REJECT_FULL);
         return 1;
     }
+    if (seat < 0 && online && is_stand_in(from)) {
+        int i = (int)ntohl(from->sin_addr.s_addr) - 1;
+        uint64_t t = now_us();
+        if (i >= 1 && i < PORTS && !(peers[i].used && !peers[i].dropped) && resume_until[i] > t) {
+            Buf o;
+            refusal(&o);
+            p8(&o, NETW_REJECT_KEPT);
+            p8(&o, (unsigned)((resume_until[i] - t + 59999999u) / 60000000u));
+            send_to(from, &o);
+            return 1;
+        }
+    }
+    /* No seat but the one the first host had, which isn't given again. */
+    if (seat < 0 && term && (!online || (is_stand_in(from) && from->sin_addr.s_addr == htonl(1)))) {
+        late_reject(from, NETW_REJECT_FULL);
+        return 1;
+    }
     if (seat < 0)
         return 0;
+    if (!resuming && late_list_n >= LATE_LIST_MAX) {
+        say("%s wants to join: %d players came mid-game already, the most a session keeps", addr_str(from), late_list_n);
+        return 0;
+    }
     memset(&late, 0, sizeof(late));
     late.resuming = resuming;
+    late.reused = !resuming && peers[seat].used;
+    /* Its token, as a lobby hello's: a player who first joined mid-game can
+     * take its seat back after a drop too. The seat's own from its start on
+     * (late_go_now): a join that comes to nothing changes nothing. */
+    if (!resuming && !resume_read_hello(in, late.token))
+        memset(late.token, 0, sizeof(late.token));
     late.on = 1;
     late.seat = seat;
     late.serial = late_serial = late_serial % 255u + 1u;
     late.addr = *from;
-    late.heard_us = late.began_us = now_us();
+    late.heard_us = late.began_us = late.hello_us = now_us();
     late.rollback = rb > 0;
     late.window = rb;
     say("%s joins the game under way as player %d: its characters, the saves, then the session's frames",
         addr_str(from), seat + 1);
     late_welcome();
+    late_roster();
     return 1;
 }
 
@@ -6450,71 +7360,87 @@ static void late_chars_done(void)
     static const unsigned char none[5] = {'G', 'D', 'L', 'U', 0};
     const unsigned char *u = up_got[late.seat];
     uint32_t len = late.up_chunks && late.up_next == late.up_chunks ? late.up_len : 0, at;
+    const LateRecs *give[LATE_LIST_MAX + PORTS];
     unsigned char *b;
     unsigned cnt = 0;
 
     if (late.resuming) {
         say("player %d returns with the session's saved character history", late.seat + 1);
-    } else if (late_seat_apply((unsigned)late.seat, u, len) == 0) {
+    } else if (late_pend_set((unsigned)late.seat, u, len) == 0) {
         say("player %d brings %u characters", late.seat + 1, (unsigned)u[4]);
     } else {
         say("player %d's characters %s; it plays without them", late.seat + 1, len ? "didn't check out" : "didn't come");
-        late_seat_apply((unsigned)late.seat, none, sizeof(none));
+        late_pend_set((unsigned)late.seat, none, sizeof(none));
     }
-    b = (unsigned char *)malloc(LATE_MAX);
+    /* Everyone's who came mid-game before it, one whose first frame is set
+     * but not final yet too, then its own. */
+    for (int i = 0; i < late_list_n; i++)
+        give[cnt++] = &late_list[i];
+    for (int k = 1; k < PORTS; k++)
+        if (k != late.seat && late_pend[k].u && late_pend[k].frame != LATE_NO_FRAME)
+            give[cnt++] = &late_pend[k];
+    if (!late.resuming && late_pend[late.seat].u)
+        give[cnt++] = &late_pend[late.seat];
+    at = blob_len + 1;
+    for (unsigned i = 0; i < cnt; i++)
+        at += LATE_ENTRY + give[i]->len;
+    b = at <= LATE_MAX ? (unsigned char *)malloc(at) : NULL;
     if (!b) {
         late_stop("no memory for its saves");
         return;
     }
     memcpy(b, blob, blob_len);
-    at = blob_len + 1;
-    for (int k = 1; k < PORTS; k++) {
-        uint32_t l = late_recs_len[k];
-        if (!(late_seats & (1u << k)))
-            continue;
-        b[at] = (unsigned char)k;
-        b[at + 1] = (unsigned char)l;
-        b[at + 2] = (unsigned char)(l >> 8);
-        b[at + 3] = (unsigned char)(l >> 16);
-        b[at + 4] = (unsigned char)(l >> 24);
-        memcpy(b + at + 5, late_recs[k], l);
-        at += 5 + l;
-        cnt++;
-    }
     b[blob_len] = (unsigned char)cnt;
+    at = blob_len + 1;
+    for (unsigned i = 0; i < cnt; i++) {
+        uint32_t f = give[i]->frame, l = give[i]->len;
+        b[at] = (unsigned char)give[i]->seat;
+        for (int k = 0; k < 4; k++) {
+            b[at + 1 + k] = (unsigned char)(f >> (8 * k));
+            b[at + 5 + k] = (unsigned char)(l >> (8 * k));
+        }
+        memcpy(b + at + LATE_ENTRY, give[i]->u, l);
+        at += LATE_ENTRY + l;
+    }
     late.blob = b;
     late.len = at;
     late.chunks = (at + CHUNK - 1) / CHUNK;
-    late.sr_chunks = late.resuming ? 0 : (late_recs_len[late.seat] + CHUNK - 1) / CHUNK;
+    late.sr_chunks = late.resuming ? 0 : (late_pend[late.seat].len + CHUNK - 1) / CHUNK;
     late.on = 2;
 }
 
 /* Every joiner in the game has its characters. */
 static int late_seat_all_acked(void)
 {
-    for (int i = 1; i < PORTS; i++)
+    for (int i = 0; i < PORTS; i++)
         if (i != late.seat && peers[i].used && !peers[i].dropped && late.sr_next[i] < late.sr_chunks)
             return 0;
     return 1;
 }
 
-/* The roster to it (so it knows the others for the mesh), every 250 ms
- * until it plays. The joiners in the game pass T_ROSTER by. */
+/* The roster to it, every 250 ms until it plays: it knows the others for
+ * the mesh, and whom to ask when this host goes ("Joining again"). Players
+ * who dropped out aren't in it. The joiners in the game pass T_ROSTER by. */
 static void late_roster(void)
 {
     uint64_t t = now_us();
+    int used[PORTS];
+    struct sockaddr_in was_addr = peers[late.seat].addr;
+
     if (t - late.roster_us < 250000u)
         return;
     late.roster_us = t;
-    Peer *p = &peers[late.seat];
-    int was_used = p->used;
-    struct sockaddr_in was_addr = p->addr;
-    p->used = 1;
-    p->addr = late.addr;
+    for (int i = 0; i < PORTS; i++) {
+        used[i] = peers[i].used;
+        peers[i].used = used[i] && !peers[i].dropped;
+    }
+    peers[late.seat].used = 1;
+    peers[late.seat].addr = late.addr;
     roster_last_us = 0;
     host_roster();
-    p->used = was_used;
-    p->addr = was_addr;
+    for (int i = 0; i < PORTS; i++)
+        peers[i].used = used[i];
+    peers[late.seat].addr = was_addr;
 }
 
 static void late_go_now(void)
@@ -6537,11 +7463,49 @@ static void late_go_now(void)
     late.j = j;
     late.on = 4;
     late.sent_us = 0;
-    if (late.resuming)
-        resume_until[late.seat] = 0; /* reclaimed: the window is used */
+    resume_until[late.seat] = 0; /* reclaimed: the window is used; or another player's seat now */
+    if (!late.resuming) {
+        late_pend[late.seat].frame = j;
+        memcpy(resume_token[late.seat], late.token, sizeof(late.token));
+    }
     say("player %d joins at frame %u (its game is at frame %u, final here %u; %u s since its hello)", late.seat + 1,
         (unsigned)j, (unsigned)late.frame, (unsigned)final_through,
         (unsigned)((now_us() - late.began_us) / 1000000u));
+}
+
+/* GDL_NET_LATE_END=stage (tests): this host is gone once a join is that
+ * far: 1 its characters come, 2 it gets the saves, 3 it has played 100
+ * frames of the log, 4 its first frame is 30 away, 5 its first frame is
+ * final here. The process ends without a word, as in a crash. With
+ * stage:leave the player leaves; with stage:hang it stands still for 12 s;
+ * with stage:mute only the console joining hears nothing for 8 s. */
+static uint64_t late_mute_us;
+
+static void late_end_test(void)
+{
+    static uint32_t at;
+    int stage = late_end_how[0] - '0';
+    uint32_t n = (uint32_t)gdl_clock_frame();
+
+    if (!late_end_how[0] || mode != 1)
+        return;
+    if (!at) {
+        if (late.on != (stage < 4 ? stage : 4) || (stage == 1 && !late.up_next) || (stage == 3 && late.frame < 100))
+            return;
+        at = stage < 4 ? n : stage == 4 ? late.j - 30 : late.j + 1;
+    }
+    if (n < at)
+        return;
+    say("GDL_NET_LATE_END=%s: a join is at that stage", late_end_how);
+    if (strstr(late_end_how, "leave"))
+        leave_at = n;
+    else if (strstr(late_end_how, "hang"))
+        SDL_Delay(12000);
+    else if (strstr(late_end_how, "mute"))
+        late_mute_us = now_us() + 8000000u;
+    else
+        _Exit(70);
+    late_end_how[0] = 0; /* once */
 }
 
 /* The host, every pass of a frame's wait and a barrier's. */
@@ -6552,6 +7516,9 @@ static void late_tick(void)
     Buf o;
 
     if (!late.on || mode != 1)
+        return;
+    late_end_test();
+    if (t < late_mute_us)
         return;
     if (late.on == 4) {
         Peer *p = &peers[late.seat];
@@ -6583,6 +7550,7 @@ static void late_tick(void)
         late_stop("the session can't take a player now");
         return;
     }
+    late_roster();
     if (late.on == 1) {
         if (!late.resuming && !(late.up_chunks && late.up_next == late.up_chunks) &&
             t - late.began_us < 15000000u)
@@ -6596,9 +7564,9 @@ static void late_tick(void)
         return;
     late.sent_us = t;
     per = relayed ? 2 : 8;
-    for (int i = 1; i < PORTS; i++) {
+    for (int i = 0; i < PORTS; i++) {
         Peer *p = &peers[i];
-        uint32_t total = late_recs_len[late.seat];
+        uint32_t total = late_pend[late.seat].len;
         unsigned k = 0, most = online && link_relayed(i) ? 1u : 4u;
         if (i == late.seat || !p->used || p->dropped)
             continue;
@@ -6611,12 +7579,11 @@ static void late_tick(void)
             p16(&o, c);
             p16(&o, late.sr_chunks);
             p16(&o, len);
-            pbytes(&o, late_recs[late.seat] + off, len);
+            pbytes(&o, late_pend[late.seat].u + off, len);
             send_to(&p->addr, &o);
         }
     }
     if (late.on == 2) {
-        late_roster();
         if (late.blob_next < late.chunks) {
             for (uint32_t c = late.blob_next; c < late.chunks && c < late.blob_next + (uint32_t)per; c++) {
                 uint32_t off = c * CHUNK, len = late.len - off < CHUNK ? late.len - off : CHUNK;
@@ -6639,8 +7606,8 @@ static void late_tick(void)
         p8(&o, (unsigned)sess_difficulty);
         p8(&o, (unsigned)sess_mp);
         p32(&o, blob_len);
-        if (late.resuming)
-            p8(&o, 1);
+        p8(&o, late.resuming != 0);
+        p8(&o, term);
         send_to(&late.addr, &o);
         return;
     }
@@ -6678,6 +7645,8 @@ static int late_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *fr
 {
     Buf o;
 
+    if (late.on && late_mute_us && now_us() < late_mute_us)
+        return 1; /* a test */
     if (h->type == T_HELLO && h->peer == NETW_NO_PEER) {
         int removed = online ? is_stand_in(from) && links[ntohl(from->sin_addr.s_addr) - 1].known &&
                                    lobby_removed(&links[ntohl(from->sin_addr.s_addr) - 1].pub)
@@ -6686,6 +7655,8 @@ static int late_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *fr
     }
     if (!late.on || late.on == 4 || h->key != key || h->peer != (unsigned)late.seat)
         return 0;
+    if (late.reused && !same_addr(from, &late.addr))
+        return 0; /* the player who had the seat, still sending */
     if (late.resuming) {
         if (!same_addr(from, &late.addr))
             return 0;
@@ -6754,13 +7725,19 @@ static void late_seat_ack(int i, Buf *in)
 }
 
 /* A joiner in the game: a player joining mid-game brings these
- * characters (T_SEATRECS); into the saves here once whole. */
+ * characters (T_SEATRECS); once whole they wait for its first frame. */
 static struct {
     int seat;
     unsigned serial;
     uint32_t len, next, chunks;
     unsigned char b[UP_MAX];
 } srx = {-1, 0, 0, 0, 0, {0}};
+
+/* Another host counts its joins afresh (the serial). */
+static void seat_recv_new_host(void)
+{
+    srx.seat = -1;
+}
 
 static void seat_recv(Buf *in)
 {
@@ -6774,14 +7751,16 @@ static void seat_recv(Buf *in)
     if ((int)seat != srx.seat || serial != srx.serial) {
         srx.seat = (int)seat;
         srx.serial = serial;
+        late_serial = serial; /* goes on from here if this console becomes the host */
         srx.len = total;
         srx.next = 0;
         srx.chunks = cn;
+        coming = 1u << seat;
     }
     if (total == srx.len && c == srx.next && c < srx.chunks && len == (c + 1 < cn ? CHUNK : total - c * CHUNK)) {
         memcpy(srx.b + (size_t)c * CHUNK, in->r, len);
         if (++srx.next == srx.chunks) {
-            if (late_seat_apply(seat, srx.b, total) == 0)
+            if (late_pend_set(seat, srx.b, total) == 0)
                 say("player %d joins the game with %u characters", seat + 1, (unsigned)srx.b[4]);
             else
                 say("player %d (joining) brought characters that didn't check out", seat + 1);
@@ -6811,11 +7790,11 @@ static void rejoin_refuse(const NetHeader *h, const struct sockaddr_in *from)
                (online ? is_stand_in(from) && links[ntohl(from->sin_addr.s_addr) - 1].known &&
                              lobby_removed(&links[ntohl(from->sin_addr.s_addr) - 1].pub)
                        : lobby_removed(from))) {
-        netw_header(&o, T_REJECT, 0, 0);
+        refusal(&o);
         p8(&o, NETW_REJECT_REMOVED);
         send_to(from, &o);
     } else if (h->type == T_HELLO && h->peer == NETW_NO_PEER) {
-        netw_header(&o, T_REJECT, 0, 0);
+        refusal(&o);
         p8(&o, NETW_REJECT_PLAYING);
         send_to(from, &o);
         if (now_us() - last_note > 2000000u) {
@@ -6846,18 +7825,25 @@ static void rejoin_lobby_tick(void)
 /* The host ends a game: where its next run goes, as a GDL_NET_THEN item
  * (net_title.c): its lobby again, online with the same room (the server
  * keeps the joiners' places: S_DROP for each, after the bye has had time
- * to pass through the room), on a LAN with the same port and its joiners'
+ * to pass through the room; none when every console comes straight back
+ * (all_leave, a regroup): each leaves its place itself then, and an S_DROP
+ * that came late would take out one already back), on a LAN with the same port and its joiners'
  * places kept (GDL_NET_KEEP_SEATS). */
-static const char *rejoin_handoff(void)
+static const char *rejoin_handoff(int all_leave)
 {
     static char next[512];
 
     if (online && room_state == 1) {
         while (now_us() - last_bye_us < 250000u)
             SDL_Delay(10);
-        for (int i = 1; i < PORTS; i++)
+        for (int i = 0; i < PORTS && !all_leave; i++)
             if (peers[i].used && !peers[i].dropped)
                 rejoin_drop(i, 0);
+        /* No longer in a game: the server gives each its old place. */
+        promote_want = 0;
+        room_in_game = 0;
+        room_resend();
+        room_tick();
         snprintf(next, sizeof(next), "host-online;GDL_NET_KEEP_ROOM=%s:%u:%016llx:%u", room_code,
                  (unsigned)room_handle, (unsigned long long)room_key, room_peer);
         say("back to the lobby with room %s", room_code);
@@ -6883,6 +7869,52 @@ static const char *rejoin_handoff(void)
     return next;
 }
 
+/* This console's place in the room (room_handle, room_key, room_peer) moves
+ * to its new socket on the server: a keepalive from there, with its local
+ * address, until it comes back. 1 done; 0 the server doesn't know the
+ * place any more, or didn't answer within `us`. */
+static int room_here(uint64_t us)
+{
+    uint64_t start;
+
+    room_state = 1;
+    key = room_key;
+    memset(links, 0, sizeof(links));
+    {
+        /* This socket's port, from its first send (as online_room_get). */
+        struct sockaddr_in me;
+        socklen_t ml = sizeof(me);
+        uint32_t ip;
+        server_send(S_STATUS, NULL, 0, 32);
+        memset(&me, 0, sizeof(me));
+        getsockname(sock, (struct sockaddr *)&me, &ml);
+        ip = me.sin_addr.s_addr ? ntohl(me.sin_addr.s_addr) : local_ip();
+        my_local[0] = (unsigned char)(ip >> 24);
+        my_local[1] = (unsigned char)(ip >> 16);
+        my_local[2] = (unsigned char)(ip >> 8);
+        my_local[3] = (unsigned char)ip;
+        my_local[4] = (unsigned char)ntohs(me.sin_port);
+        my_local[5] = (unsigned char)(ntohs(me.sin_port) >> 8);
+        my_local_ok = 1;
+    }
+    keep_echo = 0;
+    start = now_us();
+    while (room_state == 1 && !keep_echo && now_us() - start < us) {
+        Buf in;
+        NetHeader h;
+        struct sockaddr_in from;
+        if (now_us() - last_keepalive_us > 500000u) {
+            last_keepalive_us = 0;
+            online_keepalive(0);
+        }
+        recv_one(&in, &h, &from, 20000);
+    }
+    if (room_state != 1 || !keep_echo)
+        return 0;
+    last_keepalive_us = now_us();
+    return 1;
+}
+
 /* The host's lobby, at its start: the places kept by the run before
  * (GDL_NET_KEEP_SEATS, a LAN), or (online) its room taken over again
  * (GDL_NET_KEEP_ROOM=code:handle:key): a keepalive from this new socket
@@ -6890,15 +7922,14 @@ static const char *rejoin_handoff(void)
  * room is this console's again; 0 to make a new one (it expired). */
 static int rejoin_restore(void)
 {
-    const char *seats = setting("GDL_NET_KEEP_SEATS", ""), *keep = setting("GDL_NET_KEEP_ROOM", "");
+    const char *seats = room_setting("GDL_NET_KEEP_SEATS"), *keep = room_setting("GDL_NET_KEEP_ROOM");
     char code[8];
     unsigned handle, place;
     unsigned long long k;
-    uint64_t start;
 
     memset(kept, 0, sizeof(kept));
     removed_n = 0;
-    for (const char *r = setting("GDL_NET_REMOVED", ""); *r && removed_n < REMOVED_MAX;) {
+    for (const char *r = room_setting("GDL_NET_REMOVED"); *r && removed_n < REMOVED_MAX;) {
         struct sockaddr_in a;
         char one[24];
         size_t n = strcspn(r, ",");
@@ -6927,45 +7958,12 @@ static int rejoin_restore(void)
     room_key = k;
     room_peer = place; /* its place, moved there by a takeover (S_PROMOTE) */
     host_place = place;
-    room_state = 1;
-    key = room_key;
-    memset(links, 0, sizeof(links));
-    {
-        /* This socket's port, from its first send (as online_room_get). */
-        struct sockaddr_in me;
-        socklen_t ml = sizeof(me);
-        uint32_t ip;
-        server_send(S_STATUS, NULL, 0, 32);
-        memset(&me, 0, sizeof(me));
-        getsockname(sock, (struct sockaddr *)&me, &ml);
-        ip = me.sin_addr.s_addr ? ntohl(me.sin_addr.s_addr) : local_ip();
-        my_local[0] = (unsigned char)(ip >> 24);
-        my_local[1] = (unsigned char)(ip >> 16);
-        my_local[2] = (unsigned char)(ip >> 8);
-        my_local[3] = (unsigned char)ip;
-        my_local[4] = (unsigned char)ntohs(me.sin_port);
-        my_local[5] = (unsigned char)(ntohs(me.sin_port) >> 8);
-        my_local_ok = 1;
-    }
-    keep_echo = 0;
-    start = now_us();
-    while (room_state == 1 && !keep_echo && now_us() - start < 5000000u) {
-        Buf in;
-        NetHeader h;
-        struct sockaddr_in from;
-        if (now_us() - last_keepalive_us > 500000u) {
-            last_keepalive_us = 0;
-            online_keepalive(0);
-        }
-        recv_one(&in, &h, &from, 20000);
-    }
-    if (room_state != 1 || !keep_echo) {
+    if (!room_here(5000000u)) {
         say("room %s is gone from the server; making a new one", room_code);
         memset(room_code, 0, sizeof(room_code));
         room_state = 0;
         return 0;
     }
-    last_keepalive_us = now_us();
     say("back in room %s (kept)", room_code);
     return 1;
 }
@@ -6981,7 +7979,7 @@ static int lobby_hook(void)
 
 static int lobby_events(void)
 {
-    pump_events();
+    read_events();
     return lobby_hook();
 }
 
@@ -7079,7 +8077,7 @@ static void room_read_prefs(GdlNetRoom *r)
  * the host's own options and a new name. */
 static void room_init(void)
 {
-    const char *v = setting("GDL_NET_ROOM_SET", "");
+    const char *v = room_setting("GDL_NET_ROOM_SET");
     int f[9];
     uint64_t k = make_key();
 
@@ -7105,6 +8103,7 @@ static void room_init(void)
     if (!online)
         room_set.listed = 0;
     room_serial = 0;
+    promote_want = 0;
     room_in_game = 0;
     room_server_sent = 0;
     room_server_us = 0;
@@ -7127,13 +8126,18 @@ static void room_say(const char *what)
 }
 
 /* Online, the host: the settings to the server, until it echoes them (one
- * a second, ten at most: a server from before them never answers). */
+ * a second, ten at most: a server from before them never answers). A console
+ * that has just taken over (promote_begin) waits for the server's word that
+ * the room is its own: it knows neither the room's settings nor that it is
+ * in a game before that (S_PROMOTE), and the server, had these passed the
+ * PROMOTE on the way, would believe the game over and give the next newcomer
+ * the old host's place, where the game turns it away. */
 static void room_tick(void)
 {
     unsigned char b[32];
     uint64_t t = now_us();
 
-    if (!online || mode != 1 || room_state != 1 || room_echo || room_server_sent >= 10 ||
+    if (!online || mode != 1 || room_state != 1 || promote_want || room_echo || room_server_sent >= 10 ||
         (room_server_us && t - room_server_us < 1000000u))
         return;
     b[0] = (unsigned char)room_handle;
@@ -7141,7 +8145,7 @@ static void room_tick(void)
     for (int i = 0; i < 8; i++)
         b[2 + i] = (unsigned char)(room_key >> (8 * i));
     b[10] = (unsigned char)((room_set.listed ? S_FLAG_PUBLIC : 0) | (room_set.locked ? S_FLAG_LOCKED : 0) |
-                            (room_in_game ? S_FLAG_IN_GAME : 0));
+                            (room_in_game ? S_FLAG_IN_GAME : 0) | S_FLAG_TAKES_NEW);
     b[11] = (unsigned char)room_set.max_players;
     b[12] = (unsigned char)room_set.difficulty;
     b[13] = (unsigned char)room_set.mp_mode;
@@ -7314,10 +8318,13 @@ static void begin_session(void)
         peers[i].acked = delay;
         peers[i].heard_us = now_us();
     }
-    host_heard_us = now_us();
+    host_heard_us = final_us = now_us();
+    went_known = 0;
+    coming = 0;
     first_host_addr = host_addr;
-    host_port = 0;
-    term = 0;
+    term = 0; /* host_port: the lobby's (host_plays_as) */
+    late_in_next = 0;
+    late_in_mask = start_mask;
     mesh_begin();
     deadline_us = now_us();
     gdl_clock_set_frame_us(FRAME_US);
@@ -7621,9 +8628,12 @@ static int host_lobby(int want)
     int sending = 0, start_wanted = 0, ping_note = 0, ready_note = 0, chars_note = 0;
 
     my_peer = 0;
+    host_port = 0;
+    local_port = 0; /* a join before this may have left its own */
     memset(lobby.mesh_ping, 0xFF, sizeof(lobby.mesh_ping));
     sim_start();
     memcpy(sim_session, sim_here, sizeof(sim_session));
+    host_lobbies++;
     room_init();
     say("sim settings (the session's, every console's): %s", sim_session);
     if (online) {
@@ -7703,6 +8713,7 @@ static int host_lobby(int want)
                 for (unsigned k = 0; k < n; k++)
                     build[k] = (char)g8(&in);
                 build[n] = 0;
+                plain(build);
                 if (strcmp(build, GDL_NET_BUILD) != 0 && atoi(any) == 0) {
                     netw_header(&o, T_REJECT, 0, 0);
                     p8(&o, NETW_REJECT_BUILD);
@@ -7723,6 +8734,7 @@ static int host_lobby(int want)
                     for (unsigned k = 0; k < sn; k++)
                         sim[k] = (char)g8(&in);
                     sim[sn] = 0;
+                    plain(sim);
                     {
                         /* Rollback is agreed, not matched: one console
                          * without it (a Switch, an older build) puts the
@@ -7890,6 +8902,7 @@ static int host_lobby(int want)
         lobby.players = players_now();
         if (online && room_state != 1) {
             say("the room is gone from the server; netplay off");
+            refuse(REFUSED_MY_ROOM_GONE);
             return -1;
         }
         if (!sending) {
@@ -7905,7 +8918,7 @@ static int host_lobby(int want)
             rejoin_lobby_tick();
             host_ping();
             host_roster();
-            pump_events();
+            read_events();
             hk = lobby_hook();
             if (kick_player >= 2 && kick_player <= PORTS && peers[kick_player - 1].used &&
                 t - peers[kick_player - 1].in_us > kick_after_us) {
@@ -8059,16 +9072,21 @@ static int join_lobby(const char *address)
 {
     struct sockaddr_in bcast[10];
     int nb = 0, found = 0, welcomed = 0;
-    uint64_t last_find = 0, last_hello = 0, last_note = 0;
+    uint64_t last_find = 0, last_hello = 0, last_note = 0, began = now_us(), heard = 0;
     unsigned char *got = NULL;
     uint32_t got_next = 0, chunks = 0;
 
     key = 0;
     my_peer = NETW_NO_PEER;
+    host_port = 0;
     lobby.mode = 2;
+    lobby.again = again.n > 0;
+    again.going = 0;
     memset(lobby.mesh_ping, 0xFF, sizeof(lobby.mesh_ping));
-    for (int k = 0; k < PORTS; k++)
+    for (int k = 0; k < PORTS; k++) {
         mates[k].rtt_ms = -1;
+        mates[k].known = 0;
+    }
     sim_start();
     say("sim settings here: %s", sim_here);
     if (online) {
@@ -8076,15 +9094,32 @@ static int join_lobby(const char *address)
         lobby.online = 1;
         lobby.stage = GDL_NET_LOOKING;
         snprintf(lobby.code, sizeof(lobby.code), "%s", room_code);
+        if (again.member) {
+            /* Its place in the room comes along to this process's socket;
+             * asking for the room then gives it again, and where the host
+             * is now. */
+            again.member = 0;
+            room_handle = again.handle;
+            room_key = again.room_key;
+            room_peer = again.place;
+            if (!room_here(3000000u))
+                say("this console's place in room %s is gone; asking for another", room_code);
+        }
         r = online_room_get();
         if (r)
-            return r;
+            return r < 0 && again_room_error() ? JOIN_AGAIN : r;
+        began = now_us();
         /* In the room: the host is port 0 behind the server. The
          * protocol 2 hello and welcome follow as on a LAN. */
         key = 0;
         stand_in(&host_addr, 0);
         found = 1;
         say("in room %s as player %u; saying hello to the host", room_code, swap_place(room_peer) + 1);
+        lobby.stage = GDL_NET_JOINING;
+    } else if (again.n) {
+        host_addr = again.at[0];
+        found = 1;
+        say("asking %d players where the game's host is now", again.at_n);
         lobby.stage = GDL_NET_JOINING;
     } else if (SDL_strcasecmp(address, "auto") != 0) {
         if (parse_ip(address, &host_addr, udp_port) != 0) {
@@ -8125,7 +9160,7 @@ static int join_lobby(const char *address)
         uint64_t t = now_us();
         int r;
 
-        pump_events();
+        read_events();
         online_keepalive(0);
         punch_tick();
         if (found)
@@ -8141,6 +9176,7 @@ static int join_lobby(const char *address)
         }
         if (online && room_state != 1) {
             say("the room is gone from the server; netplay off");
+            refuse(REFUSED_GONE);
             free(got);
             return -1;
         }
@@ -8172,6 +9208,11 @@ static int join_lobby(const char *address)
                 }
             }
             send_to(&host_addr, &o);
+            /* Joining again on a LAN: any of them may be the host now, and
+             * only the host answers. */
+            for (int k = 0; k < again.at_n && !online && again.n; k++)
+                if (!same_addr(&again.at[k], &host_addr))
+                    send_to(&again.at[k], &o);
             last_hello = t;
         }
         if (t - last_note > 5000000u) {
@@ -8180,6 +9221,22 @@ static int join_lobby(const char *address)
             last_note = t;
         }
         r = recv_one(&in, &h, &from, 5000);
+        if (r == 0 && again.n && !welcomed && now_us() - began > AGAIN_ANSWER_US)
+            return JOIN_AGAIN; /* no host there yet (or it moved in the room) */
+        if (r == 0 && welcomed && again.going && now_us() - heard > AGAIN_SILENT_US) {
+            /* Nothing waiting here either: the host is gone. */
+            int over = now_us() - heard > timeout_us;
+            if (again_can(over ? 1 : 2)) {
+                free(got);
+                return again_lobby("is silent");
+            }
+            if (over) {
+                say("nothing heard from the host for %u s; netplay off", (unsigned)(timeout_us / 1000000u));
+                refuse(REFUSED_LOST);
+                free(got);
+                return -1;
+            }
+        }
         if (r == -1 && found && same_addr(&from, &host_addr)) {
             say("the host at %s has a build with network protocol %u, this console %u: both need the same "
                 "build; netplay off",
@@ -8204,21 +9261,39 @@ static int join_lobby(const char *address)
                     mesh_packet(&in, &h, &from);
                 continue;
             }
-            if (!found || h.peer != 0)
+            /* On a LAN too the game under way may have a host that took the
+             * place over, which answers with its own port (online:
+             * host_plays_as). */
+            if (!found || (h.peer != host_port && (online || welcomed || type != T_WELCOME || h.peer >= PORTS)))
                 continue;
+            for (int k = 0; k < again.at_n && !online && !welcomed; k++)
+                if (same_addr(&from, &again.at[k]))
+                    host_addr = from; /* the one that answers is the host */
             /* Before the welcome the host is known by its address; after,
              * by the key (join_packet follows it if it moves). */
             if (!welcomed ? !same_addr(&from, &host_addr) : h.key != key)
                 continue;
+            heard = now_us();
             if (welcomed && !same_addr(&from, &host_addr)) {
                 say("the host now sends from %s (was %s)", addr_str(&from), addr_str(&host_addr));
                 host_addr = from;
             }
-            if (type == T_BYE && welcomed && g8(&in) == NETW_BYE_REMOVED) {
-                say("the host removed this console from its lobby");
-                refuse(REFUSED_REMOVED);
-                free(got);
-                return -1;
+            if (type == T_BYE && !welcomed && again.n)
+                continue; /* the old host's, said more than once */
+            if (type == T_BYE && welcomed) {
+                unsigned why = g8(&in);
+                if (why == NETW_BYE_REMOVED) {
+                    say("the host removed this console from its lobby");
+                    refuse(REFUSED_REMOVED);
+                    free(got);
+                    return -1;
+                }
+                /* A game under way goes on without this host, or goes back
+                 * to its lobby. */
+                if (again.going && (again_bye(why) || why == NETW_BYE_REGROUP) && again_can(1)) {
+                    free(got);
+                    return again_lobby(bye_reason(why));
+                }
             }
             if (type == T_BYE) {
                 say("the host closed the game");
@@ -8243,6 +9318,7 @@ static int join_lobby(const char *address)
                     for (unsigned k = 0; k < wn; k++)
                         what[k] = (char)g8(&in);
                     what[in.bad ? 0 : wn] = 0;
+                    plain(what);
                     eq = strchr(what, '=');
                     snprintf(env, sizeof(env), "%.*s", eq ? (int)(eq - what) : 0, what);
                     netsim_value_of(sim_here, env, mine, sizeof(mine));
@@ -8260,6 +9336,24 @@ static int join_lobby(const char *address)
                     refuse(REFUSED_LOCKED);
                     free(got);
                     return -1;
+                }
+                if (why == NETW_REJECT_KEPT) {
+                    unsigned mins = g8(&in);
+                    snprintf(refused_line, sizeof(refused_line),
+                             "Someone in the game lost the connection and can still come back. Try again in %u minute%s.",
+                             mins ? mins : 1, mins > 1 ? "s" : "");
+                    say("the only place left in the game is kept for a player who lost the connection (%u min); "
+                        "netplay off", mins);
+                    refuse(REFUSED_KEPT);
+                    free(got);
+                    return -1;
+                }
+                if (why == NETW_REJECT_PLAYING && again.n) {
+                    say("the game can't take this console yet");
+                    refused_online = online;
+                    refuse(REFUSED_PLAYING);
+                    free(got);
+                    return JOIN_AGAIN;
                 }
                 if (why == NETW_REJECT_PLAYING) {
                     say("the host is mid-game; join again once it is back in its lobby; netplay off");
@@ -8286,10 +9380,13 @@ static int join_lobby(const char *address)
                     for (unsigned k = 0; k < sn; k++)
                         sim_session[k] = (char)g8(&in);
                     sim_session[in.bad ? 0 : sn] = 0;
+                    plain(sim_session);
                     say("sim settings (the session's, from the host): %s", sim_session);
+                    again.going = in.left && g8(&in) != 0;
                 }
                 key = h.key;
                 my_peer = (unsigned)local_port;
+                host_port = h.peer;
                 welcomed = 1;
                 welcomed_us = now_us();
                 ready_sent = -1;
@@ -8357,7 +9454,7 @@ static int join_lobby(const char *address)
                 /* The game is under way: this console joins it, from its
                  * start (above, "Joining mid-game"). */
                 uint64_t hv;
-                unsigned d = g8(&in), rb, rw, dv, mv, resuming;
+                unsigned d = g8(&in), rb, rw, dv, mv, resuming, tt;
                 uint32_t start_len;
                 start_mask = (uint8_t)g8(&in);
                 hv = g64(&in);
@@ -8367,6 +9464,7 @@ static int join_lobby(const char *address)
                 mv = g8(&in);
                 start_len = g32(&in);
                 resuming = in.left ? g8(&in) : 0;
+                tt = in.left ? g8(&in) : 0;
                 if (in.bad || resuming > 1 || (resuming && (!online || !gdl_resume_present(resume_local))) ||
                     d < 1 || d > 10 || start_len > blob_len || start_len > BLOB_MAX)
                     continue;
@@ -8390,6 +9488,7 @@ static int join_lobby(const char *address)
                 say("the game is under way: this console joins it as player %d, catching up from its start "
                     "(players %x then, delay %u)", local_port + 1, start_mask, delay);
                 begin_session();
+                term = tt; /* the takeovers before this console came */
                 cu_live_begin();
                 return 0;
             }
@@ -8550,6 +9649,7 @@ int gdl_net_start(void)
         cut_direct = strcmp(what, "direct") == 0;
         rebind_frame = (uint32_t)atoi(setting("GDL_NET_REBIND", "0"));
         leave_at = (uint32_t)atoi(setting("GDL_NET_LEAVE_AT", "0"));
+        snprintf(late_end_how, sizeof(late_end_how), "%s", setting("GDL_NET_LATE_END", ""));
         {
             const char *c = setting("GDL_NET_CHAT_AT", "");
             unsigned f;
@@ -8723,6 +9823,8 @@ int gdl_net_start(void)
         if (srv_n == 0 || servers_next(0, 1) < 0) {
             say(srv_n ? "the server %s can't be found; online play off" :
                         "online play needs the server's address ([net] server = host:port in gdl.ini)", srv);
+            if (srv_n)
+                refuse(REFUSED_NO_ANSWER);
             r = -1;
         }
         memset(room_code, 0, sizeof(room_code));
@@ -8740,14 +9842,19 @@ int gdl_net_start(void)
         }
     }
     if (r == 0) {
+        again_read();
         if (mode == 1)
             r = host_lobby(atoi(setting("GDL_NET_PLAYERS", "0")));
         else
-            r = join_lobby(setting("GDL_NET_ADDRESS", "auto"));
+            while ((r = join_lobby(setting("GDL_NET_ADDRESS", "auto"))) == JOIN_AGAIN && (r = again_wait()) == 0)
+                ;
     }
     online_room = NULL;
     if (r == 0 && active)
         return 0;
+    gdl_store_end(); /* the saves may be loaded already: a normal game next uses the disk's */
+    free(blob);      /* a join's is only as big as its host's set; make_blob needs GDL_STORE_MAX */
+    blob = NULL;
     online_leave();
     online = 0;
     close_sock(sock);
@@ -8756,11 +9863,18 @@ int gdl_net_start(void)
     mode = 0;
     active = 0;
     gdl_net_configure(0);
+    /* The rest of a start that came to nothing, the port the host gave too. */
+    blob_len = blob_chunks = 0;
+    late_forget();
+    local_port = 0;
     if (r == 1) {
         say("left the lobby");
         return 1;
     }
-    say("playing alone");
+    /* Only logged: the lobby's note stays why (no room has that code, the
+     * server doesn't answer), which Join online shows (net_screen.c). */
+    printf("gdl: net: playing alone\n");
+    fflush(stdout);
     return 0;
 }
 

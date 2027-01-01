@@ -14,12 +14,6 @@ static FILE *files[GDL_FD_MAX];
  * leaves them alone. */
 static unsigned char side[GDL_FD_MAX];
 
-void gdl_fd_side(int fd)
-{
-    if (fd > 0 && fd < GDL_FD_MAX)
-        side[fd] = 1;
-}
-
 int gdl_fd_put(FILE *fp)
 {
     if (!fp)
@@ -49,6 +43,26 @@ FILE *gdl_fd_take(int fd)
         side[fd] = 0;
     }
     return fp;
+}
+
+/* fakelib.c, when a file of the disc's can't be opened or read
+ * (src/game/patches.txt): its drive was pulled, or the files aren't all
+ * there. gdl_fopen has logged which. The hook (net_screen.c) starts the game
+ * again at its start screen; it returns when the run has none, and the
+ * game's own message box comes up. */
+void (*gdl_disc_failed_hook)(void);
+
+void gdl_disc_failed(void)
+{
+    static int said;
+
+    if (said)
+        return;
+    said = 1;
+    fprintf(stderr, "gdl: a file on the disc can't be opened or read; the game can't go on\n");
+    fflush(stderr);
+    if (gdl_disc_failed_hook)
+        gdl_disc_failed_hook();
 }
 
 /* Rollback (netstate.c): each open game file's position, so a re-run frame
@@ -97,4 +111,30 @@ size_t gdl_fd_sim_state(void *buf, size_t cap, int restore)
         }
     }
     return need;
+}
+
+/* The sound side's file fd, under a handle from the table's other end; the
+ * new handle. It opens and closes as the mixer plays: among the game's
+ * handles it would move them by one on one console and not on another, and
+ * a live copy brings the host's handle. */
+int gdl_fd_side(int fd)
+{
+    FILE *fp = gdl_fd_take(fd);
+    for (int i = GDL_FD_MAX - 1; fp && i > 0; i--)
+        if (!files[i]) {
+            files[i] = fp;
+            side[i] = 1;
+            return i;
+        }
+    return fd;
+}
+
+/* The game's own open files, closed (ml_mem.c's gdl_io_reopen). */
+void gdl_fd_close_game(void)
+{
+    for (int i = 1; i < GDL_FD_MAX; i++)
+        if (files[i] && !side[i]) {
+            gdl_disc_fclose(files[i]);
+            files[i] = NULL;
+        }
 }

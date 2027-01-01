@@ -1,4 +1,5 @@
-/* The few SDL calls net.c makes, for tools/natbox's Linux probe (no SDL). */
+/* The few SDL calls net.c makes, for tools/natbox's Linux probe and
+ * tools/scripts/netfuzz (no SDL). */
 #ifndef NATBOX_SDL_SHIM_H
 #define NATBOX_SDL_SHIM_H
 #include <stdint.h>
@@ -28,4 +29,6 @@ static inline void SDL_Delay(Uint32 ms)
 
 #define SDL_strcasecmp strcasecmp
 #define SDL_toupper toupper
+#define SDL_free free
+#define SDL_SCANCODE_F1 58
 #endif

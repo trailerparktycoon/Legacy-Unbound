@@ -1,11 +1,25 @@
 /* The rasterizer (ui_draw.h). Fills accumulate each edge's signed area
  * into a float buffer over the path's bounding box; a running sum along
- * each row is then the exact coverage of every pixel. */
+ * each row is then the exact coverage of every pixel. Between two cells an
+ * edge touched the coverage doesn't change, so a row is drawn as runs, and
+ * a big shape costs little more than its outline: what lets the pages be
+ * drawn at a 4K screen's own pixels. */
 #include "ui_draw.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define UI_SSE2 1
+#elif defined(__ARM_NEON) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define UI_NEON 1
+#endif
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 #define KAPPA 0.5522848f /* cubic control distance for a quarter circle */
 
@@ -18,8 +32,14 @@ static int npts, cap_pts;
 static int *starts; /* first point of each contour */
 static int nstarts, cap_starts;
 static float cur_x, cur_y; /* the pen, in pixels */
-static float *acc;
+static float *acc; /* all zero between fills */
 static size_t cap_acc;
+/* A bit for each block of cells an edge touched, MARK_WORDS words a row;
+ * all zero between fills too. */
+static uint32_t *marks;
+static size_t cap_marks;
+#define BLOCK 4 /* 16 cells a block */
+#define MARK_WORDS(cells) ((((cells) - 1) >> (BLOCK + 5)) + 1)
 
 float ui_clamp01(float v)
 {
@@ -73,13 +93,80 @@ void ui_clip(UiCanvas *c, float x, float y, float w, float h)
     c->cy1 = y1 < c->h ? y1 : c->h;
 }
 
+/* n pixels of one color. */
+static void run_solid(uint32_t *d, int n, uint32_t color)
+{
+    int i = 0;
+
+    color |= 0xFF000000u;
+#if defined(UI_SSE2)
+    {
+        __m128i v = _mm_set1_epi32((int)color);
+        for (; i + 4 <= n; i += 4)
+            _mm_storeu_si128((__m128i *)(d + i), v);
+    }
+#elif defined(UI_NEON)
+    {
+        uint32x4_t v = vdupq_n_u32(color);
+        for (; i + 4 <= n; i += 4)
+            vst1q_u32(d + i, v);
+    }
+#endif
+    for (; i < n; i++)
+        d[i] = color;
+}
+
+/* n pixels toward a color by a / 255, each channel rounded to nearest. The
+ * sums stay under 65536, where (v + 1 + (v >> 8)) >> 8 is v / 255. */
+static void run_mix(uint32_t *d, int n, uint32_t color, unsigned a)
+{
+    unsigned ia = 255 - a;
+    unsigned sr = ((color >> 16) & 0xFF) * a + 127, sg = ((color >> 8) & 0xFF) * a + 127, sb = (color & 0xFF) * a + 127;
+    int i = 0;
+
+#if defined(UI_SSE2)
+    {
+        const __m128i zero = _mm_setzero_si128(), one = _mm_set1_epi16(1), opaque = _mm_set1_epi32((int)0xFF000000u);
+        const __m128i k = _mm_set1_epi16((short)ia);
+        const __m128i s = _mm_set_epi16(0, (short)sr, (short)sg, (short)sb, 0, (short)sr, (short)sg, (short)sb);
+        for (; i + 4 <= n; i += 4) {
+            __m128i v = _mm_loadu_si128((const __m128i *)(d + i));
+            __m128i lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(v, zero), k), s);
+            __m128i hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(v, zero), k), s);
+            lo = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(lo, one), _mm_srli_epi16(lo, 8)), 8);
+            hi = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(hi, one), _mm_srli_epi16(hi, 8)), 8);
+            _mm_storeu_si128((__m128i *)(d + i), _mm_or_si128(_mm_packus_epi16(lo, hi), opaque));
+        }
+    }
+#elif defined(UI_NEON)
+    {
+        const uint16x8_t one = vdupq_n_u16(1);
+        const uint32x4_t opaque = vdupq_n_u32(0xFF000000u);
+        const uint8x8_t k = vdup_n_u8((uint8_t)ia);
+        const uint16_t sums[8] = {(uint16_t)sb, (uint16_t)sg, (uint16_t)sr, 0,
+                                  (uint16_t)sb, (uint16_t)sg, (uint16_t)sr, 0};
+        const uint16x8_t s = vld1q_u16(sums);
+        for (; i + 4 <= n; i += 4) {
+            uint8x16_t v = vreinterpretq_u8_u32(vld1q_u32(d + i));
+            uint16x8_t lo = vmlal_u8(s, vget_low_u8(v), k), hi = vmlal_u8(s, vget_high_u8(v), k);
+            uint8x8_t l = vshrn_n_u16(vaddq_u16(vaddq_u16(lo, one), vshrq_n_u16(lo, 8)), 8);
+            uint8x8_t h = vshrn_n_u16(vaddq_u16(vaddq_u16(hi, one), vshrq_n_u16(hi, 8)), 8);
+            vst1q_u32(d + i, vorrq_u32(vreinterpretq_u32_u8(vcombine_u8(l, h)), opaque));
+        }
+    }
+#endif
+    for (; i < n; i++) {
+        unsigned r = sr + ((d[i] >> 16) & 0xFF) * ia, g = sg + ((d[i] >> 8) & 0xFF) * ia, b = sb + (d[i] & 0xFF) * ia;
+        d[i] = 0xFF000000u | (r / 255) << 16 | (g / 255) << 8 | b / 255;
+    }
+}
+
 void ui_clear(UiCanvas *c, uint32_t color)
 {
-    int y, x;
+    int y;
 
     for (y = c->cy0; y < c->cy1; y++)
-        for (x = c->cx0; x < c->cx1; x++)
-            c->px[(size_t)y * c->w + x] = color | 0xFF000000u;
+        run_solid(c->px + (size_t)y * c->w + c->cx0, c->cx1 - c->cx0, color);
 }
 
 static void add_pt(float x, float y)
@@ -160,9 +247,20 @@ void ui_close(UiCanvas *c)
     (void)c; /* every contour is closed when filled */
 }
 
-/* One edge into the accumulation buffer (w + 2 floats a row, h rows). */
-static void acc_line(float *a, int w, int h, float x0, float y0, float x1, float y1)
+/* Cells x0 to x1 of a row were touched. */
+static void mark(uint32_t *m, int x0, int x1)
 {
+    int b;
+
+    for (b = x0 >> BLOCK; b <= x1 >> BLOCK; b++)
+        m[b >> 5] |= 1u << (b & 31);
+}
+
+/* One edge into the accumulation buffer (w + 2 floats a row, h rows) and
+ * its marks. */
+static void acc_line(float *a, uint32_t *m, int w, int h, float x0, float y0, float x1, float y1)
+{
+    int mw = MARK_WORDS(w + 2);
     float dir = 1.0f, dxdy, x;
     int y, yend;
 
@@ -200,6 +298,7 @@ static void acc_line(float *a, int w, int h, float x0, float y0, float x1, float
         x0floor = floorf(xa);
         x0i = (int)x0floor;
         x1i = (int)ceilf(xb);
+        mark(m + (size_t)y * mw, x0i, x1i > x0i ? x1i : x0i + 1);
         if (x1i <= x0i + 1) {
             float xmf = 0.5f * (xa + xb) - x0floor;
             row[x0i] += d - d * xmf;
@@ -247,11 +346,41 @@ static void blend(uint32_t *dst, uint32_t src, float a)
     *dst = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
 }
 
+/* n pixels at one coverage, in a color with alpha al (0 to 255). */
+static void run(uint32_t *d, int n, uint32_t color, unsigned al, float cov)
+{
+    int i;
+
+    cov = fabsf(cov);
+    if (cov <= 0.002f || !al)
+        return;
+    if (cov > 0.9999f) { /* inside: whole but for the sum's rounding */
+        if (al == 255)
+            run_solid(d, n, color);
+        else
+            run_mix(d, n, color, al);
+        return;
+    }
+    cov *= al / 255.0f;
+    for (i = 0; i < n; i++)
+        blend(d + i, color, cov);
+}
+
+static int low_bit(uint32_t v)
+{
+#ifdef _MSC_VER
+    unsigned long i;
+    _BitScanForward(&i, v);
+    return (int)i;
+#else
+    return __builtin_ctz(v);
+#endif
+}
+
 static void fill_path(UiCanvas *c, float gy0, uint32_t top, float gy1, uint32_t bottom, int grad)
 {
     float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
-    int i, k, bx0, by0, bx1, by1, bw, bh, x, y;
-    size_t need;
+    int i, k, bx0, by0, bx1, by1, bw, bh, cells, mw, y;
 
     if (npts < 3)
         return;
@@ -273,38 +402,57 @@ static void fill_path(UiCanvas *c, float gy0, uint32_t top, float gy1, uint32_t 
     bh = by1 - by0;
     if (bw <= 0 || bh <= 0)
         return;
-    need = (size_t)(bw + 2) * bh;
-    if (need > cap_acc) {
-        cap_acc = need;
-        acc = realloc(acc, cap_acc * sizeof *acc);
+    cells = bw + 2;
+    mw = MARK_WORDS(cells);
+    if ((size_t)cells * bh > cap_acc) {
+        cap_acc = (size_t)cells * bh;
+        free(acc);
+        acc = calloc(cap_acc, sizeof *acc);
     }
-    memset(acc, 0, need * sizeof *acc);
+    if ((size_t)mw * bh > cap_marks) {
+        cap_marks = (size_t)mw * bh;
+        free(marks);
+        marks = calloc(cap_marks, sizeof *marks);
+    }
     for (k = 0; k < nstarts; k++) {
         int s = starts[k], e = k + 1 < nstarts ? starts[k + 1] : npts;
         for (i = s; i < e; i++) {
             Pt p = pts[i], q = pts[i + 1 < e ? i + 1 : s];
-            acc_line(acc, bw, bh, p.x - bx0, p.y - by0, q.x - bx0, q.y - by0);
+            acc_line(acc, marks, bw, bh, p.x - bx0, p.y - by0, q.x - bx0, q.y - by0);
         }
     }
     gy0 = (gy0 + c->oy) * c->scale;
     gy1 = (gy1 + c->oy) * c->scale;
     for (y = 0; y < bh; y++) {
-        float *row = acc + (size_t)y * (bw + 2), sum = 0.0f;
+        float *row = acc + (size_t)y * cells, sum = 0.0f;
+        uint32_t *m = marks + (size_t)y * mw;
         uint32_t *dst = c->px + (size_t)(by0 + y) * c->w + bx0;
-        uint32_t col = top;
-        float ca;
+        uint32_t col = top, al;
+        int x = 0; /* drawn up to here; sum is the coverage from here on */
         if (grad)
             col = ui_mix(top, bottom, gy1 > gy0 ? (by0 + y + 0.5f - gy0) / (gy1 - gy0) : 0.0f);
-        ca = ((col >> 24) & 0xFF) / 255.0f;
-        for (x = 0; x < bw; x++) {
-            float cov;
-            sum += row[x];
-            cov = fabsf(sum);
-            if (cov > 1.0f)
-                cov = 1.0f;
-            if (cov > 0.002f)
-                blend(dst + x, col & 0xFFFFFFu, cov * ca);
+        al = col >> 24;
+        for (k = 0; k < mw; k++) {
+            uint32_t bits = m[k];
+            m[k] = 0;
+            while (bits) {
+                int cell = ((k << 5) + low_bit(bits)) << BLOCK, end = cell + (1 << BLOCK);
+                bits &= bits - 1;
+                if (end > cells)
+                    end = cells;
+                for (; cell < end; cell++) {
+                    if (row[cell] == 0.0f)
+                        continue;
+                    if (cell < bw) {
+                        run(dst + x, cell - x, col, al, sum);
+                        x = cell;
+                        sum += row[cell];
+                    }
+                    row[cell] = 0.0f;
+                }
+            }
         }
+        run(dst + x, bw - x, col, al, sum);
     }
 }
 
@@ -412,6 +560,91 @@ void ui_ring(UiCanvas *c, float x, float y, float r, float t, uint32_t color)
     ui_fill(c, color);
 }
 
+/* n pixels from column i toward a color, each by its own alpha: (far - its
+ * distance from the middle column squared) * k, up to top. Rounded as in
+ * run_mix. */
+static void run_glow(uint32_t *d, int n, int i, uint32_t color, float mid, float far, float k, float top)
+{
+    unsigned sr = (color >> 16) & 0xFF, sg = (color >> 8) & 0xFF, sb = color & 0xFF;
+    float off = 0.5f - mid;
+    int end = i + n;
+
+#if defined(UI_SSE2)
+    {
+        const __m128i zero = _mm_setzero_si128(), one = _mm_set1_epi16(1), opaque = _mm_set1_epi32((int)0xFF000000u);
+        const __m128i whole = _mm_set1_epi16(255), half = _mm_set1_epi16(127), next = _mm_set_epi32(3, 2, 1, 0);
+        const __m128i s = _mm_set_epi16(0, (short)sr, (short)sg, (short)sb, 0, (short)sr, (short)sg, (short)sb);
+        for (; i + 4 <= end; i += 4, d += 4) {
+            __m128 dx = _mm_add_ps(_mm_cvtepi32_ps(_mm_add_epi32(_mm_set1_epi32(i), next)), _mm_set1_ps(off));
+            __m128 f = _mm_mul_ps(_mm_sub_ps(_mm_set1_ps(far), _mm_mul_ps(dx, dx)), _mm_set1_ps(k));
+            __m128i a = _mm_cvttps_epi32(_mm_add_ps(_mm_min_ps(_mm_max_ps(f, _mm_setzero_ps()), _mm_set1_ps(top)), _mm_set1_ps(0.5f)));
+            __m128i v = _mm_loadu_si128((const __m128i *)d), al, ah, lo, hi;
+            a = _mm_or_si128(a, _mm_slli_epi32(a, 16));
+            al = _mm_unpacklo_epi32(a, a);
+            ah = _mm_unpackhi_epi32(a, a);
+            lo = _mm_add_epi16(_mm_mullo_epi16(s, al), _mm_mullo_epi16(_mm_unpacklo_epi8(v, zero), _mm_sub_epi16(whole, al)));
+            hi = _mm_add_epi16(_mm_mullo_epi16(s, ah), _mm_mullo_epi16(_mm_unpackhi_epi8(v, zero), _mm_sub_epi16(whole, ah)));
+            lo = _mm_add_epi16(lo, half);
+            hi = _mm_add_epi16(hi, half);
+            lo = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(lo, one), _mm_srli_epi16(lo, 8)), 8);
+            hi = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(hi, one), _mm_srli_epi16(hi, 8)), 8);
+            _mm_storeu_si128((__m128i *)d, _mm_or_si128(_mm_packus_epi16(lo, hi), opaque));
+        }
+    }
+#elif defined(UI_NEON)
+    {
+        const int32_t steps[4] = {0, 1, 2, 3};
+        const int32x4_t next = vld1q_s32(steps);
+        const uint16x8_t one = vdupq_n_u16(1), half = vdupq_n_u16(127);
+        const uint32x4_t opaque = vdupq_n_u32(0xFF000000u);
+        const uint8x8_t s = vreinterpret_u8_u32(vdup_n_u32(color & 0xFFFFFFu));
+        for (; i + 4 <= end; i += 4, d += 4) {
+            float32x4_t dx = vaddq_f32(vcvtq_f32_s32(vaddq_s32(vdupq_n_s32(i), next)), vdupq_n_f32(off));
+            float32x4_t f = vmulq_f32(vsubq_f32(vdupq_n_f32(far), vmulq_f32(dx, dx)), vdupq_n_f32(k));
+            uint32x4_t a = vcvtq_u32_f32(vaddq_f32(vminq_f32(vmaxq_f32(f, vdupq_n_f32(0)), vdupq_n_f32(top)), vdupq_n_f32(0.5f)));
+            uint8x16_t v = vreinterpretq_u8_u32(vld1q_u32(d)), by = vreinterpretq_u8_u32(vmulq_n_u32(a, 0x01010101u));
+            uint8x16_t rest = vmvnq_u8(by);
+            uint16x8_t lo = vmlal_u8(vmlal_u8(half, s, vget_low_u8(by)), vget_low_u8(v), vget_low_u8(rest));
+            uint16x8_t hi = vmlal_u8(vmlal_u8(half, s, vget_high_u8(by)), vget_high_u8(v), vget_high_u8(rest));
+            uint8x8_t l = vshrn_n_u16(vaddq_u16(vaddq_u16(lo, one), vshrq_n_u16(lo, 8)), 8);
+            uint8x8_t h = vshrn_n_u16(vaddq_u16(vaddq_u16(hi, one), vshrq_n_u16(hi, 8)), 8);
+            vst1q_u32(d, vorrq_u32(vreinterpretq_u32_u8(vcombine_u8(l, h)), opaque));
+        }
+    }
+#endif
+    for (; i < end; i++, d++) {
+        float dx = (float)i + off, f = (far - dx * dx) * k;
+        unsigned a = (unsigned)((f < 0.0f ? 0.0f : f > top ? top : f) + 0.5f), ia = 255 - a;
+        unsigned r = sr * a + ((*d >> 16) & 0xFF) * ia + 127, g = sg * a + ((*d >> 8) & 0xFF) * ia + 127;
+        unsigned b = sb * a + (*d & 0xFF) * ia + 127;
+        *d = 0xFF000000u | (r / 255) << 16 | (g / 255) << 8 | b / 255;
+    }
+}
+
+void ui_glow(UiCanvas *c, float x, float y, float outer, float inner, uint32_t color)
+{
+    float mx = (x + c->ox) * c->scale, my = (y + c->oy) * c->scale;
+    float ro = outer * c->scale, ri = inner * c->scale, top = (float)(color >> 24);
+    int j = (int)floorf(my - ro), j1 = (int)ceilf(my + ro);
+
+    if (j < c->cy0) j = c->cy0;
+    if (j1 > c->cy1) j1 = c->cy1;
+    for (; j < j1; j++) {
+        float dy = (float)j + 0.5f - my, far = ro * ro - dy * dy, wide;
+        int i0, i1;
+
+        if (far <= 0.0f)
+            continue;
+        wide = sqrtf(far);
+        i0 = (int)floorf(mx - wide);
+        i1 = (int)ceilf(mx + wide);
+        if (i0 < c->cx0) i0 = c->cx0;
+        if (i1 > c->cx1) i1 = c->cx1;
+        if (i0 < i1)
+            run_glow(c->px + (size_t)j * c->w + i0, i1 - i0, i0, color, mx, far, top / (ro * ro - ri * ri), top);
+    }
+}
+
 void ui_polyline(UiCanvas *c, const float *xy, int n, float width, uint32_t color)
 {
     float hw = width / 2;
@@ -480,7 +713,10 @@ void ui_blit_mask(UiCanvas *c, const uint8_t *mask, int mw, int mh, int px, int 
             uint8_t m = mask[(size_t)y * mw + x];
             if (!m || dx < c->cx0 || dx >= c->cx1)
                 continue;
-            blend(c->px + (size_t)dy * c->w + dx, color & 0xFFFFFFu, m / 255.0f * ca);
+            if (color >> 24 == 255)
+                run_mix(c->px + (size_t)dy * c->w + dx, 1, color, m);
+            else
+                blend(c->px + (size_t)dy * c->w + dx, color & 0xFFFFFFu, m / 255.0f * ca);
         }
     }
 }

@@ -2,12 +2,15 @@
  * hint stays steady while the box is empty, the cursor blinks after typed
  * text, and text input is off from the platform's start until the page's
  * first OK or tap turns it on. Back ends typing first, then leaves the
- * page, on every platform; with the box empty it leaves at once. */
+ * page, on every platform; with the box empty it leaves at once. And the
+ * sent page's QR code, read back from the picture, is the link's, with
+ * whole pixels a module at every size the page is drawn at. */
 #include "gdl_platform.h"
 #include "ui_font.h"
 #include "ui_report.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define W 960
@@ -248,6 +251,62 @@ static void with_system_keyboard(void)
     ui_report_close(&rep);
 }
 
+/* The sent page at scale pixels a unit, lw x lh units: the drawn QR code
+ * against the encoder's own. Nothing else on the page is pure white. */
+static void qr_reads(float lw, float lh, float scale)
+{
+    const uint32_t white = UI_RGB(255, 255, 255), black = UI_RGB(0, 0, 0);
+    int w = (int)(lw * scale + 0.01f), h = (int)(lh * scale + 0.01f), n, x0 = w, y0 = h, x1 = -1, y1 = -1, cell, wrong = 0;
+    uint32_t *px = malloc((size_t)w * h * 4);
+    UiCanvas c;
+
+    CHECK(px != NULL);
+    if (!px)
+        return;
+    memset(&rep, 0, sizeof rep);
+    rep.step = UI_REP_SENT;
+    rep.github = 1;
+    strcpy(rep.code, "K7QX2M");
+    n = rep.qr_size = gdl_report_qr("https://github.com/trailerparktycoon/Legacy-Unbound/issues/new?template=bug.yml"
+                                    "&code=K7QX2M&platform=Windows&version=0.9.9", rep.qr);
+    ui_canvas_init(&c, px, w, h, scale);
+    ui_clear(&c, UI_RGB(10, 10, 20));
+    ui_report_draw(&c, &rep, lw, lh);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (px[y * w + x] == white) {
+                x0 = x < x0 ? x : x0;
+                y0 = y < y0 ? y : y0;
+                x1 = x > x1 ? x : x1;
+                y1 = y > y1 ? y : y1;
+            }
+    CHECK(n > 0 && x1 > x0 && x1 - x0 == y1 - y0);
+    cell = (x1 - x0 + 1) / (n + 8);
+    CHECK(cell > 0 && cell * (n + 8) == x1 - x0 + 1);
+    if (cell > 0)
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++) {
+                int mx = (x - x0) / cell - 4, my = (y - y0) / cell - 4;
+                int dark = mx >= 0 && my >= 0 && mx < n && my < n && rep.qr[my * n + mx];
+                wrong += px[y * w + x] != (dark ? black : white);
+            }
+    if (wrong || cell <= 0)
+        fprintf(stderr, "%d x %d: %d pixels of the QR code are wrong\n", w, h, wrong);
+    CHECK(wrong == 0);
+    free(px);
+}
+
+/* The game's sizes, 720p to 4K, and the launcher's quarter steps. */
+static void qr_sizes(void)
+{
+    static const float game[] = {1.0f, 1280 / 960.0f, 1920 / 960.0f, 2560 / 960.0f, 3.0f, 4.0f};
+
+    for (size_t i = 0; i < sizeof game / sizeof game[0]; i++)
+        qr_reads(960, 540, game[i]);
+    for (float k = 1.0f; k <= 3.0f; k += 0.25f)
+        qr_reads(960, 600, k);
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -261,6 +320,7 @@ int main(int argc, char **argv)
     click_cancel();
     with_screen_keyboard();
     with_system_keyboard();
+    qr_sizes();
     gdl_platform_shutdown();
     if (failures) {
         fprintf(stderr, "report_box: %d failed\n", failures);

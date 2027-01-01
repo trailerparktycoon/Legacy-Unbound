@@ -16,7 +16,9 @@ Checks, on either machine unless named:
      (read from the updaters' sources: the PC launcher's Windows zip, the
      Switch's gdl.nro, the Mac zip, the Linux tarball, Android's APK) is
      there, so a rename can't break updates; and none the previous release
-     had is missing (players on that platform would get no update);
+     had is missing (players on that platform would get no update). A
+     package without FFmpeg's libraries is a warning: its game skips every
+     movie (release.py stages one only when that was meant);
   b. versions: each game binary in each asset (gdl.exe, gdl-launcher.exe,
      gdl.nro, the Mac app's and the Linux folder's gdl and gdl-launcher,
      the APK's libmain.so) carries GDL_VERSION=X, not dev; every game
@@ -32,8 +34,9 @@ Checks, on either machine unless named:
   c. a clean first run of this machine's asset (the Mac: the app from the
      Mac zip; the PC: gdl.exe from the Windows zip), unpacked into an empty
      folder with an empty user folder: with --disc, a headless run into A1
-     that reports version X and stops at its frame limit, and the fighting
-     run of tools/scripts/gamecheck.py when that is there; netcheck.py
+     that reports version X and stops at its frame limit, and the fight,
+     the pickup and every released version's saves
+     (tools/scripts/gamecheck.py, when that is there); netcheck.py
      against the mock service as version X (the version the live service
      will see); and with no disc, and with a disc folder holding only
      VIDEO_TS, the game stops with exit 71 and says why in its log, never
@@ -148,9 +151,11 @@ SIM = ("decomp", "src/game/", "src/platform/xdk/xapi/net.c", "src/platform/xdk/x
 # only with GDL_BOT), the build lists, and entry.c, the
 # port's start and per-frame debug hooks (rollback, the state hash and
 # netstate it calls are counted in their own files).
-NOT_SIM = ("src/game/net_screen.c", "src/game/net_title.c", "src/game/gfx_menu.c", "src/game/buttons_menu.c",
+NOT_SIM = ("src/game/net_screen.c", "src/game/net_title.c", "src/game/gfx_menu.c", "src/game/gfx_restart.c",
+           "src/game/gfx_restart.h", "src/game/buttons_menu.c",
            "src/game/menu_fit.c", "src/game/menu_fit.h",
-           "src/game/ui_shots.c", "src/game/netcheck.c", "src/game/gamecheck.c", "src/game/screenlog.c",
+           "src/game/ui_shots.c", "src/game/controls_help.c",
+           "src/game/netcheck.c", "src/game/gamecheck.c", "src/game/screenlog.c",
            "src/game/fatal_log.c",
            "src/game/fatal_version.c", "src/game/win_crash.c", "src/game/mac_crash.c", "src/game/linux_crash.c",
            "src/game/android_crash.c", "src/game/stub_log.c", "src/game/player_watch.c", "src/game/tests/",
@@ -199,7 +204,7 @@ def updater_names(root=ROOT):
     return out
 
 
-def check_assets(staged, prev_names, fails, notes):
+def check_assets(staged, prev_names, fails, notes, warns):
     names = sorted(n for n in os.listdir(staged))
     try:
         with open(os.path.join(staged, "SHA256SUMS"), encoding="ascii") as f:
@@ -234,6 +239,13 @@ def check_assets(staged, prev_names, fails, notes):
                          % (n, who))
         else:
             notes.append("a: %s (%s) not in this release" % (n, who))
+    # gdl.nro has FFmpeg linked in: release.py reads its build folder.
+    for n in (release.WIN_ZIP, release.MAC_ZIP, release.LINUX_ASSET, release.ANDROID_APK):
+        try:
+            if n in files and not release.carries_ffmpeg(n, os.path.join(staged, n)):
+                warns.append("a: %s lacks FFmpeg's libraries, so its game skips every movie: was that meant?" % n)
+        except (OSError, zipfile.BadZipFile, tarfile.TarError) as e:
+            fails.append("a: %s can't be read: %s" % (n, e))
 
 
 # ---- b. versions and the net id ----
@@ -513,13 +525,13 @@ def check_first_run(staged, version, disc, work, fails, notes, warns):
             notes.append("c: the first run reports version %s, fills the data and plays A1 to frame 1800" % version)
         gc = os.path.join(ROOT, "tools", "scripts", "gamecheck.py")
         if os.path.exists(gc):
-            p = subprocess.run([sys.executable, gc, "--exe", exe, "--disc", disc, "--only", "fight", "--work",
-                                os.path.join(work, "gamecheck")], capture_output=True, text=True)
+            p = subprocess.run([sys.executable, gc, "--exe", exe, "--disc", disc, "--only", "fight", "--only", "pickup",
+                                "--work", os.path.join(work, "gamecheck")], capture_output=True, text=True)
             if p.returncode:
                 fails += ["c: gamecheck " + l[5:] for l in p.stdout.splitlines() if l.startswith("FAIL ")] or \
                     ["c: gamecheck.py failed"]
             else:
-                notes.append("c: the fighting run's rules hold (gamecheck.py)")
+                notes.append("c: the game's rules hold, and every released version's saves load (gamecheck.py)")
         else:
             warns.append("c: tools/scripts/gamecheck.py isn't on this commit; the game's rules not checked")
     else:
@@ -809,7 +821,10 @@ def check_online(staged, prev, nid, prev_id, disc, work, fails, notes, warns):
     scripts = os.path.join(ROOT, "tools", "scripts")
     env = dict(os.environ, GDL_FIXED_CLOCK="1", GDL_WATCHDOG="30")
     if sys.platform == "darwin":
-        env["SDL_VIDEODRIVER"] = "offscreen"
+        # GDL_HEADLESS's hidden window: SDL's offscreen driver has no GL on a
+        # Mac, and with no window a refused joiner can't show its "different
+        # version" page and plays alone instead of closing.
+        env["SDL_VIDEODRIVER"] = "cocoa"
     subprocess.run([sys.executable, os.path.join(scripts, "netrun.py"), "rc-online", "--frames", "600", "--no-ref",
                     "--exe", rc[0], "--join-exe", old[0], "--disc", disc, "--timeout", "120",
                     "--pad", os.path.join(scripts, "four_players_pad.txt"),
@@ -1056,8 +1071,31 @@ def check_short_tour(exe, disc, work, fails, notes):
 
 # The report's platform per device kind (netcheck.py --platform takes any
 # of a list): a Steam Deck reports steamdeck, another Linux machine linux.
-DEVICE_PLATFORM = {"android": "android", "android-ext": "android", "rg552": "android", "ssh": "steamdeck,linux",
-                   "deck": "steamdeck,linux", "switch": "switch"}
+DEVICE_PLATFORM = {"android": "android", "android-ext": "android", "rg552": "android", "odin2": "android",
+                   "ssh": "steamdeck,linux", "deck": "steamdeck,linux", "switch": "switch"}
+
+
+def first_start(dev, out):
+    """The app started once on a fresh install, before the first measured run:
+    why that failed, or None.
+
+    A known fault in 0.9.9: the game opens its log before it has asked
+    Android for the app's external files folder. push-disc has just made that
+    folder, as adb's own user, and Android gives it to the app only when the
+    app asks. So the first start after a fresh install couldn't write the
+    GDL_LOG a check puts there: no gdl.log, and the short tour's first run
+    failed. A player's log is in the app's internal folder and isn't affected.
+    This start has no GDL_LOG and is there only to make the app ask. It
+    excuses nothing after it: a run with no gdl.log still fails
+    (devices.py, frame_limit). Take it out once the game asks first."""
+    rc, said = dev.android_py("run", "--out", out, "--timeout", "60", "--env", "GDL_HEADLESS=1", "--env",
+                              "GDL_FRAMES=60", "--env", "GDL_START_SCREEN=0", "--env", "GDL_MOVIES=0", "--env",
+                              "SDL_AUDIODRIVER=dummy")
+    if rc:
+        return "android.py run failed: %s" % said.decode(errors="replace").strip()[-200:]
+    if b"still running after" in said:
+        return "the game didn't stop at its 60 frames"
+    return dev.app_crash(out)
 
 
 def check_one_device(staged, version, disc, spec, work, local, exe, ready=None):
@@ -1086,6 +1124,13 @@ def check_one_device(staged, version, disc, spec, work, local, exe, ready=None):
         except SystemExit as e:
             return fails + ["%s: %s" % (label, e)], notes, warns, None
         say("installed")
+        # An emulator is wiped before the install (devices.py); a real device
+        # never is, so its app has long had its folder.
+        if spec.split(":")[0].startswith("android") and dev.emulator():
+            why = first_start(dev, os.path.join(base, "first-start"))
+            if why:
+                fails.append("%s: the first start after the install: %s" % (label, why))
+            notes.append("%s: started once before the first run, for 0.9.9's missing first log (first_start)" % label)
         if ready is not None:
             ready.wait()
             exe = local.get("exe")
@@ -1094,13 +1139,15 @@ def check_one_device(staged, version, disc, spec, work, local, exe, ready=None):
                 return fails, notes, warns, None
         arg = ["--device", spec]
         kind = spec.split(":")[0]
-        android = kind in ("android", "android-ext", "rg552")
+        android = kind in ("android", "android-ext", "rg552", "odin2")
         got = {}
         for name, script, args, regex in (
                 ("short", "screentour.py", ["--work", os.path.join(base, "screentour")], SHORT_RE),
                 ("long", "screentour_long.py", ["--work", os.path.join(base, "screentour-long")], TOUR_RE),
                 ("fight", "fighthash.py", ["--work", os.path.join(base, "fighthash")], FIGHT_RE),
                 ("rules", "gamecheck.py", ["--only", "fight", "--work", os.path.join(base, "gamecheck")], None),
+                ("controls", "feature_check.py", ["--only", "controls", "--work",
+                                                  os.path.join(base, "feature-check")], None),
                 ("online", "netcheck.py", ["--platform", DEVICE_PLATFORM.get(kind, "linux"), "--version", version,
                                            "--work", os.path.join(base, "netcheck")], None),
                 ("drop-in", "dropin_check.py", ["--exe", exe or "", "--disc", disc, "--run-name",
@@ -1129,9 +1176,47 @@ def check_one_device(staged, version, disc, spec, work, local, exe, ready=None):
         return fails, notes, warns, base
     finally:
         try:
-            dev.finish()  # the screen off (the rule for test devices), a failure's too
+            dev.finish()  # the screen off (the rule for test devices), a failure's too; in a session only dark
         except Exception as e:  # never hides the run's own result
             warns.append("%s: turning the screen off failed: %s" % (label, e))
+
+
+def start_device_sessions(specs, warns):
+    """devices.py's session for each device (devices.session_start): stay
+    on, and each run's end only darkens the screen. A device that can't be
+    reached here fails in its own check after."""
+    if not specs:
+        return
+    sys.path.insert(0, os.path.join(ROOT, "tools", "scripts"))
+    import devices
+    for spec in specs:
+        try:
+            devices.session_start(spec)
+        except (SystemExit, OSError) as e:
+            warns.append("h (%s): keeping it awake for the check failed: %s" % (spec, e))
+
+
+def end_device_sessions(specs, passed, notes, warns):
+    """The check is over: when it passed, each device's session ends (what
+    it had put back, then asleep or its screen off). When it failed they
+    stay awake for the rerun; `devices.py session end` ends them by hand,
+    and one unused for devices.SESSION_HOURS ends on the next use."""
+    if not specs:
+        return
+    sys.path.insert(0, os.path.join(ROOT, "tools", "scripts"))
+    import devices
+    open_ = [s for s in specs if devices.session_open(s)]
+    if not open_:
+        return
+    if not passed:
+        notes.append("devices kept awake for a rerun: %s (python tools/scripts/devices.py session end, or they end "
+                     "after %d h unused)" % (", ".join(open_), devices.SESSION_HOURS))
+        return
+    for spec in open_:
+        try:
+            devices.session_end(spec)
+        except (SystemExit, OSError) as e:
+            warns.append("h (%s): putting it to sleep after the check failed: %s" % (spec, e))
 
 
 def check_devices(staged, version, disc, specs, work, local, exe, fails, notes, warns, parallel=True, each=None,
@@ -1357,6 +1442,9 @@ def check(a):
             warns += parts.done["h (%s)" % spec]["warns"]
             found[spec] = parts.value("h (%s)" % spec)
     left = [s for s in (a.device or []) if tours and s not in found]
+    # Awake for the whole check, reruns too: a run's end only darkens them,
+    # and end_device_sessions puts them to sleep once everything passed.
+    start_device_sessions(left, warns)
 
     def devices_now():
         dev["found"] = check_devices(staged, version, a.disc, left, work, local, None, dev["fails"], dev["notes"],
@@ -1365,7 +1453,7 @@ def check(a):
     if devs:
         devs.start()
     try:
-        parts.run("a", lambda: check_assets(staged, prev_names, fails, notes), fails, notes, warns)
+        parts.run("a", lambda: check_assets(staged, prev_names, fails, notes, warns), fails, notes, warns)
         nid = parts.run("b", lambda: check_versions(staged, version, prev_net_id(prev), commit, fails, notes,
                                                     warns, prev_tag, a.net_id_reviewed), fails, notes, warns)
         parts.run("c", lambda: check_first_run(staged, version, a.disc, work, fails, notes, warns), fails, notes,
@@ -1440,6 +1528,7 @@ def check(a):
         parts.run("g", lambda: check_live(staged, version, fails, notes, warns), fails, notes, warns)
     if not fails:
         shutil.rmtree(parts.top, ignore_errors=True)
+    end_device_sessions(a.device or [], not fails, notes, warns)
     for n in notes:
         print("ok    " + n)
     for w in warns:
@@ -1486,21 +1575,42 @@ def self_test():
         assert not refused_as_other_build(old)  # the host didn't say it refused
         assert not refused_as_other_build(old.replace("gdl: net: playing alone\n", ""), host)
         assert not refused_as_other_build("gdl: net: the host has another build\ngdl: net: playing alone\n", host)
+        # The same protocol (0.9.8 joining 0.9.9): playing on alone isn't
+        # clean even when the host refused it; the page and the close are.
+        old = "gdl: net: the host has another build (both need the same one); netplay off\ngdl: net: playing alone\n"
+        host = "gdl: net: 127.0.0.1:6 has build a/b, this console c/b: not let in (both need the same build)\n"
+        assert not refused_as_other_build(old + "gdl: stop: frame limit\n", host)
+        assert refused_as_other_build(old + closes, host)
         nid = b"0123456789/abcdef0123"
         nro = b"NRO GDL_VERSION=1.2.0\0 build " + nid + b"\0"
         ok_stage = stage({"gdl.nro": nro})
-        f, n = [], []
-        check_assets(ok_stage, None, f, n)
-        assert not f, f
+        f, n, w = [], [], []
+        check_assets(ok_stage, None, f, n, w)
+        assert not f and not w, (f, w)
         f = []
-        check_assets(ok_stage, ["gdl.nro", release.LINUX_ASSET], f, n)
+        check_assets(ok_stage, ["gdl.nro", release.LINUX_ASSET], f, n, w)
         assert any("previous release had it" in x for x in f), f
         bad = stage({"gdl.nro": nro})
         with open(os.path.join(bad, "gdl.nro"), "ab") as fh:
             fh.write(b"x")
         f = []
-        check_assets(bad, None, f, n)
+        check_assets(bad, None, f, n, w)
         assert any("doesn't match" in x for x in f), f
+
+        def zipped(*names):
+            b = io.BytesIO()
+            with zipfile.ZipFile(b, "w") as z:
+                for x in names:
+                    z.writestr(x, b"x")
+            return b.getvalue()
+        dlls = [release.WIN_TOP + "/" + x for x in release.FFMPEG_DLLS]
+        f, w = [], []
+        check_assets(stage({release.WIN_ZIP: zipped(*dlls), release.ANDROID_APK: zipped("lib/arm64-v8a/libavcodec.so"),
+                            release.MAC_ZIP: zipped(release.MAC_APP + "/Contents/MacOS/gdl")}), None, f, n, w)
+        assert not f and len(w) == 1 and release.MAC_ZIP + " lacks FFmpeg" in w[0], (f, w)
+        f, w = [], []
+        check_assets(stage({release.WIN_ZIP: zipped(*dlls[1:]), release.MAC_ZIP: b"no zip"}), None, f, n, w)
+        assert len(w) == 1 and release.WIN_ZIP in w[0] and len(f) == 1 and "can't be read" in f[0], (f, w)
         f, w = [], []
         assert check_versions(ok_stage, "1.2.0", None, "HEAD", f, n, w) == "0123456789/abcdef0123" and not f, f
         f = []
@@ -1546,6 +1656,53 @@ def self_test():
             assert not Parts(ok_stage, "0.0.0-selftest", "c0ffee", True).done   # --fresh
         finally:
             shutil.rmtree(first.top, ignore_errors=True)
+        # The start before the first run (first_start) sets no log of its own
+        # and reports a hang or a crash; a later run with no gdl.log, or one
+        # cut short, still fails.
+        class FakeDevice:
+            def __init__(self, rc=0, said=b"", crash=None):
+                self.rc, self.said, self.crash, self.args = rc, said, crash, ()
+
+            def android_py(self, *args):
+                self.args = args
+                return self.rc, self.said
+
+            def app_crash(self, d):
+                return self.crash
+        dev = FakeDevice()
+        assert first_start(dev, tmp) is None
+        assert dev.args[0] == "run" and "--ext" not in dev.args and not any("GDL_LOG" in x for x in dev.args), dev.args
+        assert "60 frames" in first_start(FakeDevice(said=b"android: still running after 60 s; stopping it"), tmp)
+        assert first_start(FakeDevice(crash="Fatal signal 6"), tmp) == "Fatal signal 6"
+        assert "failed" in first_start(FakeDevice(rc=1), tmp)
+        sys.path.insert(0, os.path.join(ROOT, "tools", "scripts"))
+        import devices
+        run_dir = tempfile.mkdtemp(dir=tmp)
+        assert devices.frame_limit(run_dir) == 1  # no gdl.log
+        for log, want in (("", 1), ("gdl: frame 600\n", 1), ("gdl: stop: frame limit (2000 frames)\n", 0)):
+            with open(os.path.join(run_dir, "gdl.log"), "w") as fh:
+                fh.write(log)
+            assert devices.frame_limit(run_dir) == want, log
+        # Devices stay awake after a failed check (its rerun), and are put
+        # to sleep only once it passed (devices.py's sessions, dry).
+        import contextlib
+        was_dry, was_dir = devices.DRY, devices.SESSIONS
+        devices.DRY, devices.SESSIONS = True, tempfile.mkdtemp(prefix="gdl-rc-sessions-")
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                w, n = [], []
+                start_device_sessions(["ssh:deck@192.0.2.8"], w)
+                assert devices.session_open("ssh:deck@192.0.2.8") and not w, w
+                end_device_sessions(["ssh:deck@192.0.2.8"], False, n, w)
+                assert devices.session_open("ssh:deck@192.0.2.8") and "kept awake" in n[0], n
+                start_device_sessions(["ssh:deck@192.0.2.8"], w)   # the rerun keeps it
+                end_device_sessions(["ssh:deck@192.0.2.8"], True, n, w)
+                assert not devices.session_open("ssh:deck@192.0.2.8") and not w, w
+            assert "dpms off" in out.getvalue(), out.getvalue()
+        finally:
+            shutil.rmtree(devices.SESSIONS, ignore_errors=True)
+            devices.DRY, devices.SESSIONS = was_dry, was_dir
         print("rc_check self-test: PASS")
         return 0
     except AssertionError as e:
@@ -1571,7 +1728,7 @@ def main():
     ap.add_argument("--no-tour", action="store_true", help="don't run the long screen tour (h)")
     ap.add_argument("--device", action="append", help="also every game-side check on this device (h; repeat for "
                     "more, all at once): tools/scripts/devices.py's android:<serial>, ssh:<host>, switch:<console>, "
-                    "or rg552, deck, switch from devices.env")
+                    "or rg552, odin2, deck, switch from devices.env")
     ap.add_argument("--serial", action="store_true", help="the --device runs one after another (debugging)")
     ap.add_argument("--fresh", action="store_true",
                     help="run every part, also those an earlier run on these staged files passed")

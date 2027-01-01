@@ -28,6 +28,10 @@
  *                                 size) as <dir>/canon.idx (game memory:
  *                                 keep it under scratch/, never commit or
  *                                 upload it)
+ *   GDL_CANON_DIGEST=F:<file>     at gameplay frame F, the digest a joiner
+ *                                 sends; every:N[@F]:<dir> writes one each
+ *                                 N frames (from F) as <dir>/d-<frame>.dig
+ *                                 (tools/scripts/xplat_diff.py)
  *   GDL_CANON_ROUNDTRIP=F         at gameplay frame F: make the image,
  *                                 scribble over everything it covers, put
  *                                 the image back and check the memory is as
@@ -64,6 +68,7 @@
 int gdl_host_targets(uintptr_t **out); /* src/platform/xdk/xdk_mem.c */
 
 extern int *lbl_00B89168;          /* the pool's base (ml_mem.c) */
+extern int lbl_00B891A0;           /* bytes AllocMem has handed out */
 extern int MEM_BYTES;              /* the pool's size less AllocHiMem's part */
 extern unsigned int himem_alloced; /* AllocHiMem's part, at the top */
 extern int lbl_00BCDF8C;           /* main.c's main_state: 9 in play */
@@ -1293,11 +1298,19 @@ static int interior_ok(const Scan *s, const Sym *sym, uint64_t v)
     static const char *const allowed[] = {
         "lbl_00BDFBA0", "5b80721811fbbb99", /* critter.c's crit_header[4]: its 2nd and 3rd */
     };
+    /* A node's first blit (mb_blit.cpp's node->data.p): any of the 384,
+     * each at its own start. Usually the first in the list, so a copy
+     * worked until that one was freed; then the node's word went over as
+     * data and the console copied to drew from the host's address. */
+    static const char *const blits[] = {"BlitInstanceList", "6999bf69abfd9a1d"};
     if (!s->in_pool || v == sym->addr)
         return 1;
     for (size_t i = 0; i < sizeof allowed / sizeof allowed[0]; i++)
         if (!strcmp(sym->key, allowed[i]))
             return 1;
+    for (size_t i = 0; i < sizeof blits / sizeof blits[0]; i++)
+        if (!strcmp(sym->key, blits[i]))
+            return (v - sym->addr) % (sym->size / 0x180) == 0;
     return 0;
 }
 
@@ -1327,6 +1340,7 @@ static int canon_word(Scan *s, uint64_t v, uint64_t *out)
             return 1;
         }
         if (!interior_ok(s, sym, v)) {
+            interior_note(s, "refused", sym, v);
             st.not_g++;
             return 0;
         }
@@ -1365,6 +1379,7 @@ static int canon_word(Scan *s, uint64_t v, uint64_t *out)
                 *out = TAG(T_REF, ref_index(s, sym, NULL), v - sym->addr);
                 return 1;
             }
+            interior_note(s, "refused", sym, v);
             st.not_r++;
             return 0;
         }
@@ -1456,6 +1471,12 @@ static const FieldHole field_holes[] = {
      * rollback's replayed frames are passes too, so each console's differs;
      * the game reads it only in the attract mode's fly-by. */
     {"lbl_00136250", 0, 4, 4, 1},
+    /* The camera window's cam_pitch and cam_yaw (MBV_WINDOW +0x48, +0x4C):
+     * the draw's light setup (pbWinSetupPosLights) works them out from
+     * cam_look before pbCameraCalc moves it, so they hold the last drawn
+     * frame's, which a rollback's replays and each console's draws make
+     * differ; only a debug print (pb_print_cam_ang) reads them. */
+    {"pb_window.2:window_list", 0x48, 4, 4, 2},
 };
 
 /* And the game's strings the word swaps rewrite (button_words.c): START
@@ -1589,6 +1610,12 @@ static size_t make_image(uint64_t frame, unsigned char **out, FILE *idx)
     xbox_shadow(&s.xbox, &s.xbox_len);
     for (int i = 0; i < s.n; i++) {
         s.copy[i] = (unsigned char *)malloc(s.r[i].len ? s.r[i].len : 1);
+        if (!s.copy[i]) {
+            printf("gdl: canon: frame %llu: no memory for a copy of the game (%zu bytes)\n",
+                   (unsigned long long)frame, s.r[i].len);
+            scan_free(&s);
+            return 0;
+        }
         memcpy(s.copy[i], s.r[i].addr, s.r[i].len);
         gdl_netstate_mask(s.copy[i], (uintptr_t)s.r[i].addr, s.r[i].len);
     }
@@ -1612,6 +1639,14 @@ static size_t make_image(uint64_t frame, unsigned char **out, FILE *idx)
         Buf d = {0};
         for (int i = 0; i < ngl; i++) {
             const unsigned char *src = masked(&s, gl[i].addr, gl[i].size);
+            unsigned char queue[1024];
+            /* The sound queue (canon_syms.py's SOUND_QUEUE) is the game's,
+             * but lies in the sound side's data, which no region holds:
+             * read it where it is. */
+            if (!src && gl[i].size <= sizeof queue) {
+                memcpy(queue, (const void *)gl[i].addr, gl[i].size);
+                src = queue;
+            }
             if (idx)
                 fprintf(idx, "%s %zu %zu\n", gl[i].key, (size_t)(body + d.len), gl[i].size);
             if (!src) { /* outside the snapshot's sections */
@@ -1684,64 +1719,144 @@ static size_t make_image(uint64_t frame, unsigned char **out, FILE *idx)
     return b.len;
 }
 
+/* An image's parts, checked to lie inside it (view_open). One a live copy
+ * made here comes from another console's bytes: what puts it back or works
+ * on it reads it through this. */
+typedef struct {
+    const unsigned char *p;
+    size_t len;
+    const Header *h;
+    uint32_t ng, nr;
+    const char **gkey; /* not NUL-terminated: gkl */
+    uint16_t *gkl;
+    uint32_t *gsz;
+    uint64_t *goff; /* from body_off */
+    uint64_t *gname;
+    const unsigned char **rkey;
+    uint16_t *rkl;
+    uint64_t *rhash; /* each name's hash, its class first */
+    const unsigned char *bits;
+    size_t nbits;            /* bytes */
+    uint64_t rest, rest_end; /* the pool and host part, from body_off */
+} View;
+
+static int view_open(View *v, const void *p, size_t len);
+static void view_free(View *v);
+static int vbit(const unsigned char *bits, size_t nbits, uint64_t rel);
+
 /* ---- Back into this process ------------------------------------------ */
 
+/* A reference's place here. */
 typedef struct {
-    const unsigned char *img;
-    const Header *h;
-    uintptr_t *ref_addr; /* each reference's address here, 0 when this build lacks it */
+    uintptr_t addr; /* 0 when this build lacks the name */
+    size_t size;    /* 0 for a function or a string: a word points at its first byte only */
+    int data;       /* a named datum: data_place says what else a word may point at */
+} RefTo;
+
+typedef struct {
+    View v;
+    Sym **to;   /* each of the image's globals' here, NULL when this build lacks it or has another size */
+    RefTo *ref; /* each of its references' */
     GdlNetRegion host[GDL_NET_MAX_REGIONS];
     int nhost;
     uintptr_t xbox;
+    size_t xbox_len;
     uintptr_t pool; /* this process's pool, taken first: its base is a global the restore writes */
-    size_t mem_bytes;
+    size_t pool_size;
+    size_t mem_bytes;   /* where the pool's top part goes: MEM_BYTES once the image is in */
+    unsigned char *tmp; /* from_image's, as long as the longest part: taken before anything is written */
+    unsigned skipped, sized;
 } Restore;
 
-/* Writes n image bytes at body offset `off` to the game's address dst,
- * the tagged words moved to this process; 1 if a reference had no address
- * here (the word is left as it is). */
-static int put_back(Restore *r, size_t off, unsigned char *dst, size_t n)
+static void restore_end(Restore *r)
 {
-    const unsigned char *bits = r->img + r->h->bits_off;
-    unsigned char *tmp = (unsigned char *)malloc(n ? n : 1);
+    view_free(&r->v);
+    free(r->to);
+    free(r->ref);
+    free(r->tmp);
+    memset(r, 0, sizeof *r);
+}
+
+/* Whether a, past the end of the datum a reference names, is still a place
+ * in the program's data: the last symbol at or before it is a datum, not a
+ * function, and it is inside that one or another symbol follows. Two builds
+ * can record one datum at different sizes, so its size here alone doesn't
+ * say that a reference to it is wrong; a place outside the program or in a
+ * function's code always is. */
+static int data_place(uintptr_t a)
+{
+    const Sym *g = holder(gl_addr, NULL, ngl, a, 1), *o = holder(NULL, ot, notr, a, 1);
+    const Sym *f = holder(NULL, fn, nfn, a, 1), *d = !g || (o && o->addr > g->addr) ? o : g;
+
+    if (!d || (f && f->addr > d->addr))
+        return 0;
+    return a - d->addr <= d->size || (ngl && a < gl_addr[ngl - 1]->addr) || (notr && a < ot[notr - 1].addr) ||
+           (nfn && a < fn[nfn - 1].addr);
+}
+
+/* n image bytes at body offset `off` into r->tmp as they are put at the
+ * game's address `live`, the tagged words moved to this process. 1 if one
+ * had no place here: a name this build lacks, or an offset past the end of
+ * what it points into (canon_word makes none of a game's pointers, but an
+ * image can come from anyone). That word is left as it is. */
+static int from_image(const Restore *r, size_t off, const unsigned char *live, size_t n)
+{
+    unsigned char *tmp = r->tmp;
     int lost = 0;
-    memcpy(tmp, r->img + r->h->body_off + off, n);
+    memcpy(tmp, r->v.p + r->v.h->body_off + off, n);
     for (size_t k = 0; k + 8 <= n; k += 4) {
-        size_t u = (off + k) / 4;
-        uint64_t c, v;
-        if ((off + k) & 3 || !(bits[u / 8] & (1u << (u % 8))))
+        uint64_t c, o, v = 0;
+        uint32_t i;
+        int ok = 0;
+        if ((off + k) & 3 || !vbit(r->v.bits, r->v.nbits, off + k))
             continue;
         memcpy(&c, tmp + k, 8);
+        i = (uint32_t)((c >> 32) & 0x0FFFFFFF);
+        o = (uint32_t)c;
         switch ((int)(c >> 60)) {
         case T_POOL:
-            v = (uint64_t)r->pool + (c & 0x0FFFFFFFFFFFFFFFull);
+            o = c & 0x0FFFFFFFFFFFFFFFull;
+            ok = o < r->pool_size;
+            v = r->pool + o;
             break;
-        case T_XBOX:
-            v = r->xbox + (c & 0x0FFFFFFFFFFFFFFFull);
+        case T_XBOX: /* without a shadow here, the Xbox address itself */
+            o = c & 0x0FFFFFFFFFFFFFFFull;
+            ok = o < r->xbox_len || !r->xbox;
+            v = r->xbox + o;
             break;
-        case T_REF: {
-            uint32_t i = (uint32_t)((c >> 32) & 0x0FFFFFFF);
-            v = i < r->h->nrefs && r->ref_addr[i] ? r->ref_addr[i] + (uint32_t)c : 0;
-            if (!v) {
-                lost = 1;
-                memcpy(&v, dst + k, 8);
+        case T_REF:
+            if (i < r->v.nr && r->ref[i].addr) {
+                v = r->ref[i].addr + o;
+                ok = o <= r->ref[i].size || (r->ref[i].data && data_place((uintptr_t)v));
             }
             break;
-        }
-        case T_HOST: {
-            uint32_t i = (uint32_t)((c >> 32) & 0x0FFFFFFF);
-            v = i < (uint32_t)r->nhost ? (uint64_t)(uintptr_t)r->host[i].addr + (uint32_t)c : 0;
+        case T_HOST:
+            if (i < (uint32_t)r->nhost) {
+                ok = o < r->host[i].len;
+                v = (uint64_t)(uintptr_t)r->host[i].addr + o;
+            }
             break;
-        }
         default: /* local: this process's own */
-            memcpy(&v, dst + k, 8);
+            memcpy(&v, live + k, 8);
+            ok = 1;
             break;
+        }
+        if (!ok) {
+            lost = 1;
+            memcpy(&v, live + k, 8);
         }
         memcpy(tmp + k, &v, 8);
         k += 4;
     }
-    put_game(dst, tmp, n);
-    free(tmp);
+    return lost;
+}
+
+/* Writes n image bytes at body offset `off` to the game's address dst; 1
+ * if a word had no place here (from_image). */
+static int put_back(Restore *r, size_t off, unsigned char *dst, size_t n)
+{
+    int lost = from_image(r, off, dst, n);
+    put_game(dst, r->tmp, n);
     return lost;
 }
 
@@ -1774,143 +1889,273 @@ static const char *find_literal(const char *text)
     return NULL; /* the Mac, the Switch: a copy */
 }
 
+/* The most texts an image may name: each is looked for in the whole of the
+ * program's read-only part, then among the copies kept, which takes minutes
+ * for a list as long as an image could have. A game's image names about a
+ * thousand things in all. No more copies than that are kept either, however
+ * many images come. */
+#define TEXTS_MAX 20000
+static char **interned;
+static int ninterned, cap_interned;
+
 /* A string from another build's program: the same literal here, else a
- * copy of it, one a text, kept for good (the game only reads them). */
+ * copy of it, one a text, kept for good (the game only reads them). NULL
+ * when there's no memory for one, or TEXTS_MAX are kept already. */
 static const char *intern(const char *text)
 {
-    static char **have;
-    static int n, cap;
     const char *lit = find_literal(text);
+    char *own;
 
     if (lit)
         return lit;
-    for (int i = 0; i < n; i++)
-        if (!strcmp(have[i], text))
-            return have[i];
-    if (n == cap) {
-        cap = cap ? cap * 2 : 64;
-        have = (char **)realloc(have, sizeof(char *) * (size_t)cap);
+    for (int i = 0; i < ninterned; i++)
+        if (!strcmp(interned[i], text))
+            return interned[i];
+    if (ninterned >= TEXTS_MAX)
+        return NULL;
+    if (ninterned == cap_interned) {
+        int cap = cap_interned ? cap_interned * 2 : 64;
+        char **more = (char **)realloc(interned, sizeof(char *) * (size_t)cap);
+        if (!more)
+            return NULL;
+        interned = more;
+        cap_interned = cap;
     }
-    return have[n++] = canon_strdup(text);
+    own = canon_strdup(text);
+    if (own)
+        interned[ninterned++] = own;
+    return own;
+}
+
+/* The bytes the n at address `at` and the global sym share: how many, and
+ * where they start in each. */
+static size_t shared(uintptr_t at, size_t n, const Sym *sym, size_t *in_at, size_t *in_sym)
+{
+    uintptr_t lo = at > sym->addr ? at : sym->addr;
+    uintptr_t end = at + n < sym->addr + sym->size ? at + n : sym->addr + sym->size;
+    if (lo >= end)
+        return 0;
+    *in_at = lo - at;
+    *in_sym = lo - sym->addr;
+    return end - lo;
+}
+
+/* Whether a restore leaves the game's byte at a, in one of the holes. */
+static int held(uintptr_t a)
+{
+    for (int i = 0; i < nholes; i++)
+        if (a >= hole_a[i] && a - hole_a[i] < hole_n[i])
+            return 1;
+    return 0;
+}
+
+/* The game's own globals say where its pool is and how much of it is in
+ * use, and an image holds them like any other. gdl_netstate_regions reads
+ * them for the next snapshot and image: 0 when, with this image in, they
+ * wouldn't describe memory inside this process's pool. *mem gets MEM_BYTES
+ * as it will be, where the pool's top part starts: the other console's pool
+ * may be split elsewhere (AllocHiMem), or be a smaller one. The globals are
+ * worked out one after the other, as restore_apply will write them, but
+ * nothing of the game is written. */
+static int pool_after(const Restore *r, size_t *mem)
+{
+    int *base = lbl_00B89168, used = lbl_00B891A0, low = MEM_BYTES;
+    unsigned int high = himem_alloced;
+    struct {
+        uintptr_t at;
+        void *v;
+        size_t n;
+    } w[4];
+    size_t a, b, n;
+
+    w[0].at = (uintptr_t)&lbl_00B89168, w[0].v = &base, w[0].n = sizeof base;
+    w[1].at = (uintptr_t)&lbl_00B891A0, w[1].v = &used, w[1].n = sizeof used;
+    w[2].at = (uintptr_t)&MEM_BYTES, w[2].v = &low, w[2].n = sizeof low;
+    w[3].at = (uintptr_t)&himem_alloced, w[3].v = &high, w[3].n = sizeof high;
+    for (uint32_t i = 0; i < r->v.ng; i++) {
+        const Sym *sym = r->to[i];
+        unsigned char *now;
+        int any = 0;
+        for (int k = 0; sym && k < 4; k++)
+            any |= shared(w[k].at, w[k].n, sym, &a, &b) != 0;
+        if (!any)
+            continue;
+        now = (unsigned char *)malloc(sym->size);
+        if (!now)
+            return 0;
+        memcpy(now, (const void *)sym->addr, sym->size);
+        for (int k = 0; k < 4; k++)
+            if ((n = shared(w[k].at, w[k].n, sym, &a, &b)) != 0)
+                memcpy(now + b, (unsigned char *)w[k].v + a, n);
+        from_image(r, (size_t)r->v.goff[i], now, sym->size);
+        for (int k = 0; k < 4; k++) {
+            n = shared(w[k].at, w[k].n, sym, &a, &b);
+            for (size_t j = 0; j < n; j++)
+                if (!held(w[k].at + a + j))
+                    ((unsigned char *)w[k].v)[a + j] = r->tmp[b + j];
+        }
+        free(now);
+    }
+    *mem = (size_t)low;
+    return base == lbl_00B89168 && low >= 0 && (size_t)low <= r->pool_size && high <= r->pool_size - (size_t)low &&
+           used >= 0 && (size_t)used <= r->pool_size;
 }
 
 /* What a restore reads of this process before it writes anything: the
  * pool, the host blocks, the holes, the live sound handles in the items,
- * each reference's address here. Everything after that reads only the
- * image. */
+ * each global's and reference's place here. Everything after that reads
+ * only the image. Everything that can be wrong with the image as a whole is
+ * found here, so one that is refused has changed nothing. */
 static int restore_begin(Restore *rp, const void *buf, size_t len)
 {
 #define r (*rp)
-    const unsigned char *p;
+    const Header *h;
+    const char *why = "it isn't an image, or its parts don't fit it";
     GdlNetRegion reg[GDL_NET_MAX_REGIONS];
-    int n;
+    char key[1024];
+    size_t most = 1;
+    int n, rc = -1, texts = 0;
 
     memset(&r, 0, sizeof r);
-    r.img = (const unsigned char *)buf;
-    r.h = (const Header *)buf;
-    {
-        size_t xl;
-        xbox_shadow(&r.xbox, &xl);
-    }
+    if (view_open(&r.v, buf, len))
+        goto refused;
+    why = "this console has no symbol table or no game yet";
+    if (!load_table() || !lbl_00B89168)
+        goto refused;
+    h = r.v.h;
+    xbox_shadow(&r.xbox, &r.xbox_len);
     r.pool = (uintptr_t)lbl_00B89168;
-    r.mem_bytes = (size_t)MEM_BYTES;
-    if (len < sizeof(Header) || memcmp(r.h->magic, MAGIC, 8) != 0 || r.h->version != VERSION ||
-        r.h->total > len || !load_table() || !lbl_00B89168)
-        return -1;
-    if (r.h->pool_len > (uint64_t)MEM_BYTES)
-        return -2;
+    r.pool_size = (size_t)MEM_BYTES + himem_alloced;
+    rc = -2;
+    why = "its pool is longer than this console's";
+    if (h->pool_len > r.pool_size) /* not MEM_BYTES: a load here may have taken some of it for now */
+        goto refused;
     n = gdl_netstate_regions(reg, GDL_NET_MAX_REGIONS);
     for (int i = 0; i < n; i++)
         if (reg[i].kind == GDL_NET_REGION_HOST)
             r.host[r.nhost++] = reg[i];
-    if ((uint32_t)r.nhost != r.h->nhost)
-        return -3;
-    /* The references: each name's address in this build. */
-    r.ref_addr = (uintptr_t *)calloc(r.h->nrefs + 1, sizeof(uintptr_t));
-    p = r.img + r.h->refs_off;
-    for (uint32_t i = 0; i < r.h->nrefs; i++) {
-        char key[1024];
-        uint16_t kl;
-        char c = (char)p[0];
+    rc = -3;
+    why = "its host blocks are others";
+    if ((uint32_t)r.nhost != h->nhost)
+        goto refused;
+    rc = -1;
+    why = "it names more texts than a game does";
+    for (uint32_t i = 0; i < r.v.nr; i++)
+        texts += r.v.rkey[i][-3] == 'S';
+    if (texts > TEXTS_MAX)
+        goto refused;
+    rc = -5;
+    why = "there's no memory for it";
+    r.to = (Sym **)calloc((size_t)r.v.ng + 1, sizeof(Sym *));
+    r.ref = (RefTo *)calloc((size_t)r.v.nr + 1, sizeof(RefTo));
+    if (!r.to || !r.ref)
+        goto refused;
+    /* The globals, by name. */
+    for (uint32_t i = 0; i < r.v.ng; i++) {
+        size_t kl = r.v.gkl[i] < sizeof key ? r.v.gkl[i] : sizeof key - 1;
         Sym *sym;
-        memcpy(&kl, p + 1, 2);
-        if (kl >= sizeof key)
-            kl = sizeof key - 1;
-        memcpy(key, p + 3, kl);
+        memcpy(key, r.v.gkey[i], kl);
         key[kl] = 0;
-        p += 3 + kl;
+        sym = by_name(NULL, gl, ngl, key);
+        if (!sym) {
+            r.skipped++;
+        } else if (sym->size != r.v.gsz[i]) {
+            r.sized++;
+        } else {
+            r.to[i] = sym;
+            if (sym->size > most)
+                most = sym->size;
+        }
+    }
+    /* The references: each name's address in this build. */
+    for (uint32_t i = 0; i < r.v.nr; i++) {
+        size_t kl = r.v.rkl[i] < sizeof key ? r.v.rkl[i] : sizeof key - 1;
+        char c = (char)r.v.rkey[i][-3]; /* its class, before the key's length */
+        Sym *sym;
+        memcpy(key, r.v.rkey[i], kl);
+        key[kl] = 0;
         if (c == 'S') {
-            r.ref_addr[i] = (uintptr_t)intern(key);
+            r.ref[i].addr = (uintptr_t)intern(key);
             continue;
         }
         sym = c == 'D' ? by_name(NULL, gl, ngl, key) : by_name(c == 'F' ? fn_key : ot_key, NULL,
                                                               c == 'F' ? nfn : notr, key);
-        r.ref_addr[i] = sym ? sym->addr : 0;
+        if (sym) {
+            r.ref[i].addr = sym->addr;
+            r.ref[i].data = c != 'F';
+            r.ref[i].size = r.ref[i].data ? sym->size : 0;
+        }
     }
+    if (h->pool_len > most)
+        most = (size_t)h->pool_len;
+    if (h->pool_hi_len > most)
+        most = (size_t)h->pool_hi_len;
+    for (int i = 0; i < r.nhost; i++)
+        if (r.host[i].len > most)
+            most = r.host[i].len;
+    r.tmp = (unsigned char *)malloc(most);
+    if (!r.tmp)
+        goto refused;
     gdl_netstate_keep(0);
     take_holes();
+    rc = -4;
+    why = "the game's own numbers for its pool would leave this console's";
+    if (!pool_after(&r, &r.mem_bytes))
+        goto refused;
+    rc = -2;
+    why = "the top part of its pool is longer than this console's";
+    if (h->pool_hi_len > r.pool_size - r.mem_bytes)
+        goto refused;
     return 0;
+refused:
+    printf("gdl: canon: restore: the image is refused (%d): %s\n", rc, why);
+    restore_end(&r);
+    return rc;
 #undef r
 }
 
 static int restore_apply(Restore *rp)
 {
 #define r (*rp)
-    const unsigned char *p;
+    const Header *h = r.v.h;
     int lost = 0;
-    unsigned skipped = 0, sized = 0;
     size_t off;
 
-    /* The globals, by name. */
-    p = r.img + r.h->keys_off;
-    off = 0;
-    for (uint32_t i = 0; i < r.h->nglobals; i++) {
-        char key[1024];
-        uint32_t sz;
-        uint16_t kl;
-        Sym *sym;
-        memcpy(&sz, p, 4);
-        memcpy(&kl, p + 4, 2);
-        memcpy(key, p + 6, kl < sizeof key ? kl : sizeof key - 1);
-        key[kl < sizeof key ? kl : sizeof key - 1] = 0;
-        p += 6 + kl;
-        sym = by_name(NULL, gl, ngl, key);
+    /* The globals. */
+    for (uint32_t i = 0; i < r.v.ng; i++) {
+        const Sym *sym = r.to[i];
+        FieldSave fs;
         if (!sym)
-            skipped++;
-        else if (sym->size != sz)
-            sized++;
-        else {
-            FieldSave fs;
-            fs.n = 0;
-            each_field_hole(key, sym->addr, sym->addr, sz, save_field, &fs);
-            lost |= put_back(&r, off, (unsigned char *)sym->addr, sz);
-            fs.n = 0;
-            each_field_hole(key, sym->addr, sym->addr, sz, load_field, &fs);
-        }
-        off += (sz + 7) & ~(size_t)7;
+            continue;
+        fs.n = 0;
+        each_field_hole(sym->key, sym->addr, sym->addr, sym->size, save_field, &fs);
+        lost |= put_back(&r, (size_t)r.v.goff[i], (unsigned char *)sym->addr, sym->size);
+        fs.n = 0;
+        each_field_hole(sym->key, sym->addr, sym->addr, sym->size, load_field, &fs);
     }
-    /* The pool, its top part, the host blocks. */
-    off = r.h->pool_off - r.h->body_off;
-    lost |= put_back(&r, off, (unsigned char *)r.pool, (size_t)r.h->pool_len);
-    off += (size_t)((r.h->pool_len + 7) & ~7ull);
-    if (r.h->pool_hi_len)
-        lost |= put_back(&r, off, (unsigned char *)r.pool + r.mem_bytes, (size_t)r.h->pool_hi_len);
-    off = r.h->host_off - r.h->body_off;
+    /* The pool, its top part, the host blocks (view_open checked each one's
+     * length). */
+    off = (size_t)(h->pool_off - h->body_off);
+    lost |= put_back(&r, off, (unsigned char *)r.pool, (size_t)h->pool_len);
+    off += (size_t)((h->pool_len + 7) & ~7ull);
+    if (h->pool_hi_len)
+        lost |= put_back(&r, off, (unsigned char *)r.pool + r.mem_bytes, (size_t)h->pool_hi_len);
+    off = (size_t)(h->host_off - h->body_off);
     for (int i = 0; i < r.nhost; i++) {
         uint64_t l;
-        memcpy(&l, r.img + r.h->body_off + off, 8);
+        memcpy(&l, r.v.p + h->body_off + off, 8);
         off += 8;
         if (l == r.host[i].len)
             lost |= put_back(&r, off, (unsigned char *)r.host[i].addr, (size_t)l);
         else
-            skipped++;
+            r.skipped++;
         off += (size_t)((l + 7) & ~7ull);
     }
     gdl_netstate_keep(1);
-    free(r.ref_addr);
-    if (skipped || sized || lost)
-        printf("gdl: canon: restore: %u globals or blocks this build lacks, %u of another size%s\n", skipped,
-               sized, lost ? "; some references have no symbol here" : "");
+    if (r.skipped || r.sized || lost)
+        printf("gdl: canon: restore: %u globals or blocks this build lacks, %u of another size%s\n", r.skipped,
+               r.sized, lost ? "; some references have no place here" : "");
+    restore_end(&r);
     return 0;
 #undef r
 }
@@ -1946,11 +2191,7 @@ int gdl_canon_restore(const void *buf, size_t len)
 {
     Restore r;
     int rc = restore_begin(&r, buf, len);
-    if (rc) {
-        free(r.ref_addr);
-        return rc;
-    }
-    return restore_apply(&r);
+    return rc ? rc : restore_apply(&r);
 }
 
 /* ---- What a live copy sends (net.c, docs/livecopy.md) ------------------
@@ -1976,24 +2217,6 @@ int gdl_canon_restore(const void *buf, size_t len)
  * has them) and checks it against the hash the host sent: of the host's
  * image with those dead statics zeroed. */
 
-typedef struct {
-    const unsigned char *p;
-    size_t len;
-    const Header *h;
-    uint32_t ng, nr;
-    const char **gkey; /* not NUL-terminated: gkl */
-    uint16_t *gkl;
-    uint32_t *gsz;
-    uint64_t *goff; /* from body_off */
-    uint64_t *gname;
-    const unsigned char **rkey;
-    uint16_t *rkl;
-    uint64_t *rhash; /* each name's hash, its class first */
-    const unsigned char *bits;
-    size_t nbits;            /* bytes */
-    uint64_t rest, rest_end; /* the pool and host part, from body_off */
-} View;
-
 static void view_free(View *v)
 {
     free((void *)v->gkey);
@@ -2017,6 +2240,39 @@ static uint64_t name_hash(unsigned char cls, const void *key, size_t kl)
     return gdl_canon_hash(b, kl + 1);
 }
 
+/* Whether a header is an image's and names its parts in their order, each
+ * where the one before it ends or later: checked before anything is read or
+ * written at one of its offsets. */
+static int parts_in_order(const Header *h)
+{
+    return memcmp(h->magic, MAGIC, 8) == 0 && h->version == VERSION && h->keys_off >= sizeof(Header) &&
+           h->keys_off <= h->body_off && h->body_off <= h->pool_off && h->pool_off <= h->refs_off &&
+           h->refs_off <= h->bits_off && h->bits_off <= h->total && (h->refs_off - h->pool_off) % PAGE == 0;
+}
+
+/* Whether the pool's two parts end where the host blocks start and each of
+ * those, its length first, before the list of names. */
+static int rest_fits(const unsigned char *p, const Header *h)
+{
+    uint64_t at = h->host_off, l;
+
+    if (at < h->pool_off || at > h->refs_off || h->pool_len > at - h->pool_off)
+        return 0;
+    l = (h->pool_len + 7) & ~7ull;
+    if (l > at - h->pool_off || h->pool_hi_len > at - h->pool_off - l)
+        return 0;
+    for (uint32_t i = 0; i < h->nhost; i++) {
+        if (h->refs_off - at < 8)
+            return 0;
+        memcpy(&l, p + at, 8);
+        at += 8;
+        if (l > h->refs_off - at || ((l + 7) & ~7ull) > h->refs_off - at)
+            return 0;
+        at += (l + 7) & ~7ull;
+    }
+    return 1;
+}
+
 static int view_open(View *v, const void *p, size_t len)
 {
     const unsigned char *k, *end;
@@ -2024,16 +2280,16 @@ static int view_open(View *v, const void *p, size_t len)
     const Header *h = (const Header *)p;
 
     memset(v, 0, sizeof *v);
-    if (len < sizeof(Header) || memcmp(h->magic, MAGIC, 8) != 0 || h->version != VERSION || h->total > len ||
-        h->keys_off > h->body_off || h->body_off > h->pool_off || h->pool_off > h->refs_off ||
-        h->refs_off > h->bits_off || h->bits_off > h->total || (h->refs_off - h->pool_off) % PAGE)
+    if (len < sizeof(Header) || !parts_in_order(h) || h->total > len || !rest_fits((const unsigned char *)p, h))
         return -1;
     v->p = (const unsigned char *)p;
     v->len = len;
     v->h = h;
     v->ng = h->nglobals;
     v->nr = h->nrefs;
-    if (v->ng > 1000000u || v->nr > 1000000u)
+    /* A global's entry is 6 bytes and its name, a reference's 3 and its name. */
+    if (v->ng > 1000000u || v->nr > 1000000u || v->ng > (h->body_off - h->keys_off) / 6 ||
+        v->nr > (h->bits_off - h->refs_off) / 3)
         return -1;
     v->gkey = (const char **)calloc(v->ng + 1, sizeof(char *));
     v->gkl = (uint16_t *)calloc(v->ng + 1, 2);
@@ -2043,6 +2299,8 @@ static int view_open(View *v, const void *p, size_t len)
     v->rkey = (const unsigned char **)calloc(v->nr + 1, sizeof(char *));
     v->rkl = (uint16_t *)calloc(v->nr + 1, 2);
     v->rhash = (uint64_t *)calloc(v->nr + 1, 8);
+    if (!v->gkey || !v->gkl || !v->gsz || !v->goff || !v->gname || !v->rkey || !v->rkl || !v->rhash)
+        return -1;
     k = v->p + h->keys_off;
     end = v->p + h->body_off;
     for (uint32_t i = 0; i < v->ng; i++) {
@@ -2150,7 +2408,7 @@ static uint32_t rest_pages(const View *v)
 typedef struct {
     uint64_t h, norm;
     uint32_t i, sz;
-    uint32_t coff; /* a big global's first chunk hash in the digest */
+    uint64_t coff; /* a big global's first chunk hash in the digest: 64 bits, a digest can claim any sizes */
 } Key8;
 
 static int key8_cmp(const void *a, const void *b)
@@ -2182,7 +2440,9 @@ static void put64(Buf *b, uint64_t v)
     put(b, &v, 8);
 }
 
-/* A reader of a digest or delta; ok goes 0 past the end. */
+/* A reader of a digest or delta; ok goes 0 past the end. A count read from
+ * one is another console's word: left() says how many items of n bytes are
+ * still to come, before anything is allocated or added up for them. */
 typedef struct {
     const unsigned char *p, *end;
     int ok;
@@ -2197,6 +2457,11 @@ static const unsigned char *rd(Rd *r, size_t n)
     }
     r->p += n;
     return q;
+}
+
+static size_t left(const Rd *r, size_t n)
+{
+    return r->ok ? (size_t)(r->end - r->p) / n : 0;
 }
 
 static uint32_t rd32(Rd *r)
@@ -2216,6 +2481,11 @@ static uint64_t rd64(Rd *r)
         memcpy(&v, q, 8);
     return v;
 }
+
+/* The longest image taken from another console. A game's is about 30 MB: the
+ * globals, at most the 24 MB pool, the host blocks, 1/32 of those in bits
+ * and the names. */
+#define IMAGE_MAX (256ull << 20)
 
 #define DIGEST_MAGIC 0x31474944u /* "DIG1" */
 #define DELTA_MAGIC 0x31544C44u  /* "DLT1" */
@@ -2277,20 +2547,21 @@ size_t gdl_canon_delta(const void *img, size_t len, const void *digest, size_t d
     Buf b = {0}, sized = {0}, only = {0};
     Key8 *t = NULL, *pg = NULL;
     const unsigned char *ch;
-    uint32_t tn, tp, np, nsame = 0, nlit = 0, nabs = 0, plit = 0, nsized = 0, nch = 0, chsent = 0;
+    uint32_t tn, tp, np, nsame = 0, nlit = 0, nabs = 0, plit = 0, nsized = 0, chsent = 0;
     unsigned char *common = NULL, *flags = NULL, *zeroed = NULL;
-    uint64_t lit_bytes = 0;
+    uint64_t lit_bytes = 0, nch = 0;
 
     *out = NULL;
     r.p = (const unsigned char *)digest;
     r.end = r.p + dlen;
     r.ok = 1;
-    if (view_open(&v, img, len) || rd32(&r) != DIGEST_MAGIC || (tn = rd32(&r)) > 1000000u) {
+    if (view_open(&v, img, len) || rd32(&r) != DIGEST_MAGIC || (tn = rd32(&r)) > 1000000u ||
+        tn > left(&r, 8 + 4 + 8)) {
         view_free(&v);
         return 0;
     }
-    t = (Key8 *)malloc(sizeof(Key8) * (tn + 1));
-    for (uint32_t i = 0; i < tn; i++) {
+    t = (Key8 *)malloc(sizeof(Key8) * ((size_t)tn + 1));
+    for (uint32_t i = 0; t && i < tn; i++) {
         t[i].h = rd64(&r);
         t[i].sz = rd32(&r);
         t[i].norm = rd64(&r);
@@ -2299,27 +2570,22 @@ size_t gdl_canon_delta(const void *img, size_t len, const void *digest, size_t d
         nch += nchunks(t[i].sz);
     }
     tp = rd32(&r);
-    if (!r.ok || tp > 100000000u) {
-        free(t);
-        view_free(&v);
-        return 0;
-    }
-    pg = (Key8 *)calloc(tp + 1, sizeof(Key8));
-    for (uint32_t k = 0; k < tp; k++) {
+    if (!t || !r.ok || tp > IMAGE_MAX / PAGE || tp > left(&r, 8))
+        goto fail;
+    pg = (Key8 *)calloc((size_t)tp + 1, sizeof(Key8));
+    for (uint32_t k = 0; pg && k < tp; k++) {
         pg[k].h = rd64(&r);
         pg[k].i = k;
     }
-    ch = rd(&r, 8 * (size_t)nch);
-    if (!r.ok) {
-        free(t);
-        free(pg);
-        view_free(&v);
-        return 0;
-    }
+    if (!pg || nch > left(&r, 8) || !(ch = rd(&r, 8 * (size_t)nch)))
+        goto fail;
     qsort(t, tn, sizeof(Key8), key8_cmp);
     qsort(pg, tp, sizeof(Key8), key8_cmp);
     common = (unsigned char *)calloc((tn + 7) / 8 + 1, 1);
     flags = (unsigned char *)calloc(v.ng + 1, 1); /* 0 the same there, 1 sent, 2 only here */
+    zeroed = (unsigned char *)malloc((size_t)v.h->total + 1);
+    if (!common || !flags || !zeroed)
+        goto fail;
 
     put32(&b, DELTA_MAGIC);
     put(&b, v.p, sizeof(Header));
@@ -2402,7 +2668,6 @@ size_t gdl_canon_delta(const void *img, size_t len, const void *digest, size_t d
     put(&b, v.p + v.h->refs_off, (size_t)(v.h->bits_off - v.h->refs_off));
     /* The image the other will make: this one with the dead statics only
      * this build has zeroed. */
-    zeroed = (unsigned char *)malloc((size_t)v.h->total + 1);
     memcpy(zeroed, v.p, (size_t)v.h->total);
     for (uint32_t i = 0; i < v.ng; i++)
         if (flags[i] == 2) {
@@ -2417,6 +2682,8 @@ size_t gdl_canon_delta(const void *img, size_t len, const void *digest, size_t d
     printf("gdl: canon: delta: globals %u the same, %u sent (%llu KB, %u pages of big ones), %u only here, %u of "
            "another size; pages %u of %u sent; %zu KB in all\n",
            nsame, nlit, (unsigned long long)(lit_bytes / 1024), chsent, nabs, nsized, plit, np, b.len / 1024);
+    *out = b.p;
+fail: /* b is still empty when the digest or the memory falls short */
     free(zeroed);
     free(t);
     free(pg);
@@ -2425,7 +2692,6 @@ size_t gdl_canon_delta(const void *img, size_t len, const void *digest, size_t d
     free(sized.p);
     free(only.p);
     view_free(&v);
-    *out = b.p;
     return b.len;
 }
 
@@ -2481,9 +2747,8 @@ size_t gdl_canon_apply(const void *own, size_t olen, const void *delta, size_t d
     Entry *e = NULL;
     int32_t *map = NULL;
     uint32_t *size = NULL;
-    unsigned char *img = NULL;
+    unsigned char *img = NULL, *to;
     const char *why = "the delta is cut short";
-    Buf keys = {0};
     Key8 *ht = NULL;
 
     *out = NULL;
@@ -2498,8 +2763,11 @@ size_t gdl_canon_apply(const void *own, size_t olen, const void *delta, size_t d
     memcpy(&h, q, sizeof h);
     expect = rd64(&r);
     tn = rd32(&r);
-    if (!r.ok || tn != v.ng || memcmp(h.magic, MAGIC, 8) != 0 || h.version != VERSION || h.total > (1ull << 31) ||
-        h.keys_off < sizeof h || h.keys_off > h.body_off || h.body_off > h.total || h.nglobals > 1000000u) {
+    /* The whole header now: what is written at its offsets below, the list
+     * of names over nothing but its own part, goes in before view_open
+     * checks the image that comes of it. */
+    if (!r.ok || tn != v.ng || !parts_in_order(&h) || h.total > IMAGE_MAX || h.nglobals > 1000000u ||
+        h.nglobals > tn + left(&r, 2 + 4)) {
         why = "the delta is for another image";
         goto fail;
     }
@@ -2510,7 +2778,11 @@ size_t gdl_canon_apply(const void *own, size_t olen, const void *delta, size_t d
     /* The host's names: the own ones it has too (some of another size)
      * and the ones only it has, in the order of their names. */
     e = (Entry *)calloc((size_t)h.nglobals + 1, sizeof(Entry));
-    size = (uint32_t *)malloc(sizeof(uint32_t) * (tn + 1));
+    size = (uint32_t *)malloc(sizeof(uint32_t) * ((size_t)tn + 1));
+    if (!e || !size) {
+        why = "there's no memory for it";
+        goto fail;
+    }
     for (uint32_t i = 0; i < tn; i++)
         size[i] = v.gsz[i];
     for (uint32_t k = 0; k < nsized && r.ok; k++) {
@@ -2552,17 +2824,22 @@ size_t gdl_canon_apply(const void *own, size_t olen, const void *delta, size_t d
     qsort(e, ne, sizeof(Entry), entry_cmp);
     /* The image as the host made it: the header, the names, ... */
     img = (unsigned char *)calloc((size_t)h.total + 1, 1);
-    memcpy(img, &h, sizeof h);
-    for (uint32_t i = 0; i < ne; i++) {
-        put32(&keys, e[i].sz);
-        put(&keys, &e[i].kl, 2);
-        put(&keys, e[i].key, e[i].kl);
-    }
-    if (h.keys_off + keys.len > h.body_off) {
-        why = "the host's names don't fit";
+    if (!img) {
+        why = "there's no memory for it";
         goto fail;
     }
-    memcpy(img + h.keys_off, keys.p, keys.len);
+    memcpy(img, &h, sizeof h);
+    to = img + h.keys_off;
+    for (uint32_t i = 0; i < ne; i++) {
+        if (img + h.body_off - to < 6 + e[i].kl) {
+            why = "the host's names don't fit";
+            goto fail;
+        }
+        memcpy(to, &e[i].sz, 4);
+        memcpy(to + 4, &e[i].kl, 2);
+        memcpy(to + 6, e[i].key, e[i].kl);
+        to += 6 + e[i].kl;
+    }
     ng = rd32(&r);
     flags = rd(&r, ng);
     if (!r.ok || ng != ne)
@@ -2595,7 +2872,7 @@ size_t gdl_canon_apply(const void *own, size_t olen, const void *delta, size_t d
         }
         rlen = rd32(&s);
         refs = rd(&s, rlen);
-        if (!s.ok || h.refs_off > h.bits_off || h.bits_off > h.total || rlen != h.bits_off - h.refs_off)
+        if (!s.ok || rlen != h.bits_off - h.refs_off)
             goto fail;
         memcpy(img + h.refs_off, refs, rlen);
     }
@@ -2604,13 +2881,17 @@ size_t gdl_canon_apply(const void *own, size_t olen, const void *delta, size_t d
         goto fail;
     }
     /* Each own name's number in the host's list. */
-    ht = (Key8 *)malloc(sizeof(Key8) * (hv.nr + 1));
+    ht = (Key8 *)malloc(sizeof(Key8) * ((size_t)hv.nr + 1));
+    map = (int32_t *)malloc(sizeof(int32_t) * ((size_t)v.nr + 1));
+    if (!ht || !map) {
+        why = "there's no memory for it";
+        goto fail;
+    }
     for (uint32_t i = 0; i < hv.nr; i++) {
         ht[i].h = hv.rhash[i];
         ht[i].i = i;
     }
     qsort(ht, hv.nr, sizeof(Key8), key8_cmp);
-    map = (int32_t *)malloc(sizeof(int32_t) * (v.nr + 1));
     for (uint32_t i = 0; i < v.nr; i++) {
         const Key8 *m = key8_find(ht, hv.nr, v.rhash[i]);
         map[i] = m ? (int32_t)m->i : -1;
@@ -2628,8 +2909,10 @@ size_t gdl_canon_apply(const void *own, size_t olen, const void *delta, size_t d
                 memcpy(img + h.body_off + at, d, (size_t)n);
                 bits_copy(bits, nbits, at / 4, db, (size_t)((n / 4 + 7) / 8), 0, n / 4);
             } else if (flags[i] == 0 || flags[i] == 3) {
-                /* The own global (renumbered), and for 3 the chunks sent
-                 * over it. */
+                /* The own global, renumbered, and for 3 the chunks sent
+                 * in place of its own. Those aren't renumbered: where the
+                 * two games differ, this one can point at a name nothing in
+                 * the host's image does. */
                 int o = e[i].own;
                 uint32_t nc = flags[i] == 3 ? nchunks(e[i].sz) : 0;
                 const unsigned char *bm = nc ? rd(&r, (nc + 7) / 8) : NULL;
@@ -2639,23 +2922,31 @@ size_t gdl_canon_apply(const void *own, size_t olen, const void *delta, size_t d
                 }
                 memcpy(img + h.body_off + at, v.p + v.h->body_off + v.goff[o], (size_t)n);
                 bits_copy(bits, nbits, at / 4, v.bits, v.nbits, v.goff[o] / 4, n / 4);
-                if (renumber(img, &h, at, n, map, v.nr)) {
-                    why = "a global points at a name the host's list lacks";
+                why = "a global points at a name the host's list lacks";
+                if (!nc && renumber(img, &h, at, n, map, v.nr))
                     goto fail;
-                }
-                for (uint32_t c = 0; c < nc; c++)
-                    if ((bm[c / 8] >> (c % 8)) & 1) {
-                        size_t cl = chunk_len(e[i].sz, c), bl = (cl / 4 + 7) / 8;
-                        uint64_t ca = at + (uint64_t)c * CHUNK;
-                        const unsigned char *d = rd(&r, cl), *db = rd(&r, bl);
-                        if (!r.ok)
+                for (uint32_t c = 0; c < nc; c++) {
+                    size_t cl = chunk_len(e[i].sz, c), bl = (cl / 4 + 7) / 8;
+                    uint64_t ca = at + (uint64_t)c * CHUNK;
+                    const unsigned char *d, *db;
+                    if (!((bm[c / 8] >> (c % 8)) & 1)) {
+                        if (renumber(img, &h, ca, cl, map, v.nr))
                             goto fail;
-                        memcpy(img + h.body_off + ca, d, cl);
-                        for (uint64_t u = ca / 4; u < (ca + cl) / 4; u++)
-                            if (u / 8 < nbits)
-                                bits[u / 8] &= (unsigned char)~(1u << (u % 8));
-                        bits_copy(bits, nbits, ca / 4, db, bl, 0, cl / 4);
+                        continue;
                     }
+                    d = rd(&r, cl);
+                    db = rd(&r, bl);
+                    if (!r.ok) {
+                        why = "the delta is cut short";
+                        goto fail;
+                    }
+                    memcpy(img + h.body_off + ca, d, cl);
+                    for (uint64_t u = ca / 4; u < (ca + cl) / 4; u++)
+                        if (u / 8 < nbits)
+                            bits[u / 8] &= (unsigned char)~(1u << (u % 8));
+                    bits_copy(bits, nbits, ca / 4, db, bl, 0, cl / 4);
+                }
+                why = "the delta is cut short";
             }
         }
         /* ... and the rest, by page. */
@@ -2697,7 +2988,6 @@ size_t gdl_canon_apply(const void *own, size_t olen, const void *delta, size_t d
     free(size);
     free(map);
     free(ht);
-    free(keys.p);
     view_free(&v);
     view_free(&hv);
     *out = img;
@@ -2709,7 +2999,6 @@ fail:
     free(map);
     free(ht);
     free(img);
-    free(keys.p);
     view_free(&v);
     view_free(&hv);
     return 0;
@@ -2722,13 +3011,16 @@ static unsigned every;
 static char dir[512];
 static uint64_t roundtrip_at;
 static uint64_t put_at, spoil_at; /* GDL_CANON_PUT=F:<image>, GDL_CANON_SPOIL=K (tests) */
+static int spoil_queue;           /* GDL_CANON_SPOIL=K:queue: the sound queue emptied, nothing else */
 static char put_path[512];
 static uint64_t digest_at; /* GDL_CANON_DIGEST=F:<file> (tests) */
+static uint64_t digest_every, digest_from; /* GDL_CANON_DIGEST=every:N[@F]:<dir> */
 static char digest_path[512];
 static uint64_t peek_at; /* GDL_CANON_PEEK=F:<keys file> (tests) */
 static char peek_path[512];
 
 void gdl_statehash_spoil_lasting(void); /* statehash.c */
+extern int audQuePos[2];                /* audio_whole.c: sounds waiting in each queue */
 void gdl_smooth_cancel(void);   /* rollback_smooth.c */
 void gdl_mb_rewalk(void);       /* patches.txt, mb_main.cpp */
 
@@ -2767,18 +3059,29 @@ static void setup(void)
     t = getenv("GDL_CANON_SPOIL");
     if (t && *t) {
         spoil_at = strtoull(t, NULL, 10);
+        spoil_queue = strstr(t, ":queue") != NULL;
         on = 1;
     }
     t = getenv("GDL_CANON_DIGEST");
     if (t && *t) {
         int used = 0;
         unsigned long long f = 0;
-        if (sscanf(t, "%llu:%n", &f, &used) == 1 && f && used) {
+        unsigned long long n = 0, from = 0;
+        if (sscanf(t, "every:%llu@%llu:%n", &n, &from, &used) == 2 && n && used) {
+            digest_every = n;
+            digest_from = from;
+            snprintf(digest_path, sizeof digest_path, "%s", t + used);
+            on = 1;
+        } else if ((used = 0, sscanf(t, "every:%llu:%n", &n, &used) == 1) && n && used) {
+            digest_every = n;
+            snprintf(digest_path, sizeof digest_path, "%s", t + used);
+            on = 1;
+        } else if ((used = 0, sscanf(t, "%llu:%n", &f, &used) == 1) && f && used) {
             digest_at = f;
             snprintf(digest_path, sizeof digest_path, "%s", t + used);
             on = 1;
         } else {
-            printf("gdl: canon: GDL_CANON_DIGEST=<frame>:<file>\n");
+            printf("gdl: canon: GDL_CANON_DIGEST=<frame>:<file> or every:N[@from]:<dir>\n");
         }
     }
     t = getenv("GDL_CANON_PEEK");
@@ -2871,12 +3174,19 @@ static void write_digest(uint64_t f)
 {
     unsigned char *img = NULL, *dg = NULL;
     size_t n = make_image(f, &img, NULL), dn = n ? gdl_canon_digest(img, n, &dg) : 0;
-    FILE *fp = dn ? fopen(digest_path, "wb") : NULL;
-    int ok = fp && fwrite(dg, 1, dn, fp) == dn;
+    char path[700];
+    FILE *fp;
+    int ok;
+    if (digest_every)
+        snprintf(path, sizeof path, "%s/d-%06llu.dig", digest_path, (unsigned long long)f);
+    else
+        snprintf(path, sizeof path, "%s", digest_path);
+    fp = dn ? fopen(path, "wb") : NULL;
+    ok = fp && fwrite(dg, 1, dn, fp) == dn;
     if (fp && fclose(fp))
         ok = 0;
     printf("gdl: canon: digest at %llu: %s (%zu KB, image %zu KB)\n", (unsigned long long)f,
-           ok ? digest_path : "FAILED", dn / 1024, n / 1024);
+           ok ? path : "FAILED", dn / 1024, n / 1024);
     fflush(stdout);
     free(img);
     free(dg);
@@ -3072,11 +3382,17 @@ void gdl_canon_frame(uint64_t frame)
         return;
     if (spoil_at && frame == spoil_at) {
         printf("gdl: canon: GDL_CANON_SPOIL: frame %llu's state spoiled on purpose\n", (unsigned long long)frame);
-        gdl_statehash_spoil_lasting();
+        if (spoil_queue)
+            audQuePos[0] = audQuePos[1] = 0;
+        else
+            gdl_statehash_spoil_lasting();
     }
-    if (put_at && frame == put_at)
+    if (put_at && frame == put_at) {
         put_other(frame);
-    if (digest_at && frame == digest_at)
+        printf("gdl: canon: %d sounds waiting after the put\n", audQuePos[0] + audQuePos[1]);
+    }
+    if ((digest_at && frame == digest_at) ||
+        (digest_every && frame >= digest_from && (frame - digest_from) % digest_every == 0))
         write_digest(frame);
     if (peek_at && frame == peek_at)
         write_peek(frame);
@@ -3098,6 +3414,8 @@ void gdl_canon_frame(uint64_t frame)
         if (n && (f = fopen(path, "wb"))) {
             fwrite(img, 1, n, f);
             fclose(f);
+            printf("gdl: canon: image at frame %llu, %d sounds waiting\n", (unsigned long long)frame,
+                   audQuePos[0] + audQuePos[1]);
         } else if (n) {
             printf("gdl: canon: can't write %s\n", path);
         }

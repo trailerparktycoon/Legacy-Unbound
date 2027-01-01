@@ -498,6 +498,76 @@ static struct {
     GdlUniforms u;
 } last;
 
+/* Whose the draws are now (gdl_platform.h). */
+static GdlOwner owner_now;
+static int owned;
+
+static GdlJoint joints_now[320]; /* and what the view left behind, 64 at most */
+static int njoints_now;
+static unsigned through_frame; /* whose see-through things are being drawn */
+
+unsigned gdl_draw_owners(void)
+{
+    return gdl_config.interpolate ? (unsigned)g_dev.swaps + 1u : 0u;
+}
+
+void gdl_draw_flat(unsigned long long id)
+{
+    owned = id != 0;
+    memset(&owner_now, 0, sizeof(owner_now));
+    owner_now.id = id;
+    owner_now.model = GDL_FLAT;
+}
+
+void gdl_draw_particle(unsigned long long id, unsigned long long parent, const float cam[3][4])
+{
+    gdl_draw_flat(id);
+    owner_now.parent = parent;
+    owner_now.model = GDL_PARTICLE;
+    memcpy(owner_now.cam, cam, sizeof(owner_now.cam));
+}
+
+void gdl_draw_joint(unsigned long long id, unsigned long long parent, const float on_parent[3][4])
+{
+    GdlJoint *j = &joints_now[njoints_now];
+
+    if (njoints_now == (int)(sizeof(joints_now) / sizeof(joints_now[0])))
+        return; /* what it carries is drawn as the newer frame has it */
+    j->id = id;
+    j->parent = parent;
+    memcpy(j->on_parent, on_parent, sizeof(j->on_parent));
+    j->left = 0;
+    njoints_now++;
+}
+
+void gdl_draw_through(void)
+{
+    through_frame = (unsigned)g_dev.swaps + 1u;
+}
+
+void gdl_draw_left(unsigned long long id, unsigned long long model, const float world[3][4])
+{
+    int n = njoints_now;
+
+    gdl_draw_joint(id, 0, world);
+    if (njoints_now > n)
+        joints_now[n].left = model;
+}
+
+void gdl_draw_owner(unsigned long long id, unsigned long long parent, unsigned long long model,
+                    const float world[3][4], const float cam[3][4])
+{
+    owned = id != 0;
+    if (!owned)
+        return;
+    owner_now.id = id;
+    owner_now.parent = parent;
+    owner_now.model = model;
+    memcpy(owner_now.world, world, sizeof(owner_now.world));
+    memcpy(owner_now.cam, cam, sizeof(owner_now.cam));
+    owner_now.through = through_frame == (unsigned)g_dev.swaps + 1u;
+}
+
 /* One draw: `verts` is vertex 0 for the indices (or for first..first+count). */
 static void draw_common_body(DWORD prim, const uint8_t *verts, uint32_t vbytes, DWORD fvf, int first, int count,
                              const uint32_t *idx, int nidx);
@@ -582,6 +652,10 @@ static void draw_common_body(DWORD prim, const uint8_t *verts, uint32_t vbytes, 
     }
 
     memset(&dr, 0, sizeof(dr));
+    dr.owner = owned ? &owner_now : NULL;
+    dr.joints = joints_now;
+    dr.njoints = njoints_now;
+    njoints_now = 0;
     dr.key = &last.key;
     dr.layout = &lay;
     dr.u = &last.u;

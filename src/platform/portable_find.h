@@ -40,6 +40,39 @@ static void portable_trim(char *s)
         s[--n] = 0;
 }
 
+#ifdef _WIN32
+/* The running program's path as fopen takes it: in the code page's letters,
+ * or by its short name where that lacks one, as gdl_own_path.h has it, which
+ * run_dir.c can't link. 0 when there is no such name. */
+static int portable_exe(char *out, int n)
+{
+    wchar_t path[1024], other[1024];
+    DWORD got = GetModuleFileNameW(NULL, path, 1024);
+    int utf8 = GetACP() == CP_UTF8, tries;
+
+    if (got == 0 || got >= 1024)
+        return 0;
+    got = GetShortPathNameW(path, other, 1024);
+    tries = got > 0 && got < 1024 ? 2 : 1;
+    for (int i = 0; i < tries; i++) {
+        const wchar_t *w = i ? other : path;
+        BOOL lost = FALSE;
+        int ends = 0;
+        if (WideCharToMultiByte(CP_ACP, utf8 ? 0 : WC_NO_BEST_FIT_CHARS, w, -1, out, n, NULL,
+                                utf8 ? NULL : &lost) <= 0 || lost)
+            continue;
+        /* A '\\' that is a letter's second byte (Japanese) would end a folder. */
+        while (*w)
+            ends += *w++ == L'\\';
+        for (const char *p = out; *p; p++)
+            ends -= *p == '\\';
+        if (ends == 0)
+            return 1;
+    }
+    return 0;
+}
+#endif
+
 /* The game's own folder: GDL_GAME_DIR, else the running program's folder,
  * or on a Mac the folder the app is in when the program is inside
  * <name>.app/Contents/MacOS (nothing is written inside a signed bundle).
@@ -61,11 +94,8 @@ static int portable_game_dir(char *out, size_t n)
     return 0;
 #else
 #if defined(_WIN32)
-    {
-        DWORD got = GetModuleFileNameA(NULL, path, (DWORD)sizeof path);
-        if (got == 0 || got >= sizeof path)
-            return 0;
-    }
+    if (!portable_exe(path, (int)sizeof path))
+        return 0;
 #elif defined(__APPLE__)
     {
         char raw[PATH_MAX];

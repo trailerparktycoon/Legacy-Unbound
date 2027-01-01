@@ -4,5 +4,33 @@ After=gdl-relay.service
 
 [Service]
 Type=oneshot
-ExecStart=/opt/gdl-online/oci-venv/bin/python /opt/gdl-online/relay_health.py
+# As root ("!": as root, but inside the limits below), with the system's
+# Python alone: ask the relay, restart it after 3 misses.
+ExecStart=!/usr/bin/python3 -I /opt/gdl-online/relay_health.py --check
+# As a user of its own, with the oci package: post the counts.
+ExecStart=/opt/gdl-online/oci-venv/bin/python -I /opt/gdl-online/relay_health.py --post
 TimeoutStartSec=90
+DynamicUser=yes
+# vm_install.sh makes this folder, root's: only the first step can write it.
+ReadWritePaths=/var/lib/gdl-relay-health
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=192M
+OOMScoreAdjust=-500

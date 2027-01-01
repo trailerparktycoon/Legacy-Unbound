@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"hash/maphash"
 	"net/netip"
 	"sort"
 	"time"
@@ -28,6 +29,21 @@ const (
 	// stays open this long without one, for a member to take its place
 	// (TPromote); then it closes as it always did.
 	HostGrace = 30 * time.Second
+	// PlayedAfter: a member that leaves a room in a game this long after it
+	// came in had a place in the game; one the game turned away leaves at
+	// once.
+	PlayedAfter = 30 * time.Second
+	// MoveQuiet: how long a place whose member is there is held for it
+	// against the same key from another network (mayMove). Longer than
+	// KeepaliveEvery, so a member that is there is never quiet for it.
+	MoveQuiet = 20 * time.Second
+
+	// MaxEcho: a KEEPALIVE, SETTINGS or PROMOTE comes back as it came, up
+	// to this many bytes; the consoles' own are 32 at most.
+	MaxEcho = 64
+	// StrangerSlots: the packets of addresses that haven't shown a cookie
+	// are counted in this many buckets (strangers).
+	StrangerSlots = 1 << 14
 
 	// UDPOverhead: an IPv4 and a UDP header, counted with every relayed
 	// packet's bytes against Config.RelayBitsPerSec.
@@ -45,11 +61,11 @@ type Config struct {
 	PacketsPerSec   float64 // every packet from one address; past it (and the burst) dropped unanswered
 	PacketBurst     float64
 	RelayBitsPerSec float64 // everything relayed, with its IP and UDP headers; past it dropped
-	MaxIPs          int     // entries in the per-address table; past it new addresses share one
+	MaxIPs          int     // entries in the per-address table (addresses that showed a cookie); past it new ones share one
 	// RejoinFor: how long a room keeps the place of a joiner its host dropped
 	// for that joiner's address (TDrop), so it rejoins as the same player.
 	RejoinFor time.Duration
-	// MonthBytes: relayed bytes (with their IP and UDP headers) in a calendar
+	// MonthBytes: bytes sent (with their IP and UDP headers) in a calendar
 	// month (UTC); past it everything relayed is dropped and new rooms and
 	// joins are busy until the month ends, so a free VM's monthly traffic
 	// allowance is never passed. Kept across restarts with -state-file.
@@ -110,8 +126,12 @@ func (b *bucket) full(now time.Time, rate, burst float64) bool {
 
 type member struct {
 	addr  netip.AddrPort // as the server sees it (public)
+	home  netip.Addr     // where it showed its cookie, whatever addr became since
+	held  bool           // it came home after a move: moves need MoveQuiet from then on
 	local netip.AddrPort // as the console sees itself, on its own network
 	heard time.Time
+	since time.Time           // when it came in
+	was   keptPlace           // whom its place was kept for as it came in
 	ver   byte                // the control version it spoke last
 	rtt   uint16              // its round trip to the server as it last said (ms; 0 unknown)
 	intro [MaxPeers]time.Time // the last TReintro it sent, by the other side's place
@@ -134,10 +154,21 @@ type room struct {
 	hostAt   int
 	hostless time.Time
 	heard    time.Time
-	// Rejoining (TDrop): a dropped joiner's place, kept for its address
+	// Rejoining (TDrop): a dropped joiner's place, kept for that console
 	// until then; and the addresses the host removed, for the room's life.
 	kept    [MaxPeers]keptPlace
 	removed map[netip.Addr]bool
+	// lastAt: who went out of a free place last, until someone comes in or
+	// the host has had its say. The place may be kept for another (keep).
+	lastAt [MaxPeers]netip.Addr
+	// played: the places a player has had in the game under way. A newcomer
+	// gets one nobody has had while there is one: older versions of the game
+	// take it at no other (docs/netplay.md, "Joining mid-game").
+	played [MaxPeers]bool
+	// moved: the game under way has gone to another host. takesNew: that
+	// host lets newcomers in (FlagTakesNew). 0.9.8's doesn't, and a newcomer
+	// there would wait for an answer that never comes, so it gets ErrLocked.
+	moved, takesNew bool
 	// The host's settings (TSettings). A room is private (code only), open
 	// and takes MaxPeers until its host says otherwise.
 	public, locked, inGame bool
@@ -176,7 +207,16 @@ func (rm *room) full() bool { return rm.members() >= rm.maxPlayers }
 
 type keptPlace struct {
 	ip    netip.Addr
+	local netip.Addr // its address on its own network, as it last said; not valid when it didn't
 	until time.Time
+}
+
+// of: the place was kept for the console at ip that is at local on its own
+// network. Behind one public address can be a house of consoles: two that
+// give different addresses there are two consoles. One that gives none
+// counts as any of them.
+func (k keptPlace) of(ip, local netip.Addr) bool {
+	return k.ip == ip && (!k.local.IsValid() || !local.IsValid() || k.local == local)
 }
 
 // Out: one datagram to send.
@@ -186,8 +226,13 @@ type Out struct {
 }
 
 type limits struct {
-	creates, joins, lists []time.Time
-	pkts                  bucket // every packet from the address
+	creates, joins []time.Time
+	pkts           bucket // every packet from the address
+}
+
+// stranger: what addresses that haven't shown a cookie may send.
+type stranger struct {
+	pkts, lists bucket
 }
 
 // Counts for the log and TStatus; never addresses or codes.
@@ -197,7 +242,7 @@ type Counts struct {
 	RateDropped      uint64 // packets over an address's packet rate
 	BandwidthDropped uint64 // relayed packets over the relay's bandwidth
 	Busy             uint64 // CREATEs and JOINs refused with ErrBusy
-	TableFull        uint64 // packets from a new address while the per-address table was full
+	TableFull        uint64 // CREATEs and JOINs from a new address while the per-address table was full
 	Removed          uint64 // joiners a host removed from its room (TDrop)
 	Lists            uint64 // LISTs answered (the public rooms)
 	Settings         uint64 // TSettings taken
@@ -215,13 +260,18 @@ type Server struct {
 	byAddr   map[netip.AddrPort]*room // every member's address
 	perIP    map[netip.Addr]*limits
 	overflow limits // shared by new addresses while perIP is full
-	relayBW  bucket // bytes
-	busyAt   time.Time
-	next     uint16
-	started  time.Time
-	secret   [32]byte // for the cookies; made at the start, never sent
-	Counts   Counts
-	// This month's relayed bytes, with their headers (Config.MonthBytes).
+	// strangers: anyone can write any address on a packet, so one from an
+	// address that hasn't shown a cookie makes no entry anywhere: it counts
+	// in one of these, picked by a hash nobody else can work out.
+	strangers *[StrangerSlots]stranger
+	seed      maphash.Seed
+	relayBW   bucket // bytes
+	busyAt    time.Time
+	next      uint16
+	started   time.Time
+	secret    [32]byte // for the cookies; made at the start, never sent
+	Counts    Counts
+	// This month's bytes sent, with their headers (Config.MonthBytes).
 	Month      string
 	MonthBytes uint64
 	// The most rooms and players at once since ResetPeaks (the hourly counts).
@@ -241,7 +291,10 @@ func NewServer(now time.Time) *Server {
 		byAddr:  map[netip.AddrPort]*room{},
 		perIP:   map[netip.Addr]*limits{},
 		started: now,
-		Rand:    func(b []byte) { _, _ = rand.Read(b) },
+
+		strangers: new([StrangerSlots]stranger),
+		seed:      maphash.MakeSeed(),
+		Rand:      func(b []byte) { _, _ = rand.Read(b) },
 	}
 	s.Rand(s.secret[:])
 	return s
@@ -374,9 +427,15 @@ func allow(list *[]time.Time, now time.Time, max int) bool {
 	return true
 }
 
-// limitsFor: the address's entry. While the table is full (a flood from
-// many addresses, most of them forged) new addresses share one entry, so
-// the table stays bounded and those already in it keep their own.
+// strangerAt: where ip counts until it has an entry of its own.
+func (s *Server) strangerAt(ip netip.Addr) *stranger {
+	b := ip.As16()
+	return &s.strangers[maphash.Bytes(s.seed, b[:])%StrangerSlots]
+}
+
+// limitsFor: the address's entry; only for one that has shown its cookie.
+// While the table is full new addresses share one entry, so the table stays
+// bounded and those already in it keep their own.
 func (s *Server) limitsFor(ip netip.Addr) *limits {
 	l := s.perIP[ip]
 	if l == nil {
@@ -384,18 +443,21 @@ func (s *Server) limitsFor(ip netip.Addr) *limits {
 			s.Counts.TableFull++
 			return &s.overflow
 		}
-		l = &limits{}
+		l = &limits{pkts: s.strangerAt(ip).pkts}
 		s.perIP[ip] = l
 	}
 	return l
 }
 
-// membersFrom: hosts and joiners at ip, in every room.
+// membersFrom: hosts and joiners at ip, or that showed their cookie there,
+// in every room.
 func (s *Server) membersFrom(ip netip.Addr) int {
 	n := 0
-	for a := range s.byAddr {
-		if a.Addr() == ip {
-			n++
+	for _, rm := range s.rooms {
+		for _, m := range rm.peers {
+			if m != nil && (m.addr.Addr() == ip || m.home == ip) {
+				n++
+			}
 		}
 	}
 	return n
@@ -443,6 +505,9 @@ func (s *Server) removeMember(r *room, i int, now time.Time) bool {
 	m := r.peers[i]
 	delete(s.byAddr, m.addr)
 	r.peers[i] = nil
+	if r.inGame && now.Sub(m.since) >= PlayedAfter {
+		r.played[i] = true // not one the game turned away: it leaves at once
+	}
 	if i != r.hostAt {
 		return false
 	}
@@ -454,17 +519,40 @@ func (s *Server) removeMember(r *room, i int, now time.Time) bool {
 	return true
 }
 
+// keep: place i of the room, whose member m is out, stays kept for it, if
+// Config.RejoinFor says so. One the game turned away leaves at once, and
+// that says nothing of the player the place was kept for before it: another
+// console's place goes back to that one.
+func (s *Server) keep(r *room, i int, m *member, now time.Time) {
+	if s.Cfg.RejoinFor <= 0 {
+		return
+	}
+	ip, local := m.addr.Addr(), m.local.Addr()
+	r.lastAt[i] = ip
+	if r.inGame && now.Sub(m.since) < PlayedAfter && now.Before(m.was.until) && !m.was.of(ip, local) {
+		r.kept[i] = m.was
+		return
+	}
+	r.kept[i] = keptPlace{ip: ip, local: local, until: now.Add(s.Cfg.RejoinFor)}
+}
+
 // rateOK: a packet within Config.PacketsPerSec. A member (a host or
 // joiner, by its address and port) has its own bucket; anything else from
-// an address shares that address's. So a sender forging a player's address
-// slows only what isn't yet a member there, and one machine's members are
-// at most MembersPerIP buckets.
+// an address shares that address's (one of strangers until it has shown a
+// cookie). So a sender forging a player's address slows only what isn't yet
+// a member there, and one machine's members are at most MembersPerIP
+// buckets.
 func (s *Server) rateOK(from netip.AddrPort, now time.Time) bool {
 	c := s.Cfg
 	if c.PacketsPerSec <= 0 {
 		return true
 	}
-	b := &s.limitsFor(from.Addr()).pkts
+	var b *bucket
+	if l := s.perIP[from.Addr()]; l != nil {
+		b = &l.pkts
+	} else {
+		b = &s.strangerAt(from.Addr()).pkts
+	}
 	if rm := s.byAddr[from]; rm != nil {
 		if i := s.peerOf(rm, from); i >= 0 {
 			b = &rm.peers[i].pkts
@@ -490,9 +578,10 @@ func (s *Server) Handle(pkt []byte, from netip.AddrPort, now time.Time) []Out {
 	if otherVersion(pkt) {
 		// A console older or newer than this server: say so, in its own
 		// version, so it can tell its player which one needs updating. Only
-		// to a request at least as large as the answer.
+		// to a request at least as large as the answer, and never to an
+		// ERROR: two servers could go on answering each other.
 		ans := versionError(pkt[4])
-		if len(pkt) < len(ans) {
+		if len(pkt) < len(ans) || pkt[5] == TError {
 			return nil
 		}
 		s.Counts.Errors++
@@ -515,11 +604,14 @@ func (s *Server) Handle(pkt []byte, from netip.AddrPort, now time.Time) []Out {
 		h := r.u16()
 		if rm := s.rooms[h]; !r.bad && rm != nil {
 			if i := s.peerOf(rm, from); i >= 0 {
-				host := i == rm.hostAt
-				if !s.removeMember(rm, i, now) && !host && s.Cfg.RejoinFor > 0 {
+				host, m := i == rm.hostAt, rm.peers[i]
+				if !s.removeMember(rm, i, now) && !host {
 					// Back to its start screen: it may join again as the
-					// same player.
-					rm.kept[i] = keptPlace{ip: from.Addr(), until: now.Add(s.Cfg.RejoinFor)}
+					// same player. A LEAVE doesn't mean it chose to go: a
+					// console says it too once its player has read
+					// "Connection lost", and then the game holds that seat
+					// for it, so it must get this place again.
+					s.keep(rm, i, m, now)
 				}
 			}
 		}
@@ -623,7 +715,7 @@ func (s *Server) create(pkt []byte, r *reader, from netip.AddrPort, now time.Tim
 		}
 	}
 	rm.handle = s.next
-	rm.peers[0] = &member{addr: from, local: local, heard: now, ver: s.ver}
+	rm.peers[0] = &member{addr: from, home: from.Addr(), local: local, heard: now, ver: s.ver}
 	s.rooms[rm.handle] = rm
 	s.byCode[rm.code] = rm
 	s.byAddr[from] = rm
@@ -708,10 +800,11 @@ func (s *Server) join(pkt []byte, r *reader, from netip.AddrPort, now time.Time)
 	if s.byAddr[from] != nil {
 		return s.errorTo(from, ErrBad) // in another room already
 	}
-	if rm.hostM() == nil || rm.locked && !rm.keptFor(from.Addr(), now) {
+	closed := rm.locked || rm.moved && !rm.takesNew
+	if rm.hostM() == nil || closed && !rm.keptFor(from.Addr(), now) {
 		return s.errorTo(from, ErrLocked) // waiting for a new host: nobody to welcome it
 	}
-	open := rm.placeFor(from.Addr(), now)
+	open := rm.placeFor(from.Addr(), local.Addr(), closed, now)
 	if open < 0 || rm.full() {
 		return s.errorTo(from, ErrFull)
 	}
@@ -722,29 +815,52 @@ func (s *Server) join(pkt []byte, r *reader, from netip.AddrPort, now time.Time)
 		s.Counts.Busy++
 		return s.errorTo(from, ErrBusy)
 	}
-	rm.peers[open] = &member{addr: from, local: local, heard: now, ver: s.ver}
-	rm.kept[open] = keptPlace{}
+	rm.peers[open] = &member{addr: from, local: local, heard: now, since: now, was: rm.kept[open], ver: s.ver}
+	rm.kept[open], rm.lastAt[open] = keptPlace{}, netip.Addr{}
 	s.byAddr[from] = rm
 	rm.heard = now
+	rm.peers[open].home = from.Addr()
 	s.Counts.Joins++
 	return welcome(rm, open)
 }
 
-// placeFor: the place a joiner from ip gets. The one kept for ip (its
-// host dropped it there lately), else the first free place nobody's kept
-// for, else the free place whose keeping ends first: a kept place is a
-// preference, so a room never looks full while it has room. -1 when full.
-func (rm *room) placeFor(ip netip.Addr, now time.Time) int {
+// placeFor: the free place a joiner gets, from ip and at local on its own
+// network. The first of these there is:
+//
+//   - the one kept for it (it was dropped from there or left lately);
+//   - in a room closed to newcomers (or one that moved to a host that takes
+//     none), one kept for another console at its public address: itself,
+//     perhaps, with a new address on its network. The game lets nobody but
+//     that player in there;
+//   - one nobody's kept for and, in a game, nobody has played at: every
+//     version of the game gives a newcomer such a place;
+//   - one nobody's kept for;
+//   - one kept for another console at its public address, as above;
+//   - the one whose keeping ends first. A kept place is a preference, so a
+//     room never looks full while it has room.
+//
+// Of several that fit, the lowest, but in a game place 0 last: it is the
+// first host's, and once that one is gone the game gives it to nobody.
+//
+// -1 when the room is full.
+func (rm *room) placeFor(ip, local netip.Addr, closed bool, now time.Time) int {
 	kept := func(i int) bool { return rm.kept[i].ip.IsValid() && now.Before(rm.kept[i].until) }
 	free := func(i int) bool { return i != rm.hostAt && rm.peers[i] == nil }
-	for i := 0; i < MaxPeers; i++ {
-		if free(i) && kept(i) && rm.kept[i].ip == ip {
-			return i
-		}
-	}
-	for i := 0; i < MaxPeers; i++ {
-		if free(i) && !kept(i) {
-			return i
+	for _, fits := range []func(i int) bool{
+		func(i int) bool { return kept(i) && rm.kept[i].of(ip, local) },
+		func(i int) bool { return closed && kept(i) && rm.kept[i].ip == ip },
+		func(i int) bool { return !kept(i) && !rm.played[i] },
+		func(i int) bool { return !kept(i) },
+		func(i int) bool { return rm.kept[i].ip == ip },
+	} {
+		for n := 0; n < MaxPeers; n++ {
+			i := n
+			if rm.inGame {
+				i = (n + 1) % MaxPeers
+			}
+			if free(i) && fits(i) {
+				return i
+			}
 		}
 	}
 	best := -1
@@ -776,12 +892,21 @@ func (s *Server) settings(pkt []byte, r *reader, from netip.AddrPort, now time.T
 	if maxp < 2 || maxp > MaxPeers {
 		maxp = MaxPeers
 	}
+	if in := flags&FlagInGame != 0; in != rm.inGame {
+		// A game starts with the places taken now; the lobby after it
+		// starts over.
+		rm.moved = false
+		for i, m := range rm.peers {
+			rm.played[i] = in && m != nil
+		}
+	}
 	rm.public, rm.locked, rm.inGame = flags&FlagPublic != 0, flags&FlagLocked != 0, flags&FlagInGame != 0
+	rm.takesNew = flags&FlagTakesNew != 0
 	rm.maxPlayers, rm.difficulty, rm.mpMode = maxp, diff, mp
 	copy(rm.name[:], name)
 	rm.heard, rm.hostM().heard = now, now
 	s.Counts.Settings++
-	return []Out{{from, pkt[:len(pkt):len(pkt)]}}
+	return echo(from, pkt)
 }
 
 // list: build, the first entry wanted. The public rooms of that build, as
@@ -801,7 +926,7 @@ func (s *Server) list(pkt []byte, r *reader, from netip.AddrPort, now time.Time)
 	if len(r.b) >= 1 {
 		want = r.u8()
 	}
-	if !allow(&s.limitsFor(from.Addr()).lists, now, ListsPerMin) {
+	if !s.strangerAt(from.Addr()).lists.take(now, ListsPerMin/time.Minute.Seconds(), ListsPerMin, 1) {
 		return s.errorTo(from, ErrSlowDown)
 	}
 	var rooms []*room
@@ -863,13 +988,17 @@ func (s *Server) PublicRooms() int {
 	return n
 }
 
-// drop: handle, place, key, removed. The host took the joiner at that place
-// out of its game (dropped at its timeout, or it left); its place is kept
-// for its address for Config.RejoinFor, so joining again by the code makes
-// it the same player. Removed (kicked): its address may not join this room
-// again. Only from the host, with the room's key; answered with nothing.
+// drop: handle, place, key, removed, gone. The host took the joiner at that
+// place out of its game (dropped at its timeout, or it left); its place is
+// kept for it for Config.RejoinFor, so joining again by the code makes it
+// the same player. Removed (kicked): its address may not join this room
+// again. Gone: the game keeps the seat for nobody (its player left on
+// purpose, or was its host and another took over), and nor is the place kept
+// (a LEAVE doesn't say why; an older host says 0). Only from the host, with
+// the room's key; answered with nothing.
 func (s *Server) drop(pkt []byte, r *reader, from netip.AddrPort, now time.Time) []Out {
 	h, place, key, removed := r.u16(), int(r.u8()), r.u64(), r.u8()
+	gone := r.u8() // in the padding of a host from before it: 0
 	rm := s.rooms[h]
 	if len(pkt) < MinAddrs || r.bad || rm == nil || key != rm.key || !rm.isHost(from) ||
 		place < 0 || place >= MaxPeers || place == rm.hostAt {
@@ -878,10 +1007,14 @@ func (s *Server) drop(pkt []byte, r *reader, from netip.AddrPort, now time.Time)
 	rm.heard, rm.hostM().heard = now, now
 	m := rm.peers[place]
 	if m == nil {
-		// Already gone (it left first): its place is still kept for it.
-		if removed != 0 && rm.kept[place].ip.IsValid() {
-			s.remove(rm, rm.kept[place].ip)
-			rm.kept[place] = keptPlace{}
+		// Already gone (it left first). The one removed is who was there
+		// last: the place may be kept for a player from before it (keep).
+		if removed != 0 && rm.lastAt[place].IsValid() {
+			s.remove(rm, rm.lastAt[place])
+			rm.kept[place], rm.lastAt[place] = keptPlace{}, netip.Addr{}
+		}
+		if gone != 0 {
+			rm.kept[place], rm.lastAt[place], rm.played[place] = keptPlace{}, netip.Addr{}, rm.inGame
 		}
 		return nil
 	}
@@ -890,8 +1023,10 @@ func (s *Server) drop(pkt []byte, r *reader, from netip.AddrPort, now time.Time)
 	if removed != 0 {
 		s.remove(rm, ip)
 		rm.kept[place] = keptPlace{}
-	} else if s.Cfg.RejoinFor > 0 {
-		rm.kept[place] = keptPlace{ip: ip, until: now.Add(s.Cfg.RejoinFor)}
+	} else if gone != 0 {
+		rm.kept[place], rm.played[place] = keptPlace{}, rm.inGame
+	} else {
+		s.keep(rm, place, m, now)
 	}
 	return nil
 }
@@ -928,7 +1063,7 @@ func (s *Server) keepalive(pkt []byte, r *reader, from netip.AddrPort, now time.
 		return s.errorTo(from, ErrNotMember)
 	}
 	m := rm.peers[peer]
-	if !s.moveMember(rm, m, from) {
+	if !s.moveMember(rm, m, from, now) {
 		return s.errorTo(from, ErrBad)
 	}
 	if local.IsValid() {
@@ -938,26 +1073,52 @@ func (s *Server) keepalive(pkt []byte, r *reader, from netip.AddrPort, now time.
 		m.rtt = min(rtt, MaxRTT)
 	}
 	m.heard, rm.heard, m.ver = now, now, s.ver
-	return []Out{{from, pkt[:len(pkt):len(pkt)]}}
+	return echo(from, pkt)
+}
+
+// echo: pkt back to its sender, so it knows it arrived.
+func echo(from netip.AddrPort, pkt []byte) []Out {
+	n := min(len(pkt), MaxEcho)
+	return []Out{{from, pkt[:n:n]}}
 }
 
 // moveMember: a member with the room's key sent from a new address (a
 // router's NAT gave it a new port, or it woke on another network). False
-// when that address is another room's member.
-func (s *Server) moveMember(rm *room, m *member, from netip.AddrPort) bool {
+// when that address is a member already, or may not have this place.
+func (s *Server) moveMember(rm *room, m *member, from netip.AddrPort, now time.Time) bool {
 	if m.addr == from {
 		return true
 	}
 	if s.byAddr[from] != nil {
 		return false
 	}
-	if from.Addr() != m.addr.Addr() && !s.moreFrom(from.Addr()) {
-		return false
+	if ip := from.Addr(); ip != m.addr.Addr() {
+		if !s.mayMove(rm, m, ip, now) || ip != m.home && !s.moreFrom(ip) {
+			return false
+		}
+		m.held = m.held || ip == m.home
 	}
 	delete(s.byAddr, m.addr)
 	m.addr = from
 	s.byAddr[from] = rm
 	return true
+}
+
+// mayMove: member m may go on from ip, on another network than its own. The
+// key is the same for the whole room, so a move says that somebody with the
+// key is there, not that it is this member. An address the host removed gets
+// no place. Otherwise the member may go at once, and back to where it showed
+// its cookie always; but while it is heard from (MoveQuiet) its place stays
+// where it is once it has come back like that (the move wasn't its own), and
+// so does a host's in its lobby, where the room is the host's.
+func (s *Server) mayMove(rm *room, m *member, ip netip.Addr, now time.Time) bool {
+	switch {
+	case rm.removed[ip]:
+		return false
+	case ip == m.home, now.Sub(m.heard) >= MoveQuiet:
+		return true
+	}
+	return !m.held && (rm.inGame || m != rm.hostM())
 }
 
 // introPacket: to the member at place to, the addresses of the one at other.
@@ -993,7 +1154,7 @@ func (s *Server) reintro(pkt []byte, r *reader, from netip.AddrPort, now time.Ti
 		return nil
 	}
 	m := rm.peers[me]
-	if !s.moveMember(rm, m, from) {
+	if !s.moveMember(rm, m, from, now) {
 		return s.errorTo(from, ErrBad)
 	}
 	m.heard, rm.heard, m.ver = now, now, s.ver
@@ -1008,12 +1169,13 @@ func (s *Server) reintro(pkt []byte, r *reader, from netip.AddrPort, now time.Ti
 // promote: handle, its place, key (version 2). The member at that place
 // takes the host's place: the host left or went quiet in a game, or handed
 // over. The old host, if the server still has it, goes as a dropped joiner
-// does, its place kept for its address; from then on the room's host
+// does, its place kept for it; from then on the room's host
 // duties (DROP, SETTINGS, ADDRS, JOINED, PEER's host addresses) are the new
 // host's. The game agrees who takes over (docs/netplay.md); the server
 // takes the last claim it hears, from any member with the key, as the key
-// already lets any member do everything else a member can. Echoed as it
-// came, so the console knows it arrived; padded to MinAddrs.
+// already lets any member do everything else a member can. In its lobby a
+// room is its host's, and closes with it: no claim is taken there. Echoed
+// as it came, so the console knows it arrived; padded to MinAddrs.
 func (s *Server) promote(pkt []byte, r *reader, from netip.AddrPort, now time.Time) []Out {
 	h, me, key := r.u16(), int(r.u8()), r.u64()
 	if len(pkt) < MinAddrs {
@@ -1024,7 +1186,7 @@ func (s *Server) promote(pkt []byte, r *reader, from netip.AddrPort, now time.Ti
 		return s.errorTo(from, ErrNotMember)
 	}
 	m := rm.peers[me]
-	if !s.moveMember(rm, m, from) {
+	if me != rm.hostAt && !rm.inGame || !s.moveMember(rm, m, from, now) {
 		return s.errorTo(from, ErrBad)
 	}
 	m.heard, rm.heard, m.ver = now, now, s.ver
@@ -1032,15 +1194,14 @@ func (s *Server) promote(pkt []byte, r *reader, from netip.AddrPort, now time.Ti
 		if old := rm.hostM(); old != nil {
 			delete(s.byAddr, old.addr)
 			rm.peers[rm.hostAt] = nil
-			if s.Cfg.RejoinFor > 0 {
-				rm.kept[rm.hostAt] = keptPlace{ip: old.addr.Addr(), until: now.Add(s.Cfg.RejoinFor)}
-			}
+			s.keep(rm, rm.hostAt, old, now)
 		}
-		rm.hostAt, rm.host, rm.hostless = me, m.addr.Addr(), time.Time{}
+		rm.hostAt, rm.host, rm.hostless = me, m.home, time.Time{}
 		rm.kept[me] = keptPlace{}
+		rm.moved = rm.inGame
 		s.Counts.Promotes++
 	}
-	return []Out{{from, pkt[:len(pkt):len(pkt)]}}
+	return echo(from, pkt)
 }
 
 func (s *Server) relay(pkt []byte, from netip.AddrPort, now time.Time) []Out {
@@ -1088,6 +1249,14 @@ func (s *Server) relay(pkt []byte, from netip.AddrPort, now time.Time) []Out {
 	return []Out{{dst.addr, out}}
 }
 
+// countSent: an answer sent goes into the month's bytes (relay has counted
+// its own already).
+func (s *Server) countSent(o Out) {
+	if len(o.Data) > 0 && o.Data[0] != RelayTag {
+		s.MonthBytes += uint64(len(o.Data) + UDPOverhead)
+	}
+}
+
 // Sweep closes silent rooms and drops silent members.
 func (s *Server) Sweep(now time.Time) {
 	s.notePeaks()
@@ -1101,8 +1270,14 @@ func (s *Server) Sweep(now time.Time) {
 		}
 		for i := MaxPeers - 1; i >= 0; i-- {
 			if m := rm.peers[i]; m != nil && now.Sub(m.heard) >= MemberIdle {
+				host := i == rm.hostAt
 				if s.removeMember(rm, i, now) {
 					break
+				}
+				if !host {
+					// Its host's DROP was lost (a host says it once): kept
+					// as if it had come.
+					s.keep(rm, i, m, m.heard)
 				}
 			}
 		}
@@ -1114,12 +1289,10 @@ func (s *Server) Sweep(now time.Time) {
 	for ip, l := range s.perIP {
 		l.creates = prune(l.creates, now)
 		l.joins = prune(l.joins, now)
-		l.lists = prune(l.lists, now)
-		if len(l.creates) == 0 && len(l.joins) == 0 && len(l.lists) == 0 && l.pkts.full(now, c.PacketsPerSec, max(c.PacketBurst, 1)) {
+		if len(l.creates) == 0 && len(l.joins) == 0 && l.pkts.full(now, c.PacketsPerSec, max(c.PacketBurst, 1)) {
 			delete(s.perIP, ip)
 		}
 	}
 	s.overflow.creates = prune(s.overflow.creates, now)
 	s.overflow.joins = prune(s.overflow.joins, now)
-	s.overflow.lists = prune(s.overflow.lists, now)
 }

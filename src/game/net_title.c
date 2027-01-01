@@ -21,7 +21,9 @@
  *
  * A host that ends a game goes back to its lobby instead: net.c passes
  * `next`, a GDL_NET_THEN item ("host-online;GDL_NET_KEEP_ROOM=...", the
- * room kept; docs/netplay.md "Rejoining").
+ * room kept; docs/netplay.md "Rejoining"). So does a console that joins
+ * again because the host left ("join-online;GDL_NET_ROOM=...;
+ * GDL_NET_REJOIN=...", docs/netplay-joining.md).
  *
  * Tests and headless runs: the start screen never shows headless, so the
  * run only starts again when GDL_NET_THEN (or net.c's `next`) says what the
@@ -29,9 +31,16 @@
  * (or "off") and settings for the run after this one; the rest goes on to
  * the run after that. Over a `next`, an item's mode "-" keeps next's mode
  * and only adds its settings. Without either a headless run exits as
- * before. */
+ * before.
+ *
+ * The title screen's Options > Graphics starts the game again the same way
+ * (gdl_game_restart, "Restart now", gfx_restart.c), with no session behind
+ * it: the next run gets the player's own arguments and environment, no
+ * room and no GDL_NET_THEN, whether or not there is a start screen. */
+#include "gdl_disc_pick.h"
 #include "gdl_net.h"
 #include "gdl_platform.h"
+#include "gdl_video_options.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,22 +55,40 @@
 #include <SDL_system.h>
 #include <jni.h>
 #else
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <unistd.h>
 #endif
 
 extern int gdl_main_argc;     /* src/platform/sdl/main.c */
 extern char **gdl_main_argv;
 void gdl_title_restart(int code, const char *next);
+int gdl_game_restart_can(void);
+void gdl_game_restart(void);
 
 /* Settings for one session only: never carried to the next run (a GDL_NET_THEN
  * item may set them again). */
-static const char *const once[] = {"GDL_NET", "GDL_NET_ROOM", "GDL_NET_PLAYERS", "GDL_NET_LEAVE_AT",
+static const char *const once[] = {"GDL_NET", "GDL_NET_ROOM", "GDL_NET_INVITE", "GDL_NET_PLAYERS", "GDL_NET_LEAVE_AT",
                                    "GDL_NET_CUT", "GDL_NET_REBIND", "GDL_NET_SHOT", "GDL_NET_END_SHOT",
-                                   "GDL_NET_THEN", "GDL_NET_OWN_USER_DIR", "GDL_NET_KEEP_ROOM",
-                                   "GDL_NET_KEEP_SEATS", "GDL_NET_REMOVED", "GDL_NET_KICK", "GDL_NET_READY", NULL};
+                                   "GDL_NET_THEN", "GDL_NET_OWN_USER_DIR", "GDL_NET_KEEP_ROOM", "GDL_NET_ROOM_SET",
+                                   "GDL_NET_KEEP_SEATS", "GDL_NET_REMOVED", "GDL_NET_KICK", "GDL_NET_READY",
+                                   "GDL_NET_BACK", "GDL_NET_REJOIN", NULL};
+
+/* Every setting put for the next run, set or taken away: the Switch's
+ * loader hands on nothing but arguments, so switch_args names them all.
+ * The names are literals or in next_env's buffers. */
+static const char *given[64];
+static int ngiven;
 
 static void put(const char *name, const char *value)
 {
+    int i = 0;
+
+    while (i < ngiven && strcmp(given[i], name) != 0)
+        i++;
+    if (i == ngiven && ngiven < (int)(sizeof given / sizeof given[0]))
+        given[ngiven++] = name;
 #ifdef _WIN32
     /* Both the C library's copy and the process's, which CreateProcess
      * hands on. */
@@ -128,20 +155,26 @@ static void next_env(const char *next, const char *then)
     apply_item(buf);
 }
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(GDL_TEST_SWITCH_ARGS) /* the test's, on a PC */
+/* " NAME=value", in quotes where the value (a folder) holds a space. */
+static size_t add_arg(char *out, size_t n, size_t cap, const char *name, const char *value)
+{
+    const char *q = strchr(value, ' ') ? "\"" : "";
+
+    return n < cap ? n + (size_t)snprintf(out + n, cap - n, " %s%s=%s%s", q, name, value, q) : n;
+}
+
 /* The next NRO's arguments: this one's path, then every GDL_ setting this
- * run was started with or that next_env set, as nxlink passes them. */
+ * run was started with or that put() set, as nxlink passes them. */
 static int switch_args(char *out, size_t cap)
 {
-    static const char *const set[] = {"GDL_NET", "GDL_NET_LAST_ROOM", "GDL_RESTARTED", "GDL_NET_THEN", "GDL_USER_DIR",
-                                      "GDL_NET_KEEP_ROOM", "GDL_NET_KEEP_SEATS", "GDL_NET_REMOVED", NULL};
     size_t n;
     const char *self = gdl_main_argc > 0 ? gdl_main_argv[0] : NULL;
 
     if (!self)
         return -1;
     n = (size_t)snprintf(out, cap, "\"%s\"", self);
-    for (int i = 1; i < gdl_main_argc && n < cap; i++) {
+    for (int i = 1; i < gdl_main_argc; i++) {
         const char *a = gdl_main_argv[i], *eq = a ? strchr(a, '=') : NULL;
         char name[64];
         const char *v;
@@ -149,17 +182,17 @@ static int switch_args(char *out, size_t cap)
         if (!eq || strncmp(a, "GDL_", 4) != 0 || (size_t)(eq - a) >= sizeof name)
             continue;
         snprintf(name, sizeof name, "%.*s", (int)(eq - a), a);
-        for (int k = 0; set[k]; k++)
-            dup |= strcmp(set[k], name) == 0;
+        for (int k = 0; k < ngiven; k++)
+            dup |= strcmp(given[k], name) == 0;
         v = getenv(name);
         if (dup || !v)
             continue;
-        n += (size_t)snprintf(out + n, cap - n, " %s=%s", name, v);
+        n = add_arg(out, n, cap, name, v);
     }
-    for (int k = 0; set[k] && n < cap; k++) {
-        const char *v = getenv(set[k]);
+    for (int k = 0; k < ngiven; k++) {
+        const char *v = getenv(given[k]);
         if (v && *v)
-            n += (size_t)snprintf(out + n, cap - n, " %s=%s", set[k], v);
+            n = add_arg(out, n, cap, given[k], v);
     }
     return n < cap ? 0 : -1;
 }
@@ -197,12 +230,46 @@ static int android_again(void)
 }
 #endif
 
+#if !defined(_WIN32) && !defined(__SWITCH__) && !defined(__ANDROID__)
+/* The program to start again: argv[0], or where that isn't a file here (a
+ * bare name the shell found in PATH) the running program's own path. */
+static const char *self_path(void)
+{
+    static char self[4096];
+    const char *a = gdl_main_argc > 0 ? gdl_main_argv[0] : NULL;
+
+    if (a && strchr(a, '/') && access(a, X_OK) == 0)
+        return a;
+#ifdef __APPLE__
+    {
+        uint32_t size = sizeof self;
+        if (_NSGetExecutablePath(self, &size) != 0)
+            return NULL;
+    }
+#else
+    {
+        ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+        if (n <= 0)
+            return NULL;
+        self[n] = 0;
+    }
+#endif
+    return gdl_main_argc > 0 && access(self, X_OK) == 0 ? self : NULL;
+}
+#endif
+
+static void start_again(int code, int stay);
+
 void gdl_title_restart(int code, const char *next)
 {
     const char *then = getenv("GDL_NET_THEN"), *frames = getenv("GDL_FRAMES"), *on = gdl_setting("GDL_START_SCREEN");
+    const char *pick = getenv("GDL_PICK_DISC");
     /* As gdl_start_screen decides (net_screen.c): headless, test and
-     * hardware runs (GDL_FRAMES) and [net] start_screen = 0 have none. */
-    int none = gdl_config.headless || (frames && *frames && strcmp(frames, "0") != 0) || (on && strcmp(on, "0") == 0);
+     * hardware runs (GDL_FRAMES) and [net] start_screen = 0 have none.
+     * Android's picker (GDL_PICK_DISC, disc_first there) shows with
+     * start_screen = 0 too, as the Game files page does elsewhere. */
+    int none = gdl_config.headless || (frames && *frames && strcmp(frames, "0") != 0) ||
+               (on && strcmp(on, "0") == 0 && !(pick && *pick));
 
     if (none && !(then && *then) && !next) {
         printf("gdl: net: back to the start screen: this run has none, so it ends (exit %d)\n", code);
@@ -213,7 +280,54 @@ void gdl_title_restart(int code, const char *next)
     printf(next ? "gdl: net: back to the lobby: the game starts again\n"
                 : "gdl: net: back to the start screen: the game starts again\n");
     fflush(stdout);
+    start_again(code, 0);
+}
+
+/* Whether gdl_game_restart can work here: on the Switch only where the
+ * loader can start this NRO again (not under every launcher). */
+int gdl_game_restart_can(void)
+{
+#if defined(__SWITCH__)
+    return gdl_main_argc > 0 && envHasNextLoad();
+#elif defined(_WIN32) || defined(__ANDROID__)
+    return 1;
+#else
+    return self_path() != NULL;
+#endif
+}
+
+/* Restart now on the title screen's Options > Graphics (gfx_restart.c):
+ * the game starts again as its player started it, with the settings as
+ * they are now. They are in gdl.ini already; a variable set outside the
+ * game would win over it there, so the choice made on the page goes to the
+ * next run in that variable (gdl_video_options_next_run). Comes back only
+ * where the game couldn't be started again and nothing is closed yet. */
+void gdl_game_restart(void)
+{
+    static char pad[1024];
+    const char *test = getenv("GDL_GFX_RESTART_TEST");
+
+    next_env(NULL, NULL);
+    put("GDL_NET_LAST_ROOM", NULL);
+    gdl_video_options_next_run(put);
+    /* tools/scripts/feature_check.py: the next run's own pad script. */
+    if (test && *test && strlen(test) < sizeof pad) {
+        strcpy(pad, test); /* put may move the environment */
+        put("GDL_PAD_SCRIPT", pad);
+        put("GDL_GFX_RESTART_TEST", "");
+    }
+    printf("gdl: graphics: Restart now: the game starts again\n");
+    fflush(stdout);
+    start_again(1, 1);
+}
+
+/* This run ends and the game starts again, with the environment as it is
+ * now. Where it can't, the game closes with exit code `code`, or with
+ * `stay` goes on if nothing is closed yet (the Switch, Android). */
+static void start_again(int code, int stay)
+{
 #ifdef _WIN32
+    (void)stay;
     {
         static wchar_t exe[MAX_PATH], cmd[32768];
         STARTUPINFOW si;
@@ -245,8 +359,10 @@ void gdl_title_restart(int code, const char *next)
         static char args[2048];
         if (!envHasNextLoad() || switch_args(args, sizeof args) != 0 ||
             R_FAILED(envSetNextLoad(gdl_main_argv[0], args))) {
-            printf("gdl: net: the loader can't start this NRO again; the game closes\n");
+            printf("gdl: net: the loader can't start this NRO again; the game %s\n", stay ? "goes on" : "closes");
             fflush(stdout);
+            if (stay)
+                return;
             exit(code);
         }
         /* exit runs gdl_platform_shutdown (atexit), then the loader starts
@@ -260,17 +376,66 @@ void gdl_title_restart(int code, const char *next)
      * starts the app again (docs/android.md). exit writes the game's files
      * as at a Quit. */
     if (android_again() != 0) {
-        printf("gdl: net: couldn't start the game again; it closes\n");
+        printf("gdl: net: couldn't start the game again; it %s\n", stay ? "goes on" : "closes");
         fflush(stdout);
+        if (stay)
+            return;
         exit(code);
     }
     exit(0);
 #else
-    gdl_platform_shutdown();
-    if (gdl_main_argc > 0)
-        execv(gdl_main_argv[0], gdl_main_argv);
+    {
+        const char *self = self_path();
+
+        (void)stay;
+        gdl_platform_shutdown();
+        if (self)
+            execv(self, gdl_main_argv);
+    }
     printf("gdl: net: couldn't start the game again; it closes\n");
     fflush(stdout);
     exit(code);
 #endif
+}
+
+/* A file of the disc's can't be opened or read (gdl_disc_failed,
+ * fakelib_files.c). Back to the start screen, which says so; a headless or
+ * test run ends with exit code 72. Returns when the player has turned the
+ * start screen off ([net] start_screen = 0): the game's own message box is
+ * all there is then. */
+void gdl_title_disc_lost(void)
+{
+    const char *frames = getenv("GDL_FRAMES"), *on = gdl_setting("GDL_START_SCREEN");
+
+    if (!gdl_config.headless && !(frames && *frames && strcmp(frames, "0") != 0) && on && strcmp(on, "0") == 0)
+        return;
+    gdl_net_close(0); /* the others in a session hear of it now */
+#ifdef __ANDROID__
+    /* DiscActivity.java asks, before the game starts. */
+    put("GDL_PICK_DISC", "lost");
+#else
+    put("GDL_DISC_LOST", "1");
+#endif
+    gdl_title_restart(72, NULL);
+}
+
+/* The game stopped with an error of its own (fatal_log.c): back to the start
+ * screen, which offers to report it, as after a crash. Without one the run
+ * ends with the code. */
+void gdl_title_fatal(int code)
+{
+    gdl_net_close(0);
+    gdl_title_restart(code, NULL);
+}
+
+/* 1 when this run started because of gdl_title_disc_lost; only the first
+ * time it's asked. */
+int gdl_title_was_lost(void)
+{
+    const char *lost = getenv("GDL_DISC_LOST");
+    int r = lost && *lost == '1';
+
+    if (r)
+        put("GDL_DISC_LOST", NULL);
+    return r;
 }

@@ -28,8 +28,9 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/texfmt/CMakeLists.txt)
   target_compile_definitions(gdl_xdk_gfx PUBLIC GDL_HAVE_TEXFMT=1)
 endif()
 
-# Tests: CPU-only ones, and a GL one that skips when no context can be made.
-foreach(t gfx_cpu_test gfx_gl_test)
+# Tests: CPU-only ones, and GL ones that skip when no context can be made.
+# gfx_hdpack_test: damaged HD texture packs (docs/hd-textures.md).
+foreach(t gfx_cpu_test gfx_gl_test gfx_hdpack_test)
   add_executable(${t} tests/${t}.c)
   gdl_target_defaults(${t})
   target_include_directories(${t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -38,3 +39,20 @@ foreach(t gfx_cpu_test gfx_gl_test)
   add_test(NAME ${t} COMMAND ${t})
   set_tests_properties(${t} PROPERTIES ENVIRONMENT "GDL_HEADLESS=1;SDL_AUDIODRIVER=dummy")
 endforeach()
+
+# The 60 fps setting's in-between pictures (d3d_interp.c), no GL: what moved
+# is half way, what jumped, came or went isn't smeared, text and tiles keep to
+# their places, with the helper thread and without. The test includes the
+# source and takes the GL side's draws itself.
+if(NOT NINTENDO_SWITCH AND NOT ANDROID)
+  add_executable(gfx_interp tests/test_interp.c)
+  gdl_target_defaults(gfx_interp)
+  target_include_directories(gfx_interp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${GDL_GL_DIR}"
+                             "${PROJECT_SOURCE_DIR}/include")
+  target_compile_definitions(gfx_interp PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(gfx_interp PRIVATE SDL2::SDL2)
+  if(UNIX AND NOT APPLE)
+    target_link_libraries(gfx_interp PRIVATE m)
+  endif()
+  add_test(NAME gfx_interp COMMAND gfx_interp)
+endif()

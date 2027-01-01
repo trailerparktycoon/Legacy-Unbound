@@ -2,7 +2,8 @@
  * mode uses, while the game runs, and the clock it found at exit. At the stock 1020 MHz busy scenes miss
  * the 33.3 ms frame. cpu_boost = 0 under [switch] in gdl.ini (or
  * GDL_NX_CPU_BOOST=0) leaves the clock alone; GDL_NX_CPU_MHZ picks another
- * rate (up to 1785; 0 is off too). */
+ * rate (up to 1785; 0 is off too). The system puts its own clock back at
+ * HOME, so platform.c has it checked whenever the game comes back. */
 #include "nx_platform.h"
 
 #include "gdl_platform.h"
@@ -14,7 +15,7 @@
 #include <string.h>
 
 static ClkrstSession cpu_clock;
-static u32 cpu_was;
+static u32 cpu_was, cpu_want; /* Hz: found at the start, and the game's */
 static int cpu_set;
 
 static void cpu_restore(void)
@@ -25,6 +26,32 @@ static void cpu_restore(void)
         clkrstExit();
         cpu_set = 0;
     }
+}
+
+/* Sets the game's clock again if the system has lowered it; a higher one
+ * (a player's own overclock) stays. cpu_was stays too: the exit gives back
+ * the clock from before the game. 0 if a call failed, which only costs
+ * speed. */
+int gdl_nx_cpu_check(void)
+{
+    u32 found = 0, now = 0;
+    Result rc;
+
+    if (!cpu_set)
+        return 1; /* the boost is off, or never worked */
+    rc = clkrstGetClockRate(&cpu_clock, &found);
+    if (R_SUCCEEDED(rc) && found >= cpu_want)
+        return 1;
+    if (R_SUCCEEDED(rc))
+        rc = clkrstSetClockRate(&cpu_clock, cpu_want);
+    if (R_FAILED(rc)) {
+        printf("gdl: the CPU clock can't be set again (0x%X); found %u MHz\n", (unsigned)rc,
+               found / 1000000u);
+        return 0;
+    }
+    clkrstGetClockRate(&cpu_clock, &now);
+    printf("gdl: CPU clock %u MHz again (found %u)\n", now / 1000000u, found / 1000000u);
+    return 1;
 }
 
 void gdl_nx_cpu_boost(void)
@@ -54,6 +81,7 @@ void gdl_nx_cpu_boost(void)
     clkrstGetClockRate(&cpu_clock, &cpu_was);
     if (R_SUCCEEDED(clkrstSetClockRate(&cpu_clock, mhz * 1000000u))) {
         cpu_set = 1;
+        cpu_want = mhz * 1000000u;
         atexit(cpu_restore);
     }
     clkrstGetClockRate(&cpu_clock, &now);

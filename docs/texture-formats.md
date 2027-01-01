@@ -93,13 +93,12 @@ Only the names are recorded here:
 | `sXlatPalette` | `D3DDevice_CreatePalette` | 256 entries, or 32 for source palettes of up to 32 colours |
 | `CWMVPlayer::OpenFile`, `PlayVQMovie` | `D3DDevice_CreateTexture` | YUY2 |
 
-So at runtime the game only creates swizzled P8, A1R5G5B5 and A8R8G8B8
-textures, plus linear YUY2 for movies. Nothing it loads uses DXT. The
-disc's `TEXTURES.PS2` files keep the console-neutral source images (linear
-indexed pixels with RGBA palettes whose alpha is in the PS2 range, 0x80 for
-opaque). `sXlatTexture` and `sXlatPalette` turn them into the D3D formats
-above at load time. This library still decodes the other formats, for
-the render targets and for anything the D3D layer reads back.
+So the game only creates swizzled P8, A1R5G5B5 and A8R8G8B8 textures, and linear YUY2 for
+movies. It never uses DXT. The library decodes the other formats for anything else the D3D
+layer reads.
+
+The disc's `TEXTURES.PS2` files hold the original PS2 images. `sXlatTexture` and `sXlatPalette`
+turn them into those formats when a model loads. Their alpha goes up to 0x80, which is opaque.
 
 A 32-entry palette (`D3DPALETTE_32`, size code 3) still has to reach
 `gdl_texfmt_decode` as 256 entries. The D3D layer pads it, for example

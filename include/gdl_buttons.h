@@ -33,10 +33,10 @@ void gdl_buttons_row_keys(int player, int row, char *out, size_t n);
 
 /* Rebinding a row: the next button pressed on the player's pad (or key,
  * for player 1 on a PC) after everything is let go takes the control. The
- * control that had that button gets the row's old one, so none is left
- * without. While it waits the player's pad reads as nothing pressed, so the
- * menu doesn't see the press. 0 if started; -1 during a LAN game or for a
- * row that can't be bound. */
+ * control that had that button gets the row's old one, or keeps it too when
+ * the row had none, so none is left without. While it waits the player's pad
+ * reads as nothing pressed, so the menu doesn't see the press. 0 if started;
+ * -1 during a LAN game or for a row that can't be bound. */
 int gdl_buttons_capture(int player, int row);
 enum {
     GDL_CAPTURE_IDLE,

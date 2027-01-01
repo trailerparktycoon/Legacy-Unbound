@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"math/bits"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -173,11 +174,16 @@ type Rates struct {
 func NewRates(max int) *Rates { return &Rates{m: map[netip.Addr][]time.Time{}, max: max} }
 
 // Allow says whether a has done fewer than perHour in the last hour and
-// fewer than perDay in the last 24 hours (0: no limit). It records nothing.
+// fewer than perDay in the last 24 hours (0: no limit). It records nothing,
+// so it is only for refusing early: Take decides.
 // full is true when the table has no room for a new address.
 func (r *Rates) Allow(a netip.Addr, perHour, perDay int, now time.Time) (ok, full bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.allow(a, perHour, perDay, now)
+}
+
+func (r *Rates) allow(a netip.Addr, perHour, perDay int, now time.Time) (ok, full bool) {
 	ts, have := r.m[a]
 	if !have && r.max > 0 && len(r.m) >= r.max {
 		return false, true
@@ -194,7 +200,18 @@ func (r *Rates) Allow(a netip.Addr, perHour, perDay int, now time.Time) (ok, ful
 	return (perHour == 0 || h < perHour) && (perDay == 0 || d < perDay), false
 }
 
-// Note records one event for a.
+// Take records one event for a if Allow would allow it, in one step: of
+// requests at the same time, no more get through than the limits say.
+func (r *Rates) Take(a netip.Addr, perHour, perDay int, now time.Time) (ok, full bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ok, full = r.allow(a, perHour, perDay, now); ok {
+		r.m[a] = append(r.m[a], now)
+	}
+	return ok, full
+}
+
+// Note records one event for a, past any limit.
 func (r *Rates) Note(a netip.Addr, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -250,6 +267,13 @@ func (d *Daily) Take(max int, now time.Time) bool {
 	return true
 }
 
+// Full: whether Take would refuse now.
+func (d *Daily) Full(max int, now time.Time) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return max > 0 && d.n >= max && d.day == now.UTC().Format("2006-01-02")
+}
+
 // Give back one taken by Take (the report wasn't stored after all).
 func (d *Daily) Give(now time.Time) {
 	d.mu.Lock()
@@ -257,6 +281,50 @@ func (d *Daily) Give(now time.Time) {
 	if d.day == now.UTC().Format("2006-01-02") && d.n > 0 {
 		d.n--
 	}
+}
+
+// MaxConns: connections open at once, about 15 KB each while a request is
+// read. All come from the proxy on this machine.
+const MaxConns = 1000
+
+// capListener takes at most max connections from l at once; the next waits,
+// not yet accepted, until one closes.
+func capListener(l net.Listener, max int) net.Listener {
+	return &cappedListener{Listener: l, open: make(chan struct{}, max)}
+}
+
+type cappedListener struct {
+	net.Listener
+	open chan struct{}
+}
+
+func (l *cappedListener) Accept() (net.Conn, error) {
+	l.open <- struct{}{}
+	c, err := l.Listener.Accept()
+	if err != nil {
+		<-l.open
+		return nil, err
+	}
+	return &cappedConn{Conn: c, closed: sync.OnceFunc(func() { <-l.open })}, nil
+}
+
+type cappedConn struct {
+	net.Conn
+	closed func()
+}
+
+func (c *cappedConn) Close() error {
+	err := c.Conn.Close()
+	c.closed()
+	return err
+}
+
+// CloseWrite lets net/http end a connection gently, as on a plain one.
+func (c *cappedConn) CloseWrite() error {
+	if w, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return w.CloseWrite()
+	}
+	return nil
 }
 
 // ClientAddr is the address a request came from: the last X-Forwarded-For

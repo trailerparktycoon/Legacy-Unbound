@@ -117,40 +117,112 @@ int gdl_host_targets(uintptr_t **out)
     return (int)k;
 }
 
-#ifdef __APPLE__
-/* The Mac's host targets above 1 TB, as every other desktop's heap is
- * (docs/livecopy.md, "Host pointers"). Its malloc keeps blocks a few GB
- * up, where two small ints side by side (12 and 12: 0xC'0000000C) read as
- * an address in one; a target there took such a pair for a host pointer
- * in one process and not in the next, and two consoles' images of the
- * same game differed. Size classes of 16 bytes to 1 MB, each block with a
- * 16-byte header saying its class, carved from slabs at 0x6700'xxxxxxxx
- * (big_alloc.c's pool and shadow are at 0x6635'); a bigger block is a
- * mapping of its own. Freed blocks go on their class's list. */
+#if (defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))) && \
+    UINTPTR_MAX > 0xFFFFFFFFu
+#define HC_ARENA 1
+/* The desktops' host targets at one fixed place, 0x7A5C'xxxxxxxx
+ * (docs/livecopy.md, "Host pointers"). A word of game memory is taken for
+ * a host pointer when its value lands in a target, so a target where the
+ * game's data often lands turns that data into a pointer in one process
+ * and not the next, and two consoles' images of the same game differ.
+ * The Mac's malloc kept blocks a few GB up (12 and 12 side by side:
+ * 0xC'0000000C); Windows' heap sits at 0x1xx' to 0x2xx', where an index
+ * or a pair of 16-bit numbers beside a zero reads as an address (about
+ * 40 words of a level's game memory each 4 GB there; the level route's
+ * images differed in about 1 run of 20). No word of the game's memory
+ * measured has 0x7A5C in its high half, and the place is the same in
+ * every process, so a word reads the same way in each. Size classes of
+ * 16 bytes to 1 MB, each block with a 16-byte header saying its class,
+ * carved from 8 MB slabs; a bigger block is a mapping of its own. Freed
+ * blocks go on their class's list. If the place is taken, the C library's
+ * heap as before. */
+#ifdef _WIN32
+/* kernel32's, declared here: windows.h's types clash with the XDK's. */
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *addr, size_t n, unsigned long type, unsigned long protect);
+__declspec(dllimport) int __stdcall VirtualFree(void *addr, size_t n, unsigned long type);
+#define MEM_COMMIT 0x00001000
+#define MEM_RESERVE 0x00002000
+#define MEM_RELEASE 0x00008000
+#define PAGE_READWRITE 0x04
+#else
 #include <sys/mman.h>
+#endif
+
+#define HC_BASE 0x7A5C00000000ull
+#define HC_END (HC_BASE + (1ull << 40))
 
 #define HC_MIN_SHIFT 4
 #define HC_MAX_SHIFT 20
 #define HC_SLAB (8u << 20)
-static uintptr_t hc_next = 0x670000000000ull;
+static uintptr_t hc_next = HC_BASE;
 static unsigned char *hc_slab, *hc_slab_end;
 static void *hc_free[HC_MAX_SHIFT + 1];
 static SDL_SpinLock hc_lock;
 
+/* What the arena has mapped now, in address order (hc_next only goes up).
+ * A block is the arena's when it lies in one of these. Its address alone
+ * doesn't say: the system may put the C library's blocks in the same
+ * terabyte (Linux with mmap_rnd_bits=32, about 1 start in 16), and what is
+ * in front of such a block isn't the arena's to read. */
+typedef struct {
+    uintptr_t p, end;
+} HcMap;
+static HcMap *hc_maps;
+static size_t hc_nmaps, hc_maps_cap;
+
+static void hc_unmap(void *p, size_t n)
+{
+#ifdef _WIN32
+    (void)n;
+    VirtualFree(p, 0, MEM_RELEASE);
+#else
+    munmap(p, n);
+#endif
+}
+
+/* n bytes at the next free place of the arena, zeroed and on the list
+ * above; NULL when the arena is full or the system puts it elsewhere. */
 static void *hc_map(size_t n)
 {
-    void *p = mmap((void *)hc_next, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (p == MAP_FAILED)
-        return NULL;
-    hc_next = ((uintptr_t)p + n + 0xFFFFull) & ~(uintptr_t)0xFFFFull;
-    return p;
+    if (hc_nmaps == hc_maps_cap) {
+        size_t cap = hc_maps_cap ? hc_maps_cap * 2 : 64;
+        HcMap *m = (HcMap *)realloc(hc_maps, cap * sizeof *m);
+        if (!m)
+            return NULL;
+        hc_maps = m;
+        hc_maps_cap = cap;
+    }
+    for (int tries = 0; tries < 64 && hc_next + n <= HC_END; tries++) {
+#ifdef _WIN32
+        void *p = VirtualAlloc((void *)hc_next, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (!p) { /* taken: past it */
+            hc_next += (n + 0xFFFFull) & ~(uintptr_t)0xFFFFull;
+            continue;
+        }
+#else
+        void *p = mmap((void *)hc_next, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p == MAP_FAILED)
+            return NULL;
+#endif
+        if ((uintptr_t)p != hc_next) { /* a hint the system didn't take: past it */
+            hc_unmap(p, n);
+            hc_next += (n + 0xFFFFull) & ~(uintptr_t)0xFFFFull;
+            continue;
+        }
+        hc_next = ((uintptr_t)p + n + 0xFFFFull) & ~(uintptr_t)0xFFFFull;
+        hc_maps[hc_nmaps].p = (uintptr_t)p;
+        hc_maps[hc_nmaps].end = (uintptr_t)p + n;
+        hc_nmaps++;
+        return p;
+    }
+    return NULL;
 }
 
 static void *hc_alloc(size_t n)
 {
     unsigned k = HC_MIN_SHIFT;
     unsigned char *b;
-    size_t need = n + 16;
+    size_t need = (n ? n : 1) + 16; /* a byte at least, so every block lies in its mapping */
 
     while (k <= HC_MAX_SHIFT && ((size_t)1 << k) < need)
         k++;
@@ -187,38 +259,60 @@ static void *hc_alloc(size_t n)
     return b + 16;
 }
 
-static void hc_release(void *p)
+/* The mapping p lies in, or hc_nmaps for none; under hc_lock. */
+static size_t hc_find(uintptr_t p)
+{
+    size_t lo = 0, hi = hc_nmaps;
+    while (lo < hi) { /* the first one that ends past p */
+        size_t mid = (lo + hi) / 2;
+        if (hc_maps[mid].end <= p)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < hc_nmaps && p >= hc_maps[lo].p ? lo : hc_nmaps;
+}
+
+/* Takes a block of the arena's back; 0 for one of the C library's (bulk
+ * data, or a block from when the arena had no place), which is left alone. */
+static int hc_release(void *p)
 {
     unsigned char *b = (unsigned char *)p - 16;
-    unsigned k = b[15];
+    size_t i;
+    unsigned k;
 
+    SDL_AtomicLock(&hc_lock);
+    i = hc_find((uintptr_t)p);
+    if (i == hc_nmaps) {
+        SDL_AtomicUnlock(&hc_lock);
+        return 0;
+    }
+    k = b[15];
     if (k == 0xFF) {
         size_t m;
+        /* Off the list first: once unmapped, the place may be the C library's. */
+        hc_nmaps--;
+        memmove(hc_maps + i, hc_maps + i + 1, (hc_nmaps - i) * sizeof *hc_maps);
+        SDL_AtomicUnlock(&hc_lock);
         memcpy(&m, b, sizeof m);
-        munmap(b, m);
-        return;
+        hc_unmap(b, m);
+        return 1;
     }
-    SDL_AtomicLock(&hc_lock);
     memcpy(b + 16, &hc_free[k], sizeof(void *));
     hc_free[k] = b;
     SDL_AtomicUnlock(&hc_lock);
-}
-
-/* Ours, or the C library's (one from before, or a fallback). */
-static int hc_ours(const void *p)
-{
-    return (uintptr_t)p >= 0x670000000000ull && (uintptr_t)p < 0x680000000000ull;
+    return 1;
 }
 #endif
 
 /* A block of the port's own that game memory points at: a host target,
- * zeroed (on the Mac above 1 TB, as above). */
+ * zeroed (on the desktops in the arena above). */
 void *gdl_host_calloc(size_t count, size_t size)
 {
     void *p = NULL;
     if (size && count > (size_t)-1 / size)
         return NULL;
-#ifdef __APPLE__
+#ifdef HC_ARENA
     p = hc_alloc(count * size);
 #endif
     if (!p)
@@ -232,11 +326,9 @@ void gdl_host_free(void *p)
     if (!p)
         return;
     gdl_host_target_remove(p);
-#ifdef __APPLE__
-    if (hc_ours(p)) {
-        hc_release(p);
+#ifdef HC_ARENA
+    if (hc_release(p))
         return;
-    }
 #endif
     free(p);
 }

@@ -295,3 +295,40 @@ func FuzzParseBundle(f *testing.F) {
 		}
 	})
 }
+
+// The manifest reads the same to every reader: no key twice, or in a case
+// that only some of them take for the field.
+func TestBundleKeysOneWay(t *testing.T) {
+	z := gz([]byte("x"))
+	n := uitoa(uint64(len(z)))
+	file := `{"name":"gdl.log","size":1,"gz":` + n + `}`
+	js := func(top, files string) []byte {
+		return rawBundle([]byte(`{"format":1,"version":"1.0","platform":"mac",`+top+`"files":[`+files+`]}`), z)
+	}
+	if _, err := ParseBundle(js("", file)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ top, files, rule string }{
+		{`"PLATFORM":"linux",`, file, "wrong case"},
+		{`"Version":"9.9",`, file, "wrong case"},
+		{`"o\u017f":"x",`, file, "wrong case"}, // a long s folds to s
+		{`"Files":[],`, file, "wrong case"},
+		{"", `{"name":"gdl.log","size":1,"gz":` + n + `,"Name":"gdl.ini"}`, "wrong case"},
+		{"", `{"NAME":"gdl.log","size":1,"gz":` + n + `}`, "wrong case"},
+		{"", `{"name":"gdl.log","size":1,"SIZE":1,"gz":` + n + `}`, "wrong case"},
+		{"", `{"name":"gdl.ini","name":"gdl.log","size":1,"gz":` + n + `}`, "twice"},
+		{"", `{"name":"gdl.log","x":1,"x":2,"size":1,"gz":` + n + `}`, "twice"},
+		{"", file + `,{"GZ":1}`, "wrong case"},
+	} {
+		wantBad(t, js(c.top, c.files), c.rule)
+	}
+	// Keys the service doesn't know pass in any case, once each.
+	if _, err := ParseBundle(js(`"Extra":1,"extra":2,`, `{"name":"gdl.log","size":1,"gz":`+n+`,"Note":1,"note":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, files := range []string{"null", "3", `"x"`, "[]", file + ",null"} {
+		if _, err := ParseBundle(js("", files)); err == nil {
+			t.Errorf("a file list of %s accepted", files)
+		}
+	}
+}

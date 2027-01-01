@@ -48,6 +48,12 @@ int gdl_net_start(void);
  * when it joined or failed for another reason (no host found, the player
  * backed out). src/game/net_screen.c shows it until a button is pressed. */
 const char *gdl_net_refused(const char **line);
+/* 1 when that was the room's code: the server has no such room (a letter
+ * wrong, or the room closed). Join online then asks for the code again. */
+int gdl_net_no_room(void);
+/* The lobby's last note ("the server: no room has that code"): after a
+ * gdl_net_start that failed without a refusal, why. */
+const char *gdl_net_note(void);
 
 /* Online play through the server ([net] server, docs/online.md), for the
  * next gdl_net_start: room NULL for a LAN game, "" to host online (the
@@ -151,6 +157,9 @@ typedef struct GdlNetLobby {
      * here; the others' as the host passes them on), -1 not known, -2
      * online with no direct path (its pads come only with the host's). */
     int mesh_ping[4][4];
+    /* A joiner: it asks again by itself, because the host left while it was
+     * joining a game under way. */
+    int again;
 } GdlNetLobby;
 /* From the lobby hook: a joiner marks itself ready (1) or not (0); the host
  * removes the joiner at game port `port` (1-3) from its lobby, for the
@@ -248,6 +257,10 @@ extern void (*gdl_net_desync_hook)(unsigned frame, const char *report);
  * ("Waiting for player 2"), line what else is known (the link was lost),
  * or "". Drawn over the game's last frame; the next frame replaces it. */
 extern void (*gdl_net_notice_hook)(const char *text, const char *line);
+/* Words for this console's player over the game for a few seconds, through
+ * gdl_net_notice_hook (a character that couldn't be saved). The game isn't
+ * told: what it does must be the same on every console. */
+void gdl_net_say(const char *text, const char *line);
 /* Set by the start screen: the session ended because another console left
  * (title "The host ended the game", "You were removed by the host",
  * "Connection lost"; line what else is known). Shown until the player
@@ -271,6 +284,18 @@ extern void (*gdl_net_title_hook)(int code, const char *next);
 extern void (*gdl_net_chat_hook)(int port, int phrase);
 /* A phrase's text ("Need food!"), NULL out of range. */
 const char *gdl_net_chat_phrase(int phrase);
+/* A player left, lost the connection or came mid-game (docs/netplay.md,
+ * "Who everyone is waiting for"): set by the game layer
+ * (src/game/quick_chat.c), which shows it as it shows quick chat. Called
+ * once on every other console: port is that player's game port (0-3).
+ * Called between frames, before the game runs the first frame without a
+ * player who is gone, so the hero is still in its memory; the game layer
+ * only draws it. A joiner works out left or lost by itself (net_who.h). */
+enum { GDL_NET_LEFT = 1, GDL_NET_LOST, GDL_NET_JOINED };
+extern void (*gdl_net_player_hook)(int port, int what);
+/* "left the game", "lost the connection", "joined the game"; NULL for
+ * anything else. */
+const char *gdl_net_player_words(int what);
 
 /* Closes the session's socket and leaves the online room (once); with
  * keep_room the room stays (the host goes back to its lobby). */
@@ -282,6 +307,9 @@ const char *gdl_net_room_code(void);
 /* src/platform/xdk/xapi/pad.c: this console's player's pad now (pad 0 and
  * the keyboard, or port 0 of GDL_PAD_SCRIPT). */
 void gdl_pad_local_state(GdlNetPad *st);
+/* On the start screen's top menu: whether Android's own Back, alone, asks
+ * to leave the app (gdl_system_back_leave). Always 0 elsewhere. */
+int gdl_pad_system_back_leave(uint64_t *armed, int pressed);
 
 #ifdef __cplusplus
 }

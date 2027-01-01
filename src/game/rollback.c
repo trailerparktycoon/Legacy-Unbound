@@ -451,6 +451,7 @@ int gdl_netstate_undo(void);    /* netstate.c */
 void gdl_mb_rewalk(void);       /* patches.txt, mb_main.cpp */
 
 static int restoring; /* go_back is restoring a slot: no barrier */
+void gdl_io_reopen(void); /* patches.txt, ml_mem.c */
 
 static int go_back(uint64_t f, uint64_t upto)
 {
@@ -477,8 +478,8 @@ static int go_back(uint64_t f, uint64_t upto)
             ok = 1;
             break;
         }
-        if (saved_at[back % HIST] == back + 1)
-            gone++;
+        if (saved_at[back % HIST] == back + 1 && !replay_to)
+            gone++; /* in a replay its own unchecked saves may be: the slot it started from is there */
     }
     restoring = 0;
     if (!ok) {
@@ -547,14 +548,23 @@ static int go_back(uint64_t f, uint64_t upto)
  * a predicted pad, a mesh hint not final yet, or a predicted presence). The
  * go-back is the nested loop's: to a slot, the main loop's frames again,
  * then the loop's top; never across a load, whose own barrier put every pad
- * before it right. */
+ * before it right.
+ *
+ * In a replay it does the same, for the pads of all the frames run again. */
 static void barrier(void)
 {
     uint64_t c = gdl_clock_frame() + 1, upto = c, now_known, g;
 
-    if (!on || !first_frame || replay_to || restoring || !gdl_rollback_top_set)
+    if (!on || !first_frame || restoring || !gdl_rollback_top_set)
         return;
-    if (!predicting) {
+    if (replay_to) {
+        /* A load, a read or a save that only the real pads lead to, first
+         * come to as the frames run again: the later ones among them may
+         * still have predicted pads. So every pad up to the frame after
+         * the replay first (they were all sent), or a misprediction found
+         * later would have to go back across it. */
+        upto = replay_to + 1;
+    } else if (!predicting) {
         /* Out of gameplay the pads are the real ones, but the first frame
          * out ran on a prediction made at the last gameplay frame's end and
          * is checked only at its own end: a load or a read in it (file.c's
@@ -679,8 +689,8 @@ static void ck_confirm(uint64_t upto)
  * whose last frame comes here again); -1 the pads didn't come. */
 static int copy_settle(uint64_t f)
 {
-    for (int tries = 0; tries < 6 && gdl_net_final_through() < f; tries++)
-        gdl_net_wait_final((uint32_t)f); /* 5 s each at most */
+    if (gdl_net_final_through() < f)
+        gdl_net_wait_final((uint32_t)f); /* the session's timeout and 5 s at most */
     if (gdl_net_final_through() < f)
         return -1;
     for (uint64_t g = known + 1; g <= f; g++)
@@ -701,6 +711,9 @@ static void copy_point(uint64_t f, int settled)
 {
     if (gdl_net_copy_point((uint32_t)f, settled) != 1)
         return;
+    restoring = 1; /* its opens and seeks are barriers too (go_back) */
+    gdl_io_reopen();
+    restoring = 0;
     gdl_smooth_cancel();
     /* What the walk writes into the game's nodes, from the new state (the
      * image leaves the draw's parts out, as a slot does). */
@@ -750,10 +763,18 @@ static int resync(uint64_t f)
                (unsigned long long)ck[best].frame);
         best = -1;
     }
-    if (best >= 0 && gdl_netstate_restore(ck[best].buf, ck[best].len) != 0) {
-        printf("gdl: rollback: the checkpoint of frame %llu can't be restored (a load since)\n",
-               (unsigned long long)ck[best].frame);
-        best = -1;
+    if (best >= 0) {
+        int rc;
+        restoring = 1; /* its opens and seeks are barriers too (go_back) */
+        rc = gdl_netstate_restore(ck[best].buf, ck[best].len);
+        if (rc == 0)
+            gdl_io_reopen();
+        restoring = 0;
+        if (rc != 0) {
+            printf("gdl: rollback: the checkpoint of frame %llu can't be restored (a load since)\n",
+                   (unsigned long long)ck[best].frame);
+            best = -1;
+        }
     }
     if (best < 0) {
         resync_fails++;
@@ -874,7 +895,10 @@ void gdl_rollback_frame(uint64_t f)
         gdl_ds_frame_begin(f + 1);
         if (on == 2)
             gdl_net_replaying = 0;
-        if (gdl_netstate_ddropped() != replay_drops && replay_again < 2) {
+        /* Not when the next frame's pads are known too, by a barrier: no
+         * go-back needs the replay's slots then, and running it again would
+         * go back across the load or the read the barrier was for. */
+        if (gdl_netstate_ddropped() != replay_drops && replay_again < 2 && known <= f) {
             rechecked++;
             if (getenv("GDL_ROLLBACK_LOG"))
                 printf("gdl: rollback: at %llu a page first written in the replay from %llu: run again\n",
@@ -923,6 +947,11 @@ void gdl_rollback_frame(uint64_t f)
             now_known = f - 1;
     } else if (!play_end) {
         now_known = f - 1; /* the sim: every pad known at once */
+    } else if (!predicting) {
+        /* The first frame back in gameplay: a session, in lockstep until
+         * now, has waited for its pads (gdl_net_run_ahead was 0). Predicted,
+         * a wrong one went back across the menu, the dialog or the load. */
+        now_known = f;
     } else {
         /* What has arrived: frames up to f - latency, less up to `jitter`. */
         now_known = f > latency ? f - latency : 0;

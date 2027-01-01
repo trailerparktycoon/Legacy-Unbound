@@ -1,9 +1,9 @@
 [Unit]
-Description=Legacy Unbound report service: delete reports older than 9 days
+Description=Legacy Unbound report service: delete reports older than 8 days
 
 [Service]
 Type=oneshot
-ExecStart=/opt/gdl-online/gdl-report -prune -state /var/lib/gdl-report -keep-days 9
+ExecStart=/opt/gdl-online/gdl-report -prune -state /var/lib/gdl-report -keep-days 8
 User=gdl-report
 Group=gdl-report
 StateDirectory=gdl-report
@@ -15,4 +15,21 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
 MemoryMax=64M
+OOMScoreAdjust=500
