@@ -38,6 +38,7 @@ static void sign(const void *data, ULONG n, XCALCSIG_SIGNATURE *sig)
 static void game_save(int plyr, int gold)
 {
     static unsigned char data[GDL_CHAR_SIZE] = "ALICE";
+    static const WCHAR slot[] = {'0', 0}; /* not L"0": wchar_t is wider off Windows */
     char path[MAX_PATH], file[MAX_PATH];
     XCALCSIG_SIGNATURE sig;
     DWORD put;
@@ -46,8 +47,8 @@ static void game_save(int plyr, int gold)
     data[0x380] = (unsigned char)gold; /* class 0's */
     data[0x381] = (unsigned char)(gold >> 8);
     gdl_store_view(plyr);
-    XDeleteSaveGame("U:\\", L"0");
-    CHECK_EQ(XCreateSaveGame("U:\\", L"0", CREATE_NEW, 0, path, MAX_PATH), ERROR_SUCCESS);
+    XDeleteSaveGame("U:\\", slot);
+    CHECK_EQ(XCreateSaveGame("U:\\", slot, CREATE_NEW, 0, path, MAX_PATH), ERROR_SUCCESS);
     sign(data, sizeof(data), &sig);
     snprintf(file, sizeof(file), "%sGame.xsv", path);
     h = CreateFileA(file, GENERIC_READ | GENERIC_WRITE, 3, NULL, OPEN_ALWAYS, 0x10000080, NULL);
