@@ -442,6 +442,41 @@ static void late_needs_own(void)
     gdl_store_view(-1);
 }
 
+/* Joining mid-game at the first host's place: its characters as at any
+ * other, and the session's options aren't saved as this console's. */
+static void late_first_seat(void)
+{
+    static unsigned char set[GDL_STORE_MAX], own[GDL_CHAR_SLOTS * GDL_CHAR_RECORD];
+    static unsigned char c[GDL_CHAR_SIZE], back[GDL_CHAR_SIZE];
+    static const int good[8] = {255, 0, 1, -128, 40, 2, 1, 2};
+    int n, opts[8];
+    size_t len;
+    DWORD put;
+    HANDLE h;
+
+    plain(c, "GUEST", 9);
+    disk_put("first-guest", 5, c);
+    len = two_set(set, "limits-host", "first-guest");
+    plain(c, "OWN", 3);
+    disk_put("first-own", 2, c);
+    use_disk("first-own");
+    n = gdl_store_mine(0, own);
+    CHECK_EQ(n, 1);
+    CHECK_EQ(gdl_store_load_late(set, len, 0), 0);
+    CHECK_EQ(gdl_store_seat_set(0, own, n), 0);
+    gdl_store_view(0);
+    CHECK_EQ(game_list(), 1 << 2);
+    plain(c, "OWN", 4);
+    game_save(2, c);
+    CHECK(disk_body("first-own", 2, back));
+    CHECK(memcmp(back, c, GDL_CHAR_SIZE) == 0);
+    gdl_store_view(-1);
+    h = open_rw("T:\\GameOptions.opt");
+    CHECK(WriteFile(h, good, sizeof(good), &put, NULL));
+    CloseHandle(h);
+    CHECK_EQ(disk_options(opts), -1);
+}
+
 /* Back after a drop, the disk's save is one the match started from: the
  * slot is still this console's, whether the save is just as the game wrote
  * it or held a value the match's records had to bring within the limits. */
@@ -1051,6 +1086,7 @@ int main(void)
     disk_signed();
     options_within_limits();
     late_needs_own();
+    late_first_seat();
     resume_own_slot();
 
     gdl_host_remove_tree(test_root);

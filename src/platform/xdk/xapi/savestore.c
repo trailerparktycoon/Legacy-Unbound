@@ -28,6 +28,7 @@ struct GdlMemFile {
 static GdlMemFile ents[ENTS];
 static int active;
 static unsigned my_seat;
+static int options_mine; /* the session's options came from this console: it started the session */
 static int viewer = -1; /* whose U:\ the game sees (gdl_store_view) */
 /* This console's slots it may write to its disk: those it brought, and
  * those whose disk slot was still free at their first save. */
@@ -407,6 +408,7 @@ int gdl_store_load(const unsigned char *set, size_t len, unsigned seat)
         put_file_in("T:\\GAMEOPTIONS.OPT", prefs, sizeof(prefs), 0);
     }
     my_seat = seat;
+    options_mine = seat == 0 && !load_late;
     resume_replay = 0;
     before_mine = 0;
     owned_mask = (uint8_t)ours;
@@ -496,7 +498,7 @@ static int seat_check(unsigned seat, const unsigned char *recs, int n, int histo
     static unsigned char body[GDL_CHAR_SIZE];
     unsigned have = 0;
 
-    if (!active || seat == 0 || seat >= GDL_STORE_SEATS || n < 0 || n > GDL_CHAR_SLOTS || (n && !recs))
+    if (!active || seat >= GDL_STORE_SEATS || n < 0 || n > GDL_CHAR_SLOTS || (n && !recs))
         return -1;
     for (int i = 0; i < n; i++) {
         unsigned rs, sl;
@@ -814,8 +816,9 @@ static void persist(GdlMemFile *f)
 
     if (strcmp(f->path, "T:\\GAMEOPTIONS.OPT") == 0) {
         unsigned char prefs[GDL_PREFS_SIZE];
-        /* The options are the host's; a joiner's stay in the session. */
-        if (my_seat != 0)
+        /* The options are the host's; a joiner's stay in the session, one's
+         * who has the first host's seat now too. */
+        if (!options_mine)
             return;
         /* Whole and within the limits, as a character is. */
         if (f->size == sizeof(prefs)) {

@@ -1525,6 +1525,29 @@ static void waits_are_free(void)
     CHECK_EQ(GetTickCount() - a[0], 51);
 }
 
+/* A level's start waits a set time at most for its queued spoken lines,
+ * counted from that wait's own start. Never on the fixed clock, where the
+ * consoles of a session must all leave the wait at the same look. */
+static void lines_wait_ends(void)
+{
+    session(0);
+    gdl_config.fixed_clock = 0;
+    for (int k = 0; k < 2; k++) {
+        gdl_timer_wait_begin();
+        CHECK(!gdl_timer_wait_over());
+        W.now += GDL_WAIT_LINES_US - 1000u;
+        CHECK(!gdl_timer_wait_over());
+        W.now += 1000u;
+        CHECK(gdl_timer_wait_over());
+        gdl_timer_wait_end();
+    }
+    session(1);
+    gdl_timer_wait_begin();
+    W.frame += 100000;
+    CHECK(!gdl_timer_wait_over());
+    gdl_timer_wait_end();
+}
+
 #define MAX_RINGS 256
 typedef struct Ring {
     DWORD_PTR user;
@@ -1719,6 +1742,7 @@ int main(void)
     vblanks_lost();
     count_wraps();
     waits_are_free();
+    lines_wait_ends();
     rolled_back();
     held_on_the_fixed_clock();
     session_after_play();

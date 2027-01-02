@@ -98,8 +98,19 @@ enum {
      * NETW_COPYDONE_BYTES, from a copied console its result, from any other
      * that it waits at the copy point, and from the host the end, after
      * which every console plays on. */
-    T_PAGEHASH, T_PAGES, T_PAGEACK, T_COPYDONE
+    T_PAGEHASH, T_PAGES, T_PAGEACK, T_COPYDONE,
+    /* With each hello, just before it: the newest of the NETW_KNOWS_* this
+     * console knows (one byte). Apart from the hello, whose end an older
+     * build reads to the byte; one without it drops it as any type it
+     * doesn't know. */
+    T_KNOWS
 };
+/* What a build knows that one with the same network protocol, and so the
+ * same net id, may not. FIRST_SEAT (0.9.10): the first host's place can be
+ * given to a console joining mid-game once its host is gone
+ * (docs/netplay-joining.md, 3). In T_KNOWS, and from each joiner in the game
+ * at the end of every T_INPUT. */
+enum { NETW_KNOWS_FIRST_SEAT = 1 };
 /* T_MERGED's copy point: the copy's serial (0 none), the frame, the ports
  * copied to (mask). */
 #define NETW_MERGED_COPY_BYTES (1 + 4 + 1)
@@ -145,6 +156,10 @@ enum { NETW_MIGRATE_VOTE = 1, NETW_MIGRATE_CLAIM, NETW_MIGRATE_ACK, NETW_MIGRATE
  * direct path). Then for each joiner its round trip to each joiner port
  * 1-3 as it last reported it in T_READY. */
 #define NETW_ROSTER_MESH_BYTES (3 * 12 + 3 * 3 * 2)
+/* Then, only from a host that took the place over: port 0's two addresses,
+ * as those (the first host's seat, given to another player or its own after
+ * a handover). */
+#define NETW_ROSTER_FIRST_BYTES 12
 /* T_READY, protocol 4: after ready and the serial, this joiner's round
  * trip to each port 0-3's joiner (ms; 0xFFFF unknown or none, 0xFFFE online
  * with no direct path). */

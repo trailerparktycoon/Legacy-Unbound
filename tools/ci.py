@@ -24,7 +24,8 @@ disc is extracted (docs/pc64.md) and a GDL_DATA_VERIFY run of it (every
 value the run-time data fill would store matches the compiled one,
 docs/data-at-runtime.md), on a Mac the arm64 game build, its ctest, a
 headless run of it with the disc, its app and the updater on it
-(docs/macos.md), on a Mac the Android APK on a headless emulator (its
+(docs/macos.md), on a Mac the public tree built and tested as GitHub will
+(tools/publish/public_check.py), on a Mac the Android APK on a headless emulator (its
 online features, Home and the screen off and back; docs/android.md), the
 state checks on a game build, the online play checks on one
 (rollback's snapshots, waits on the sound side, rollback itself), the 60 fps pictures on that
@@ -283,9 +284,13 @@ if not os.path.isdir(GH_SCRIPTS):
     GH_SCRIPTS = os.path.join(ROOT, ".github", "scripts")
 
 
+# Builds the exported tree as GitHub will; the public tree has none.
+PUBLIC_CHECK = os.path.join(ROOT, "tools", "publish", "public_check.py")
+
+
 def step_unit():
     """Unit tests: the paced session's retry (retry_raised_test), the issue labeller, the contribution check, the release-candidate gate's pure parts
-    (rc_check.py --self-test), the release replies' drafts (release_issues.py --self-test), every
+    (rc_check.py --self-test), the public build's check (public_check.py --self-test), the release replies' drafts (release_issues.py --self-test), every
     release's saves on file (old_saves.py --self-test), the menu
     list generator (gen_menu_list.py --self-test), the screen tour's checks (screentour.py
     --self-test), the device runners and the contact sheet (devices.py, contact_sheet.py
@@ -304,6 +309,10 @@ def step_unit():
     p = run([sys.executable, os.path.join(ROOT, "tools", "rc_check.py"), "--self-test"])
     if p.returncode or "rc_check self-test: PASS" not in p.stdout:
         return "the release-candidate gate's self-test failed"
+    if os.path.isfile(PUBLIC_CHECK):
+        p = run([sys.executable, PUBLIC_CHECK, "--self-test"])
+        if p.returncode or "public_check self-test: PASS" not in p.stdout:
+            return "the public build's check's self-test failed"
     p = run([sys.executable, os.path.join(ROOT, "tools", "release_issues.py"), "--self-test"])
     if p.returncode or "release_issues self-test: PASS" not in p.stdout:
         return "the release replies' self-test failed"
@@ -393,6 +402,11 @@ def step_gen():
             return "a patch that does not apply passed"
         if run([sys.executable, GEN, "--decomp", dec, "--out", os.path.join(dec, "gen")]).returncode == 0:
             return "generator wrote inside the decomp"
+        sys.path.insert(0, os.path.join(ROOT, "tools", "scripts"))
+        import gen_game
+        if not os.path.isdir(os.path.join(DECOMP, "src", "data")) and not gen_game.find_xbe(DECOMP, None):
+            # The public tree: its data units are made from the player's disc.
+            return lacking("default.xbe (docs/build.md): the generator isn't run on decomp/")
         if run([sys.executable, GEN, "--out", os.path.join(BUILD, "gen")]).returncode:
             return "generator failed on decomp/"
     finally:
@@ -2623,6 +2637,22 @@ def step_uninit():
     return None
 
 
+def step_public():
+    """The public tree as GitHub will build and test it: the export of HEAD in
+    a container of the system the public workflows name, with its compiler
+    (tools/publish/public_check.py). A pass lets export.py commit that tree."""
+    if not os.path.isfile(PUBLIC_CHECK):
+        return "skipped (this is the public tree)"
+    docker = shutil.which("docker")
+    if not docker or run([docker, "info"]).returncode:
+        return lacking("Docker (on the Mac: colima start): the public tree isn't built as GitHub will")
+    p = run([sys.executable, PUBLIC_CHECK] + (["--decomp-repo", DECOMP] if DECOMP_ARGS else []))
+    if p.returncode:
+        fails = [l[5:] for l in (p.stdout or "").splitlines() if l.startswith("FAIL ")]
+        return "the public tree: " + ("; ".join(fails[:3]) if fails else "public_check.py failed: see ci.log")
+    return None
+
+
 def step_decomp_clean():
     p = run([GIT, "-C", DECOMP, "status", "--porcelain"], env=git_env())
     return "the decomp has changes: " + p.stdout.strip() if p.stdout.strip() else None
@@ -2637,11 +2667,11 @@ def step_decomp_clean():
 # so a new folder is safe until someone adds a rule for it. ALWAYS steps run
 # on every change. --full ignores the map. When in doubt, use ALL.
 STEPS = ("guard", "lint", "unit", "gen", "datarun", "server", "build", "test", "bits",
-         "switch", "pc64", "mac", "state", "online", "uninit", "interp_pictures", "android", "decomp")
+         "switch", "pc64", "mac", "state", "online", "uninit", "interp_pictures", "android", "public", "decomp")
 ALL = frozenset(STEPS)
 ALWAYS = frozenset({"guard", "lint", "unit", "decomp"})
-PC = frozenset({"build", "test", "bits"})        # the Win32 reference build and its ctest
-GAME = frozenset({"switch", "pc64", "mac", "state", "online", "uninit", "interp_pictures", "android", "gen", "datarun"})   # the decomp's C as a game
+PC = frozenset({"build", "test", "bits", "public"})  # the Win32 reference build and its ctest; the public build's
+GAME = frozenset({"public", "switch", "pc64", "mac", "state", "online", "uninit", "interp_pictures", "android", "gen", "datarun"})   # the decomp's C as a game
 
 # Which machine runs a step; a step not listed runs on both. Each machine
 # posts its own status, and merging needs both (tools/ci_contexts.txt), so
@@ -2668,6 +2698,7 @@ STEP_HOSTS = {
     "gen": "mac", "datarun": "mac",
     "mac": "mac",                                # the arm64 game build and its app
     "android": "mac",                            # the APK on a headless emulator
+    "public": "mac",                             # the public tree in Docker, as GitHub builds it
 }
 
 
@@ -2702,6 +2733,8 @@ PATH_STEPS = [
     ("tools/hotfix.py", PC),                      # ctest hotfix_selftest
     ("tools/update_mock_server.py", PC),          # ctest launcher_update_e2e
     ("docs/*", frozenset()),
+    # What the public tree gets, and GitHub's checks of it.
+    ("tools/publish/*", frozenset({"public"})),
     # Tools no build reads: console tools (unit), hooks (guard).
     ("tools/*", frozenset()),
     ("play.bat", frozenset()),
@@ -2854,6 +2887,8 @@ def run_ci(args):
             steps.append(("interp_pictures", step_interp_pictures))
         if MAC and not args.no_android and not args.functional_c:
             steps.append(("android", step_android))
+        if not args.functional_c:
+            steps.append(("public", step_public))
     steps.append(("decomp", step_decomp_clean))
     elsewhere = [] if args.all_hosts else [n for n, _ in steps if not on_this_host(n)]
     steps = [(n, fn) for n, fn in steps if n not in elsewhere]

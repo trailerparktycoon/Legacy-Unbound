@@ -106,6 +106,8 @@ These keep the project legal and are not negotiable:
 
 - Windows and the Switch: [docs/build.md](docs/build.md).
 - Linux and the Steam Deck: [docs/linux.md](docs/linux.md).
+- macOS: [docs/macos.md](docs/macos.md).
+- Android: [docs/android.md](docs/android.md).
 
 Builds you make yourself say `dev` as their version. Please say so in a
 report, since the report service only takes reports from released builds.

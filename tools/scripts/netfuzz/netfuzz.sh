@@ -15,7 +15,7 @@ cd "$ROOT"
 FLAGS="-g -O1 -std=gnu11 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all \
  -Itools/scripts/natbox/sdlshim -Iinclude -Isrc/platform/xdk/xapi -DGDL_NET_BUILD=\"netfuzz\" -w"
 X=src/platform/xdk/xapi
-SRC="tools/scripts/netfuzz/fuzz_net.c $X/net_chat.c $X/net_log.c $X/net_sim.c $X/net_wire.c"
+SRC="tools/scripts/netfuzz/fuzz_net.c $X/net_chat.c $X/net_log.c $X/net_sim.c $X/net_who.c $X/net_wire.c"
 if [ "${CC:-}" = clang ] || { [ -z "${CC:-}" ] && command -v clang >/dev/null 2>&1; }; then
     clang $FLAGS $SRC -o "$OUT/fuzz_net_seeds"
     "$OUT/fuzz_net_seeds" seeds "$OUT/corpus"

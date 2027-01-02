@@ -38,6 +38,9 @@ mixed with the game's.
 
 - **The sound is the clock.** A picture is shown once the sound has played up to its time, and
   one that is already late is dropped. With no sound, the platform's clock is used.
+- **Time away is skipped.** When the game stood still for more than a fifth of a second (Home on
+  Android, a window being dragged on Windows), the movie goes on about where it was: the sound
+  plays on for up to half a second while an Android device leaves the game, and that much is lost.
 - **Gaps** in a file's sound become silence, so the rest stays in step.
 - **Each pass of the player's loop is a normal frame,** so the window stays responsive.
 - **On the fixed clock** a movie takes the same number of frames in every run.
@@ -86,6 +89,8 @@ Git for Windows' tools break the build there. Without devkitPro, set `GDL_MSYS_B
   and a file of junk. Without `ffmpeg` the decode test skips.
 - **`movie_decode`** checks the pictures, their times and the sound, and that bad files fail
   cleanly. `movie_test --probe <file>` prints what the decoder makes of any movie.
+- **`play_away`** plays a made-up movie with time away at several points, and one whose sound
+  stops: no picture lost, and no wait after the last one.
 - **`gfx_gl_test`** checks the overlay.
 
 ## Results

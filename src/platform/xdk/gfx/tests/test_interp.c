@@ -164,6 +164,8 @@ enum { STONE, GRASS, SKY, GRUNT, FONT, GLOW, SPARE, NTEX };
 static GdlTexture tex[NTEX];
 static uint8_t bits[NTEX][64];
 static DWORD cull, alpha_ref, zwrite = 1, adds; /* the state the next draws are made in */
+static int no_z;           /* ... without a depth test */
+static float lens = 1.0f;  /* ... with the world this much as wide */
 static int see_through; /* the next owned draws are among the see-through things */
 static D3DVIEWPORT8 view;
 static int other_order; /* a picture's corners listed down its sides, not across */
@@ -238,7 +240,7 @@ static Spot on(Spot a, Spot b)
 
 /* Whose the next draw is, and where (gdl_draw_owner); and the joints told. */
 static const GdlOwner *whose;
-static GdlJoint told[80];
+static GdlJoint told[BLOTS_MOST + 64];
 static int ntold;
 static int brought; /* draws of the older frame's in the last picture (left_behind) */
 static Spot camera;
@@ -268,12 +270,15 @@ static void draw(Piece p)
     static Piece last;
     static DWORD last_ref;
     static DWORD last_z, last_adds;
+    static int last_no_z;
+    static float last_lens;
     int same = frames[cur].draw.n && last.tex == p.tex && last.glow == p.glow && last.kind == p.kind &&
-               last_ref == alpha_ref && last_z == zwrite && last_adds == adds;
+               last_ref == alpha_ref && last_z == zwrite && last_adds == adds && last_no_z == no_z && last_lens == lens;
 
     last = p;
     last_ref = alpha_ref;
     last_z = zwrite, last_adds = adds;
+    last_no_z = no_z, last_lens = lens;
     memset(&key, 0, sizeof(key));
     memset(&l, 0, sizeof(l));
     memset(&u, 0, sizeof(u));
@@ -306,7 +311,7 @@ static void draw(Piece p)
     rs[D3DRS_CULLMODE] = cull;
     rs[D3DRS_ALPHAREF] = alpha_ref;
     rs[D3DRS_ZWRITEENABLE] = zwrite;
-    rs[D3DRS_ZENABLE] = 1;
+    rs[D3DRS_ZENABLE] = !no_z;
     rs[D3DRS_ALPHABLENDENABLE] = 1; /* as the game leaves it, for solid things too */
     rs[D3DRS_SRCBLEND] = D3DBLEND_SRCALPHA;
     rs[D3DRS_DESTBLEND] = adds ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA;
@@ -323,6 +328,7 @@ static void draw(Piece p)
     if (p.kind == WORLD) {
         u.mvp[0] = u.mvp[5] = u.mvp[10] = u.mvp[11] = 1.0f; /* x and y over z */
         u.mvp[14] = -1.0f;
+        u.mvp[0] *= lens;
     } else {
         u.mvp[0] = 2.0f / 640.0f;
         u.mvp[5] = -2.0f / 480.0f;
@@ -1463,6 +1469,147 @@ static void known_sparks(void)
     SEEN(!nshown || shows(0, moved(a, 1.0f, 0.0f)));
 }
 
+/* The game told of particle id and didn't draw it. */
+static void tell_undrawn(uint64_t id)
+{
+    tell_left(id, GDL_PARTICLE, spot(0.0f, 0.0f, 0.0f, 0.0f));
+}
+
+/* A fire of four blots at the screen's edge, which the view turns away from:
+ * the newer frame has the first and the last, the two between are off its
+ * screen. They are drawn where they were as the half-way camera sees them,
+ * in their turn, still facing it. And each reason not to. */
+enum { BLOTS, DIED, SLOT_AGAIN, IN_VIEW, LONG_OUT, BEHIND, NEAR, TINY, OUT_HALF_WAY, NO_DEPTH_TEST, LENS, OWN_LENS, NOT_A_BLOT,
+       TWICE, MANY_DRAWN, WIPED, NEW_PICTURE, NEW_SCREEN, SWUNG, BLOT_WHYS };
+
+static void blots_left(void)
+{
+    Spot w = spot(0.0f, 0.0f, 0.0f, 10.0f);
+
+    may_bring = 1;
+    for (int why = BLOTS; why < BLOT_WHYS; why++) {
+        Piece b[4];
+        float step = why == SWUNG ? -12.0f : -1.8f;
+        float at = why == IN_VIEW ? -3.0f : why == OUT_HALF_WAY ? -10.5f : why == OWN_LENS ? -19.0f : why == SWUNG ? 1.0f : -9.0f;
+        int brings = why == BLOTS || why == OWN_LENS, made;
+
+        fresh("a fire is left behind");
+        for (int k = 0; k < 4; k++) {
+            b[k] = piece(k == 1 || k == 2 ? SPARE : GLOW, k == 1 || k == 2 ? at : 2.0f, (float)k - 1.0f);
+            if (k != 1 && k != 2)
+                continue;
+            if (why == TINY)
+                b[k].size = 0.001f;
+            if (why == NEAR || why == BEHIND) /* big enough to reach into both pictures */
+                b[k].z = why == NEAR ? 0.5f : -1.0f, b[k].x = -0.6f, b[k].y = -0.3f, b[k].size = 1.6f;
+        }
+        for (int f = 0; f < 3; f++) {
+            camera = spot(0.0f, f == 2 ? step : 0.0f, 0.0f, 0.0f);
+            lens = why == LENS && f == 2 ? 0.5f : 1.0f;
+            for (uint64_t k = 1; k <= 6; k++)
+                draw_owned(limb(STONE), k + (why == NEW_SCREEN && f == 2 ? 100 : 0), 0, 7, on(w, spot(0.0f, 0.5f * (float)k, 0.0f, 0.0f)));
+            if (why == MANY_DRAWN)
+                for (uint64_t k = 0; k < GAME_BLOTS; k++)
+                    draw_spark(moved(b[0], f == 2 ? step : 0.0f, 0.0f), 1000 + k, 0);
+            draw_spark(moved(b[0], f == 2 ? step : 0.0f, 0.0f), 200, 0);
+            for (uint64_t k = 1; k <= 2; k++) {
+                no_z = why == NO_DEPTH_TEST;
+                lens = why == OWN_LENS ? 0.5f : 1.0f;
+                if (f < 2 && !(f == 1 && why == LONG_OUT)) {
+                    if (why == NOT_A_BLOT)
+                        draw_flat(b[k], 200 + k);
+                    else
+                        draw_spark(b[k], 200 + k, 0);
+                    if (why == TWICE)
+                        draw_spark(b[k], 200 + k, 0);
+                } else if (why != DIED) {
+                    tell_undrawn(200 + k + (why == SLOT_AGAIN ? 50 : 0));
+                }
+                no_z = 0, lens = 1.0f;
+            }
+            draw_spark(moved(b[3], f == 2 ? step : 0.0f, 0.0f), 203, 0);
+            if (f < 2)
+                end();
+        }
+        if (why == WIPED)
+            gdl_interp_forget(&tex[SPARE]);
+        if (why == NEW_PICTURE) {
+            memset(bits[SPARE], 99, sizeof(bits[SPARE]));
+            tex[SPARE].writes++;
+        }
+        made = end();
+        SEEN(made == (why != NEW_SCREEN));
+        if (!made)
+            continue;
+        if (brought != (brings ? 2 : 0))
+            fprintf(stderr, "a fire left behind, case %d: %d brought back\n", why, brought);
+        SEEN(brought == (brings ? 2 : 0));
+        if (why == BLOTS) { /* in their turn */
+            SEEN(shows(6, moved(b[0], -0.9f, 0.0f)));
+            SEEN(shows(7, moved(b[1], -0.9f, 0.0f)));
+            SEEN(shows(8, moved(b[2], -0.9f, 0.0f)));
+            SEEN(shows(9, moved(b[3], -0.9f, 0.0f)));
+        }
+    }
+    may_bring = 0;
+}
+
+/* A great many at once: no more than BLOTS_MOST. */
+static void blots_many(void)
+{
+    may_bring = 1;
+    fresh("many blots are left behind");
+    for (int f = 0; f < 2; f++) {
+        camera = spot(0.0f, f ? -1.8f : 0.0f, 0.0f, 0.0f);
+        for (uint64_t k = 0; k < BLOTS_MOST / 2 + 6; k++)
+            (f ? tell_undrawn(300 + k) : draw_spark(piece(SPARE, -9.0f, 0.0f), 300 + k, 0));
+        for (uint64_t k = 1; k <= 200; k++)
+            draw_owned(limb(STONE), k, 0, 7, spot(0.0f, 0.0f, 0.0f, 10.0f));
+        for (uint64_t k = BLOTS_MOST / 2 + 6; k < BLOTS_MOST + 12; k++)
+            (f ? tell_undrawn(300 + k) : draw_spark(piece(SPARE, -9.0f, 0.0f), 300 + k, 0));
+        draw_owned(limb(STONE), 201, 0, 7, spot(0.0f, 0.0f, 0.0f, 10.0f));
+        SEEN(end() == f);
+    }
+    SEEN(brought == BLOTS_MOST);
+    may_bring = 0;
+}
+
+/* None where the view left more of the level behind than comes back: a
+ * flame would be there without its torch. Nor when what was told of is as
+ * much as the game tells, whatever became of it. */
+static void blots_level(void)
+{
+    Spot w = spot(0.0f, 0.0f, 0.0f, 10.0f), at = on(w, spot(0.0f, -9.3f, 0.0f, 0.0f));
+
+    may_bring = 1;
+    for (int c = 0; c < 4; c++) {
+        uint64_t n = c == 0 ? LEFT_MOST - 1 : c == 1 ? LEFT_MOST : c == 2 ? LEFT_MOST + 6 : LEFT_MOST;
+        int first = c == 1; /* the blots before the level's pieces, or after */
+        fresh("blots and much of the level are left behind");
+        for (int f = 0; f < 2; f++) {
+            camera = spot(0.0f, f ? -1.8f : 0.0f, 0.0f, 0.0f);
+            for (uint64_t k = 1; k <= 6; k++)
+                draw_owned(limb(STONE), k, 0, 7, w);
+            for (int turn = 0; turn < 2; turn++) {
+                if ((turn == 0) == first)
+                    for (uint64_t k = 0; k < 2; k++)
+                        (f ? tell_undrawn(900 + k) : draw_spark(piece(SPARE, -9.0f, 0.0f), 900 + k, 0));
+                else
+                    for (uint64_t k = 0; k < n; k++)
+                        (f ? tell_left(100 + k, c == 3 ? 8 : 7, at) : draw_owned(limb(SPARE), 100 + k, 0, 7, at));
+            }
+            see_through = 1;
+            draw_owned(limb(GLOW), 20, 0, 7, w);
+            see_through = 0;
+            SEEN(end() == f);
+        }
+        if (brought != (c == 0 ? LEFT_MOST + 1 : c == 3 ? 0 : LEFT_MOST))
+            fprintf(stderr, "blots and the level, case %d: %d brought back\n", c, brought);
+        SEEN(brought == (c == 0 ? LEFT_MOST + 1 : c == 3 ? 0 : LEFT_MOST));
+    }
+    may_bring = 0;
+}
+
 /* Which draws went with the scene in the last picture says nothing of this
  * one's: the letters of a line the highlight moved to stay on it, and with
  * more draws than ever before nothing is read past the marks' end. */
@@ -1529,6 +1676,9 @@ int main(void)
         leaps();
         known_text();
         known_sparks();
+        blots_left();
+        blots_many();
+        blots_level();
         last_scene();
         SEEN((H.state > 0) == on_render_thread);
         gdl_interp_stop();

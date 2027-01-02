@@ -126,6 +126,7 @@ That means the game's C and patches, the save format, and the network protocol.
 | 0.9.7 | 0.9.6's, `c0b9c263fc/9fd2df9a9e` | 0.9.6 |
 | 0.9.8 | its own | not 0.9.7 or older |
 | 0.9.9 | its own | not 0.9.8 or older |
+| 0.9.10 | its own | not 0.9.9 or older |
 
 ### The Windows build for the Mac
 

@@ -1,0 +1,188 @@
+# What v0.9.9 (4e141ce8cd, decomp 794d36d524) leaves in a player's folder.
+# Made by tools/scripts/old_saves.py from that release's own source with made-up
+# characters: no player's save, nothing of the game's. Never edited by hand:
+# `old_saves.py make v0.9.9` writes the same again (docs/old-saves.md).
+same alone/T/GameOptions.opt v0.9.0/alone/T/GameOptions.opt
+same alone/T/GameOptions.opt.bak v0.9.0/alone/T/GameOptions.opt.bak
+same alone/U/000000000030/Game.xsv v0.9.0/alone/U/000000000030/Game.xsv
+same alone/U/000000000030/SaveMeta.xbx v0.9.0/alone/U/000000000030/SaveMeta.xbx
+same alone/U/000000000030/SaveMeta.xbx.bak v0.9.0/alone/U/000000000030/SaveMeta.xbx.bak
+same alone/U/000000000031/Game.xsv v0.9.0/alone/U/000000000031/Game.xsv
+same alone/U/000000000031/SaveMeta.xbx v0.9.0/alone/U/000000000031/SaveMeta.xbx
+same alone/U/000000000031/SaveMeta.xbx.bak v0.9.0/alone/U/000000000031/SaveMeta.xbx.bak
+same alone/U/000000000033/Game.xsv v0.9.0/alone/U/000000000033/Game.xsv
+same alone/U/000000000033/Game.xsv.bak v0.9.0/alone/U/000000000033/Game.xsv.bak
+same alone/U/000000000033/SaveMeta.xbx v0.9.0/alone/U/000000000033/SaveMeta.xbx
+same alone/U/000000000033/SaveMeta.xbx.bak v0.9.0/alone/U/000000000033.old/SaveMeta.xbx
+same alone/U/000000000037/Game.xsv v0.9.0/alone/U/000000000037/Game.xsv
+same alone/U/000000000037/SaveMeta.xbx v0.9.0/alone/U/000000000037/SaveMeta.xbx
+same alone/U/000000000037/SaveMeta.xbx.bak v0.9.0/alone/U/000000000037/SaveMeta.xbx.bak
+file alone/saves-20261210-120000.lus 43648
+0 4c 55 53 56 01 00 04 00 0c 1d 42 89
+30 80 eb 19 6b 00 00 00 00 90 f9 19 6b
+48 b0 15 1a 6b
+68 f0 4d 1a 6b 00 00 00 00 47 44 4c 43 01 00 00 00 74 2a 00 00 9b 65 fb a6
++ 80 v0.9.0/alone/U/000000000030/Game.xsv 14 10868
+2af4 47 44 4c 43 01 00 00 01 74 2a 00 00 c5 06 26 de
++ 2b04 v0.9.0/alone/U/000000000031/Game.xsv 14 10868
+5578 47 44 4c 43 01 00 00 03 74 2a 00 00 fd e7 00 30
++ 5588 v0.9.0/alone/U/000000000033/Game.xsv 14 10868
+7ffc 47 44 4c 43 01 00 00 07 74 2a 00 00 12 d5 57 f7
++ 800c v0.9.0/alone/U/000000000037/Game.xsv 14 10868
+text alone/sync-state.txt v0.9.6/alone/sync-state.txt
+@2 1
+|saves 8689847a
+|key 10600000
+same host/T/GameOptions.opt v0.9.0/host/T/GameOptions.opt
+same host/T/GameOptions.opt.bak v0.9.0/host/T/GameOptions.opt.bak
+file host/U/000000000030/Game.xsv 10888
+0 5c 21 51 ce 31 f5 1c e4 f7 ac 3c 24 53 f2 57 32 04 2a 39 95
++ 14 v0.9.0/alone/U/000000000030/Game.xsv 14 10868
+22 b4
+15c 41 86 01 00 00 30 7a 44
+310 f5 17
+324 3a 2a 05 00 00 b1 6a
+21aa 09 00 bf 03 3d 18
+21d2 1f 00 7f 00 ea 00 5f 79
+same host/U/000000000030/Game.xsv.bak v0.9.0/host/U/000000000030/Game.xsv.bak
+same host/U/000000000030/SaveMeta.xbx v0.9.0/host/U/000000000030/SaveMeta.xbx
+same host/U/000000000030/SaveMeta.xbx.bak v0.9.0/host/U/000000000030/SaveMeta.xbx.bak
+same host/U/000000000031/Game.xsv v0.9.0/host/U/000000000031/Game.xsv
+same host/U/000000000031/SaveMeta.xbx v0.9.0/host/U/000000000031/SaveMeta.xbx
+same host/U/000000000033/Game.xsv v0.9.0/host/U/000000000033/Game.xsv
+same host/U/000000000033/SaveMeta.xbx v0.9.0/host/U/000000000033/SaveMeta.xbx
+same host/U/000000000033/SaveMeta.xbx.bak v0.9.0/host/U/000000000033/SaveMeta.xbx.bak
+same host/U/000000000037/Game.xsv v0.9.0/host/U/000000000037/Game.xsv
+same host/U/000000000037/SaveMeta.xbx v0.9.0/host/U/000000000037/SaveMeta.xbx
+same host/U/000000000037/SaveMeta.xbx.bak v0.9.0/host/U/000000000037/SaveMeta.xbx.bak
+same guest/T/GameOptions.opt v0.9.0/guest/T/GameOptions.opt
+same guest/T/GameOptions.opt.bak v0.9.0/guest/T/GameOptions.opt.bak
+same guest/U/000000000030/Game.xsv v0.9.0/guest/U/000000000030/Game.xsv
+same guest/U/000000000030/SaveMeta.xbx v0.9.0/guest/U/000000000030/SaveMeta.xbx
+same guest/U/000000000030/SaveMeta.xbx.bak v0.9.0/guest/U/000000000030/SaveMeta.xbx.bak
+same guest/U/000000000031/Game.xsv v0.9.0/guest/U/000000000031/Game.xsv
+same guest/U/000000000031/SaveMeta.xbx v0.9.0/guest/U/000000000031/SaveMeta.xbx
+same guest/U/000000000033/Game.xsv v0.9.0/alone/U/000000000033/Game.xsv
+same guest/U/000000000033/Game.xsv.bak v0.9.0/guest/U/000000000033/Game.xsv.bak
+same guest/U/000000000033/SaveMeta.xbx v0.9.0/guest/U/000000000033/SaveMeta.xbx
+same guest/U/000000000033/SaveMeta.xbx.bak v0.9.0/guest/U/000000000033/SaveMeta.xbx.bak
+same guest/U/000000000037/Game.xsv v0.9.0/guest/U/000000000037/Game.xsv
+same guest/U/000000000037/SaveMeta.xbx v0.9.0/guest/U/000000000037/SaveMeta.xbx
+same guest/U/000000000037/SaveMeta.xbx.bak v0.9.0/guest/U/000000000037/SaveMeta.xbx.bak
+same taken/T/GameOptions.opt v0.9.6/taken/T/GameOptions.opt
+same taken/T/GameOptions.opt.bak v0.9.6/taken/T/GameOptions.opt.bak
+same taken/U/000000000030/Game.xsv v0.9.9/host/U/000000000030/Game.xsv
+same taken/U/000000000030/Game.xsv.bak v0.9.6/taken/U/000000000030/Game.xsv.bak
+same taken/U/000000000030/SaveMeta.xbx v0.9.6/taken/U/000000000030/SaveMeta.xbx
+same taken/U/000000000030/SaveMeta.xbx.bak v0.9.6/taken/U/000000000030/SaveMeta.xbx.bak
+same taken/U/000000000031/Game.xsv v0.9.0/host/U/000000000031/Game.xsv
+same taken/U/000000000031/Game.xsv.bak v0.9.6/taken/U/000000000031/Game.xsv.bak
+same taken/U/000000000031/SaveMeta.xbx v0.9.6/taken/U/000000000031/SaveMeta.xbx
+same taken/U/000000000031/SaveMeta.xbx.bak v0.9.6/taken/U/000000000031/SaveMeta.xbx.bak
+same taken/U/000000000033/Game.xsv v0.9.0/alone/U/000000000033.old/Game.xsv
+same taken/U/000000000033/Game.xsv.bak v0.9.6/taken/U/000000000033/Game.xsv.bak
+same taken/U/000000000033/SaveMeta.xbx v0.9.6/taken/U/000000000033/SaveMeta.xbx
+same taken/U/000000000033/SaveMeta.xbx.bak v0.9.6/taken/U/000000000033/SaveMeta.xbx.bak
+same taken/U/000000000037/Game.xsv v0.9.6/taken/U/000000000037/Game.xsv
+same taken/U/000000000037/SaveMeta.xbx v0.9.6/taken/U/000000000037/SaveMeta.xbx
+same taken/U/000000000037/SaveMeta.xbx.bak v0.9.0/alone/U/000000000037/SaveMeta.xbx.bak
+same taken/backups/saves-20261210-120000.lus v0.9.9/alone/saves-20261210-120000.lus
+text taken/sync-state.txt v0.9.6/taken/sync-state.txt
+@2 1
+|saves fcbce183
+|key 10600000
+text settings/pc-new/gdl.ini v0.9.6/settings/pc-new/gdl.ini
+@6 0
+|
+|[game]
+|# your disc image, or the folder of the files extracted from it, as picked under
+|# Game files; empty = the disc folder or the disc image next to the game
+|disc = \
+|# 1 = the Controls page (what each button does) has been shown; 0 = show it once more,
+|# before the next Play
+|controls_seen = 0
+@142 0
+|
+|# End of the settings.
+same settings/pc-new/gdl.ini.bak v0.9.9/settings/pc-new/gdl.ini
+same settings/pc-new/used.txt v0.9.0/settings/pc-new/used.txt
+text settings/pc-changed/gdl.ini v0.9.6/settings/pc-changed/gdl.ini
+@6 0
+|
+|[game]
+|# your disc image, or the folder of the files extracted from it, as picked under
+|# Game files; empty = the disc folder or the disc image next to the game
+|disc = /games/discs/my own disc.iso
+|# 1 = the Controls page (what each button does) has been shown; 0 = show it once more,
+|# before the next Play
+|controls_seen = 1
+@142 0
+|
+|# End of the settings.
+same settings/pc-changed/gdl.ini.bak v0.9.9/settings/pc-changed/gdl.ini
+same settings/pc-changed/used.txt v0.9.0/settings/pc-changed/used.txt
+text settings/mac-new/gdl.ini v0.9.9/settings/pc-new/gdl.ini
+@22 1
+|scale = 3
+@33 1
+|vsync = 1
+@48 0
+|
+|[video]
+|# 1 = draw and swap on a thread of their own, so a swap waiting for the display
+|# never holds the game; 0 = on the game's thread
+|render_thread = 1
+same settings/mac-new/gdl.ini.bak v0.9.9/settings/mac-new/gdl.ini
+same settings/mac-new/used.txt v0.9.0/settings/mac-new/used.txt
+text settings/mac-changed/gdl.ini v0.9.9/settings/pc-changed/gdl.ini
+@33 1
+|vsync = 0
+@48 0
+|
+|[video]
+|# 1 = draw and swap on a thread of their own, so a swap waiting for the display
+|# never holds the game; 0 = on the game's thread
+|render_thread = 0
+same settings/mac-changed/gdl.ini.bak v0.9.9/settings/mac-changed/gdl.ini
+same settings/mac-changed/used.txt v0.9.0/settings/mac-changed/used.txt
+text settings/switch-new/gdl.ini v0.9.6/settings/switch-new/gdl.ini
+@6 0
+|
+|[game]
+|# your disc image, or the folder of the files extracted from it, as picked under
+|# Game files; empty = the disc folder or the disc image next to the game
+|disc = \
+|# 1 = the Controls page (what each button does) has been shown; 0 = show it once more,
+|# before the next Play
+|controls_seen = 0
+@150 0
+|
+|# End of the settings.
+same settings/switch-new/gdl.ini.bak v0.9.9/settings/switch-new/gdl.ini
+same settings/switch-new/used.txt v0.9.5/settings/switch-new/used.txt
+text settings/switch-changed/gdl.ini v0.9.9/settings/mac-changed/gdl.ini
+@49 3
+|[switch]
+|# 1 = run the CPU at 1785 MHz while the game runs (the stock clock is back at exit);
+|# 0 = the stock clock, which is too slow for full speed today
+|cpu_boost = 0
+|# 1 = draw on a core of its own, so the game's core keeps its time for the game
+|# (and rollback); 0 = draw on the game's core
+@112 1
+|glyphs = xbox
+same settings/switch-changed/gdl.ini.bak v0.9.9/settings/switch-changed/gdl.ini
+same settings/switch-changed/used.txt v0.9.0/settings/switch-changed/used.txt
+text settings/android-new/gdl.ini v0.9.9/settings/mac-new/gdl.ini
+@22 1
+|scale = 1
+@26 1
+|anisotropy = 1
+@28 1
+|msaa = 0
+@112 1
+|glyphs = auto
+same settings/android-new/gdl.ini.bak v0.9.9/settings/android-new/gdl.ini
+same settings/android-new/used.txt v0.9.5/settings/android-new/used.txt
+same settings/android-changed/gdl.ini v0.9.9/settings/mac-changed/gdl.ini
+same settings/android-changed/gdl.ini.bak v0.9.9/settings/mac-changed/gdl.ini
+same settings/android-changed/used.txt v0.9.5/settings/android-changed/used.txt

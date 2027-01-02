@@ -123,9 +123,9 @@ else()
       endif()
     endforeach()
   endif()
-  if(GDL_MACOS OR GDL_ANDROID)
-    # Apple clang (and the NDK's) has no -fpermissive: the same mismatches back to
-    # warnings (which -w hides), one by one.
+  if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+    # clang (Apple's, the NDK's, Linux's) has no -fpermissive: the same mismatches
+    # back to warnings (which -w hides), one by one.
     target_compile_options(gdl_game PRIVATE -Wno-error=implicit-function-declaration
       -Wno-error=implicit-int -Wno-error=incompatible-function-pointer-types
       -Wno-error=int-conversion -Wno-error=incompatible-pointer-types)
@@ -402,6 +402,9 @@ if(NOT NINTENDO_SWITCH AND NOT ANDROID)
   target_include_directories(test_blend_order PRIVATE $<TARGET_PROPERTY:gdl_game,INCLUDE_DIRECTORIES> "${PROJECT_SOURCE_DIR}/include")
   target_compile_definitions(test_blend_order PRIVATE $<TARGET_PROPERTY:gdl_game,COMPILE_DEFINITIONS> _CRT_SECURE_NO_WARNINGS)
   target_link_libraries(test_blend_order PRIVATE gdl_functional_crtstr)
+  if(UNIX AND NOT APPLE)
+    target_link_libraries(test_blend_order PRIVATE m)
+  endif()
   add_dependencies(test_blend_order gdl_gen)
   add_test(NAME blend_order COMMAND test_blend_order)
 endif()
@@ -715,7 +718,9 @@ if(TARGET gdl)
     # watchdog's MBEndFrame breadcrumb, GDL_WRITE_TRACK) are off here:
     # Apple's linker has no --wrap.
     target_sources(gdl PRIVATE mac_crash.c)
-    set_source_files_properties("${GDL_STUBS_DIR}/datafill_table.c" PROPERTIES
+    # TARGET_DIRECTORY: gdl is the top folder's target, and doesn't see a
+    # property set here without it. clang 22 refuses the table with no -fno-builtin.
+    set_source_files_properties("${GDL_STUBS_DIR}/datafill_table.c" TARGET_DIRECTORY gdl PROPERTIES
       GENERATED TRUE COMPILE_OPTIONS "-w;-fno-builtin")
     target_link_libraries(gdl PRIVATE gdl_game ${GDL_GAME_LIBS} pthread)
     target_link_options(gdl PRIVATE "LINKER:-force_load,$<TARGET_FILE:gdl_game>")
@@ -744,7 +749,7 @@ if(TARGET gdl)
       # By name only: hiding more renames functions in gdl.canon.
       target_link_options(gdl PRIVATE "LINKER:--version-script=${PROJECT_SOURCE_DIR}/src/game/linux_exports.map")
     endif()
-    set_source_files_properties("${GDL_STUBS_DIR}/datafill_table.c" PROPERTIES
+    set_source_files_properties("${GDL_STUBS_DIR}/datafill_table.c" TARGET_DIRECTORY gdl PROPERTIES
       GENERATED TRUE COMPILE_OPTIONS "-w;-fno-builtin")
     target_link_libraries(gdl PRIVATE
       -Wl,--whole-archive gdl_game -Wl,--no-whole-archive ${GDL_GAME_LIBS})

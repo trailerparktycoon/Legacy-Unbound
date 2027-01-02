@@ -606,12 +606,10 @@ gdl_target_defaults(platform_invite)
 target_include_directories(platform_invite PRIVATE "${PROJECT_SOURCE_DIR}/include")
 add_test(NAME platform_invite COMMAND platform_invite)
 # Android's end (InviteActivity.java): the same links, and nothing but the
-# room's code gets in. The public copy of the code has no android/.
-if(EXISTS "${PROJECT_SOURCE_DIR}/android/app/src/main/AndroidManifest.xml")
-  add_test(NAME android_invite
-    COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/test_android_invite.py")
-  set_tests_properties(android_invite PROPERTIES PASS_REGULAR_EXPRESSION "test_android_invite: PASS")
-endif()
+# room's code gets in.
+add_test(NAME android_invite
+  COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/scripts/test_android_invite.py")
+set_tests_properties(android_invite PROPERTIES PASS_REGULAR_EXPRESSION "test_android_invite: PASS")
 
 # Room codes from the keyboard: a typed T stays T though T is also the
 # pad's Up, and other layouts type their own letters (include/gdl_room_keys.h).

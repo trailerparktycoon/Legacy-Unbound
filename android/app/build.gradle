@@ -1,0 +1,179 @@
+// The game's APK (docs/android.md): libmain.so and libSDL2.so from the
+// repository's CMakeLists.txt, SDL2's own Java (SDLActivity) from the same
+// SDL2 release, and GameActivity over it.
+plugins {
+    id "com.android.application"
+}
+
+// The SDL2 release cmake/sdl2.cmake pins for Android. One checkout serves
+// both: CMake builds libSDL2.so from it, Gradle compiles its Java.
+def sdlTag = "release-2.32.10"
+def sdlDir = new File(rootProject.projectDir, "build/SDL2-${sdlTag}")
+def repoRoot = rootProject.projectDir.parentFile
+
+tasks.register("fetchSdl") {
+    outputs.dir(sdlDir)
+    onlyIf { !new File(sdlDir, "android-project").isDirectory() }
+    doLast {
+        def p = ["git", "clone", "--depth", "1", "--branch", sdlTag,
+                 "https://github.com/libsdl-org/SDL.git", sdlDir.path].execute()
+        p.waitForProcessOutput(System.out, System.err)
+        if (p.exitValue() != 0)
+            throw new GradleException("git clone of SDL ${sdlTag} failed")
+    }
+}
+
+// The licence texts in the APK (assets/licences/), as tools/release.py's
+// LICENCES lists them (its self-test checks this list), and SDL2's: the APK
+// reaches players on its own.
+def licences = ["LICENSE.txt": "LICENSE", "NOTICE.md": "NOTICE.md",
+                "Lato-OFL.txt": "launcher/fonts/Lato-OFL.txt",
+                "NewRocker-OFL.txt": "launcher/fonts/NewRocker-OFL.txt",
+                "LICENSE-bc7enc.txt": "src/texpack/third_party/LICENSE-bc7enc.txt",
+                "THIRD_PARTY.md": "THIRD_PARTY.md",
+                "FFmpeg-LGPL-2.1.txt": "src/platform/movie/LICENSE-LGPL-2.1.txt"]
+def licenceAssets = new File(buildDir, "generated/licences")
+
+// gdl.canon, the symbol table for the live copy (docs/livecopy.md), which
+// the native build writes from libmain.so for each build type
+// (GDL_CANON_DIR) and the APK carries as an asset.
+def canonAssets = { String type -> new File(buildDir, "generated/canon/${type}") }
+
+tasks.register("licenceAssets") {
+    dependsOn "fetchSdl"
+    outputs.dir(licenceAssets)
+    doLast {
+        def d = new File(licenceAssets, "licences")
+        d.mkdirs()
+        licences.each { name, rel -> new File(d, name).bytes = new File(repoRoot, rel).bytes }
+        new File(d, "SDL2-LICENSE.txt").bytes = new File(sdlDir, "LICENSE.txt").bytes
+    }
+}
+
+// A Python with the generators' modules (capstone): -Pgdl.python=<path>,
+// else python3 on PATH.
+def python = project.findProperty("gdl.python") ?: "python3"
+
+// The release's version (tools/release.py, -Pgdl.version=1.2.3): the
+// name as is, the code from its numbers (1.2.3 -> 10203), so each release
+// installs over the one before. dev builds are 0.0.0, code 1.
+def gdlVersion = (project.findProperty("gdl.version") ?: "dev").toString().replaceFirst(/^[vV]/, "")
+def gdlVersionCode = 1
+if (gdlVersion ==~ /\d+(\.\d+){0,2}/) {
+    def p = (gdlVersion.split("\\.") as List).collect { it as int }
+    while (p.size() < 3) p << 0
+    gdlVersionCode = p[0] * 10000 + p[1] * 100 + p[2]
+}
+
+// The netplay build id (-Pgdl.netBuild=<port rev>/<decomp rev>), for a
+// release that plays with an earlier one (docs/release.md); empty: from
+// git. Always passed, so a value from an earlier build isn't kept in the
+// CMake cache.
+def gdlNetBuild = (project.findProperty("gdl.netBuild") ?: "").toString()
+
+// The release key, outside every repository: GDL_ANDROID_KEYSTORE (the
+// .jks) and GDL_ANDROID_KEYSTORE_PASSWORD_FILE (the password, alone in a
+// file). Without them a release build isn't signed for players
+// (assembleRelease fails) and debug builds use Gradle's debug key.
+def keystore = System.getenv("GDL_ANDROID_KEYSTORE")
+def keystorePasswordFile = System.getenv("GDL_ANDROID_KEYSTORE_PASSWORD_FILE")
+def haveReleaseKey = keystore && keystorePasswordFile && new File(keystore).isFile() &&
+                     new File(keystorePasswordFile).isFile()
+
+// The default.xbe the game plays from, by SHA-1 (DiscCheck.java): the file
+// the native build's own check comes from (switch_stubs.py, gdl_data_sha1),
+// and none without it, as there.
+def xbeSha1File = file("../../decomp/config/xbox/default.sha1")
+def xbeSha1 = xbeSha1File.isFile() ? xbeSha1File.text.trim().split(/\s+/)[0] : ""
+
+android {
+    namespace "org.legacyunbound.game"
+    compileSdk 35
+    ndkVersion project.findProperty("gdl.ndkVersion") ?: "27.2.12479018"
+
+    defaultConfig {
+        applicationId "org.legacyunbound.game"
+        // API 24 (Android 7.0): the oldest the handhelds tested run.
+        minSdk 24
+        targetSdk 35
+        versionCode gdlVersionCode
+        versionName gdlVersion
+        resValue "string", "default_xbe_sha1", xbeSha1
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+        externalNativeBuild {
+            cmake {
+                arguments "-DPython3_EXECUTABLE=${python}",
+                          "-DGDL_VERSION=${gdlVersion}",
+                          "-DGDL_NET_BUILD=${gdlNetBuild}",
+                          "-DGDL_REQUIRE_HTTP=ON",  // src/update/CMakeLists.txt
+                          "-DFETCHCONTENT_SOURCE_DIR_SDL2=${sdlDir.path}",
+                          "-DANDROID_STL=c++_static",
+                          "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
+                targets "gdl", "SDL2"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path new File(repoRoot, "CMakeLists.txt")
+            version project.findProperty("gdl.cmakeVersion") ?: "3.22.1+"
+        }
+    }
+
+    signingConfigs {
+        if (haveReleaseKey) {
+            release {
+                storeFile new File(keystore)
+                storePassword new File(keystorePasswordFile).text.trim()
+                keyAlias "legacy-unbound"
+                keyPassword new File(keystorePasswordFile).text.trim()
+            }
+        }
+    }
+
+    buildTypes {
+        // The game builds RelWithDebInfo either way; debug is the
+        // debug-signed APK for development, release the players' one.
+        debug {
+            debuggable true
+            jniDebuggable true
+            externalNativeBuild { cmake { arguments "-DGDL_CANON_DIR=${canonAssets('debug').path}" } }
+        }
+        release {
+            minifyEnabled false
+            externalNativeBuild { cmake { arguments "-DGDL_CANON_DIR=${canonAssets('release').path}" } }
+            if (haveReleaseKey)
+                signingConfig signingConfigs.release
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += new File(sdlDir, "android-project/app/src/main/java")
+            assets.srcDirs += licenceAssets
+        }
+        debug { assets.srcDirs += canonAssets("debug") }
+        release { assets.srcDirs += canonAssets("release") }
+    }
+
+    packagingOptions {
+        jniLibs {
+            // Uncompressed and 16 KB aligned in the APK, loaded in place.
+            useLegacyPackaging false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.named("preBuild") { dependsOn "fetchSdl", "licenceAssets" }
+// The assets wait for the native build, which writes gdl.canon.
+["Debug", "Release"].each { t ->
+    tasks.matching { it.name == "merge${t}Assets" }.configureEach { dependsOn "externalNativeBuild${t}" }
+}

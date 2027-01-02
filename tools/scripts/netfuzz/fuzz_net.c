@@ -18,6 +18,11 @@
  *   8 the host with a live copy open to player 2 and player 4 joining
  *     mid-game
  *   9 a joiner catching up with a game under way (cu_packet)
+ *  10 a host that took the place over, player 1's place free: a console
+ *     joining as player 1, from its hello to its characters
+ *  11 a joiner whose host took the place over, player 1 joining
+ *  12 no datagrams: the saves a console joining as player 1 gets
+ *     (late_unpack), after a good start set
  *
  * With clang: -fsanitize=fuzzer,address,undefined (libFuzzer's main), from
  * the seeds this file's own main writes ("seeds <folder>").
@@ -56,7 +61,7 @@ static int fz_select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv)
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define SCENS 10
+#define SCENS 13
 
 /* The platform and game functions net.c calls. */
 GdlConfig gdl_config;
@@ -150,6 +155,10 @@ int gdl_store_seat_set(unsigned seat, const unsigned char *recs, int n)
     memcpy(seen, recs, (size_t)n * GDL_CHAR_RECORD);
     return 0;
 }
+int gdl_store_seat_check(unsigned seat, const unsigned char *recs, int n)
+{
+    return seat < 4 && n >= 0 && n <= GDL_CHAR_SLOTS && (recs || !n) ? 0 : -1;
+}
 int gdl_store_seat_restore(unsigned seat, const unsigned char *recs, int n)
 {
     return gdl_store_seat_set(seat, recs, n);
@@ -211,6 +220,7 @@ static struct sockaddr_in fz_rx_addr, fz_tx_addr;
 static jmp_buf fz_out;
 static int fz_hook_calls, fz_hook_max;
 static unsigned long fz_reached[4]; /* a game packet, another protocol, a lobby, an end */
+static unsigned long fz_first; /* scenarios 10 and 11: player 1's characters in */
 static unsigned long fz_inputs[SCENS], fz_handled[SCENS]; /* by scenario */
 
 static void fz_end(const char *title, const char *line)
@@ -261,15 +271,40 @@ static void fz_setup(void)
     freopen("/dev/null", "w", stdout); /* net.c's log */
 }
 
-/* Empties the socket: nothing from one input reaches the next. */
+/* Empties the socket: nothing from one input reaches the next. An empty
+ * datagram reads as 0 and isn't the end: left there, they filled the socket
+ * and nothing else came in any more. */
 static void fz_drain(void)
 {
     unsigned char b[2048];
-    while (recv(sock, (char *)b, sizeof(b), 0) > 0)
+    socklen_t l = sizeof(fz_rx_addr);
+
+    if (sock == BAD_SOCK && open_socket(0) != 0) /* an input ended the session */
+        abort();
+    getsockname(sock, (struct sockaddr *)&fz_rx_addr, &l);
+    while (recv(sock, (char *)b, sizeof(b), 0) >= 0)
         ;
 }
 
 #define FZ_KEY 0x1122334455667788ull
+
+#define FZ_SET GDL_STORE_HEAD /* a start set's length here */
+
+/* Scenario 12: what follows the start set in a T_BLOB, as it came. */
+static void fz_unpack(const uint8_t *p, size_t n)
+{
+    unsigned char *b = (unsigned char *)calloc(1, FZ_SET + n + !n);
+
+    memcpy(b, "GDLS", 4);
+    memcpy(b + FZ_SET, p, n);
+    free(blob);
+    blob = b;
+    blob_len = (uint32_t)(FZ_SET + n);
+    local_port = 0;
+    host_port = 1;
+    fz_handled[12] += late_unpack(FZ_SET, 0) == 0;
+    late_forget();
+}
 
 /* The state a console has in the scenario, from zero. */
 static void fz_state(int scen)
@@ -309,7 +344,7 @@ static void fz_state(int scen)
     host_bye = 0;
     host_gone_stop = 0;
     online = scen >= 2 && scen <= 4;
-    mode = scen == 0 || scen == 2 || scen == 5 || scen == 8 ? 1 : 2;
+    mode = scen == 0 || scen == 2 || scen == 5 || scen == 8 || scen == 10 ? 1 : 2;
     key = room_key = FZ_KEY;
     delay = 2;
     delay_auto = 1;
@@ -368,6 +403,35 @@ static void fz_state(int scen)
         late.heard_us = late.began_us = now_us();
     } else if (scen == 9) {
         cu.on = cu.live = 1;
+    } else if (scen == 10 || scen == 11) {
+        /* Player 1 left, player 2 is the host. */
+        host_port = term = 1;
+        sim_session[0] = 0;
+        local_port = scen == 10 ? 1 : 2;
+        my_peer = (unsigned)local_port;
+        memset(&peers[local_port], 0, sizeof(peers[local_port]));
+        peers[2].knows = NETW_KNOWS_FIRST_SEAT;
+        start_mask = 7;
+        late_in_mask = 6;
+        late_in_next = final_through + 1;
+        for (int i = 0; i < PORTS; i++)
+            resume_until[i] = 0;
+        memset(kept, 0, sizeof(kept));
+        memset(knows, 0, sizeof(knows));
+        /* Player 4's place has a player, so only player 1's is free. */
+        peers[3] = peers[scen == 10 ? 2 : 1];
+        peers[3].addr.sin_port = htons(1);
+        peers[2].addr.sin_port = htons(2);
+        mates[0].known = 0;
+        mesh_on = 1;
+        room_set.max_players = PORTS;
+        room_set.locked = 0;
+        if (scen == 10) {
+            blob = (unsigned char *)calloc(1, FZ_SET);
+            memcpy(blob, "GDLS", 4);
+            blob_len = FZ_SET;
+        }
+        seat_recv_new_host();
     }
 }
 
@@ -385,6 +449,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     p++;
     fz_drain();
     fz_state(scen);
+    if (scen == 12) {
+        fz_unpack(p, (size_t)(end - p));
+        free(blob);
+        blob = NULL;
+        blob_len = 0;
+        return 0;
+    }
     /* The datagrams. */
     while (p < end) {
         size_t n = *p++;
@@ -424,6 +495,26 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                     join_packet(&in, &h, &from);
                 else if (r == -1 && mode == 1)
                     host_other(&h, &from);
+            }
+            if (scen == 10) {
+                /* Its saves put together, and sent. */
+                fz_ahead += 20000000000ull;
+                late.heard_us = now_us();
+                late_tick();
+                fz_first += late.on == 2 && late.seat == 0;
+            }
+            if (scen == 11) {
+                fz_first += late_pend[0].u != NULL;
+                /* Player 1's first frame, and its last. */
+                for (int k = 1; k < 4; k++) {
+                    Merged *m = &merged[(final_through + 1) % RING];
+                    m->frame = ++final_through;
+                    m->final = 1;
+                    m->mask = k < 3 ? 15 : 14;
+                    if (late_pend[0].u && k == 1)
+                        late_pend[0].frame = m->frame;
+                    late_seats_in();
+                }
             }
             if (mode == 1)
                 host_finalize();
@@ -482,7 +573,7 @@ static void keep(const uint8_t *d, size_t n)
 
 static int mode_of(int scen)
 {
-    return scen == 0 || scen == 2 || scen == 5 || scen == 8 ? 1 : 2;
+    return scen == 0 || scen == 2 || scen == 5 || scen == 8 || scen == 10 ? 1 : 2;
 }
 
 static void build_seeds(void)
@@ -537,9 +628,9 @@ static void build_seeds(void)
         }
         /* One of every type there is, from another console: counts and
          * lengths small enough to be read. */
-        for (int first = 1; first <= T_COPYDONE; first += 6) {
+        for (int first = 1; first <= T_KNOWS; first += 6) {
             at = 1;
-            for (int t = first; t < first + 6 && t <= T_COPYDONE; t++) {
+            for (int t = first; t < first + 6 && t <= T_KNOWS; t++) {
                 unsigned peer = t == T_MIGRATE || t == T_PEERPADS ? 2u : mode_of(scen) == 1 ? 1u : 0u;
                 memset(body, 0, sizeof(body));
                 body[0] = body[1] = 1;
@@ -576,6 +667,87 @@ static void build_seeds(void)
     }
 }
 
+/* Player 1's place given again (scenarios 10 to 12, and a joiner's lobby). */
+static void build_first_seeds(void)
+{
+    uint8_t pkt[1300], in[MAXIN];
+    const unsigned bl = (unsigned)strlen(GDL_NET_BUILD);
+    size_t at;
+    Buf b;
+
+    for (int knows_it = 0; knows_it < 2; knows_it++) {
+        at = 0;
+        in[at++] = 10;
+        if (knows_it)
+            at = add(in, at, pkt, seed_pkt(pkt, T_KNOWS, NETW_NO_PEER, (const uint8_t *)"\x01", 1));
+        netw_header(&b, T_HELLO, NETW_NO_PEER, 0);
+        p8(&b, bl);
+        pbytes(&b, GDL_NET_BUILD, bl);
+        p8(&b, 0);
+        at = add(in, at, b.b, b.n);
+        netw_header(&b, T_CHARS, 0, FZ_KEY);
+        p32(&b, 5);
+        p16(&b, 0);
+        p16(&b, 1);
+        p16(&b, 5);
+        pbytes(&b, "GDLU", 5);
+        at = add(in, at, b.b, b.n);
+        netw_header(&b, T_BLOBACK, 0, FZ_KEY);
+        p16(&b, 1);
+        at = add(in, at, b.b, b.n);
+        keep(in, at);
+    }
+    at = 0;
+    in[at++] = 11;
+    netw_header(&b, T_SEATRECS, 1, FZ_KEY);
+    p8(&b, 0);
+    p8(&b, 1);
+    p32(&b, 5);
+    p16(&b, 0);
+    p16(&b, 1);
+    p16(&b, 5);
+    pbytes(&b, "GDLU", 5);
+    at = add(in, at, b.b, b.n);
+    keep(in, at);
+    /* A joiner's lobby: player 1 from player 2, then the long roster. */
+    at = 0;
+    in[at++] = 6;
+    netw_header(&b, T_WELCOME, 1, FZ_KEY);
+    p8(&b, 0);
+    p8(&b, 0);
+    p8(&b, 1);
+    at = add(in, at, b.b, b.n);
+    for (int cut = 0; cut < 2; cut++) {
+        netw_header(&b, T_ROSTER, 1, FZ_KEY);
+        p8(&b, 15);
+        p8(&b, 15);
+        for (int i = 0; i < PORTS * 4; i++)
+            p8(&b, 0);
+        p8(&b, 1);
+        room_put(&b);
+        for (int i = 0; i < NETW_ROSTER_MESH_BYTES + NETW_ROSTER_FIRST_BYTES - cut; i++)
+            p8(&b, 1 + (unsigned)i % 6);
+        at = add(in, at, b.b, b.n);
+    }
+    keep(in, at);
+    /* The same roster in a lobby that is player 3's. */
+    in[1 + 1 + 15] = 2; /* after the packet's length and header */
+    keep(in, at);
+    /* Two earlier players who had the place, then this console's own. */
+    at = 0;
+    in[at++] = 12;
+    in[at++] = 3;
+    for (int k = 0; k < 3; k++) {
+        const uint32_t f = k < 2 ? 100u + 50u * (unsigned)k : LATE_NO_FRAME;
+        in[at++] = 0;
+        for (int j = 0; j < 4; j++)
+            in[at++] = (uint8_t)(f >> (8 * j));
+        memcpy(in + at, "\x05\0\0\0GDLU", 9);
+        at += 9;
+    }
+    keep(in, at);
+}
+
 #ifndef FUZZ_NO_MAIN
 int main(int argc, char **argv)
 {
@@ -584,7 +756,10 @@ int main(int argc, char **argv)
     time_t until = time(NULL) + secs;
     unsigned long runs = 0;
 
+    if (getenv("NETFUZZ_SEED")) /* another run of inputs */
+        rng ^= strtoull(getenv("NETFUZZ_SEED"), NULL, 0) * 0x2545F4914F6CDD1Dull;
     build_seeds();
+    build_first_seeds();
     seeds_n = pools;
     if (argc > 2 && strcmp(argv[1], "seeds") == 0) {
         for (int k = 0; k < pools; k++) {
@@ -652,6 +827,7 @@ int main(int argc, char **argv)
             "lobbies %lu, sessions ended %lu)\n", runs, secs, fz_reached[0], fz_reached[1], fz_reached[2], fz_reached[3]);
     for (int s = 0; s < SCENS; s++)
         fprintf(stderr, "netfuzz: scenario %d: %lu inputs, %lu game packets handled\n", s, fz_inputs[s], fz_handled[s]);
+    fprintf(stderr, "netfuzz: player 1's place given again in %lu of scenarios 10 and 11\n", fz_first);
     return 0;
 }
 #endif

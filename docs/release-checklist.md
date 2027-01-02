@@ -20,7 +20,9 @@ before the public export, so the public tree carries them. Go through
   docs/cross-save.md, docs/hd-textures.md, docs/report.md,
   docs/updater.md, docs/launcher.md.
 - [ ] **CHANGELOG.md**: an entry for the version, New features and Bug
-  fixes, and whether it plays online and on LAN with the previous one.
+  fixes, and whether it plays online and on LAN with the previous one. It's
+  public: every fix in the GitHub release notes is here too, and the two
+  agree.
 - [ ] **The internal docs** the changes touch: docs/handoff.md,
   docs/release.md, tools/publish/README.md, docs/lessons/.
 - [ ] **First person singular** in everything public: "I", never "we" or
@@ -31,6 +33,17 @@ before the public export, so the public tree carries them. Go through
 - [ ] **No stale generated code.** The Mac and Linux release builds (Ninja)
   use a clean build folder, or run `cmake --build <dir> --target gdl_gen`
   first (docs/release.md, "1. Build").
+
+## Before the export: the public build
+
+- [ ] **The newest compilers, when the release's work starts.**
+  `python3 tools/publish/public_check.py --newest` builds and tests the public
+  tree on the newest Ubuntu. What it finds breaks nothing yet; fix it, or note
+  it for the next release.
+- [ ] **The public tree has passed on GitHub's system.** ci.py's `public` step
+  does this on every change, and `export.py commit` refuses a tree that hasn't
+  passed on that machine. If it refuses, run
+  `python3 tools/publish/public_check.py` on the release commit.
 
 ## The release notes
 

@@ -197,7 +197,7 @@ The game says why:
 
 ### It says the host is on a different version
 
-Update every device. Version 0.9.9 plays only with 0.9.9.
+Update every device. Version 0.9.10 plays only with 0.9.10.
 
 ### My connection dropped during an online game
 

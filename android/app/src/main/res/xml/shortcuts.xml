@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A long press on the app's icon: pick other game files, or an HD
+     texture pack (DiscActivity). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="change_disc"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/change_disc_short"
+        android:shortcutLongLabel="@string/change_disc_long">
+        <intent
+            android:action="org.legacyunbound.game.CHANGE_DISC"
+            android:targetPackage="org.legacyunbound.game"
+            android:targetClass="org.legacyunbound.game.DiscActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="import_hd"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/import_hd_short"
+        android:shortcutLongLabel="@string/import_hd_long">
+        <intent
+            android:action="org.legacyunbound.game.IMPORT_HD"
+            android:targetPackage="org.legacyunbound.game"
+            android:targetClass="org.legacyunbound.game.DiscActivity" />
+    </shortcut>
+</shortcuts>

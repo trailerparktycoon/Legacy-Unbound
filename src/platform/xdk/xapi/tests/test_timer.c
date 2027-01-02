@@ -139,6 +139,11 @@ static void long_uptime(void)
 
         for (int s = -2; s <= 2; s++)
             CHECK_EQ(gdl_ticks_us(at + (uint64_t)(s + 1) * f, f) - gdl_ticks_us(at + (uint64_t)s * f, f), 1000000);
+        /* The short way below that point gives what the long way does. */
+        for (uint64_t t = at - 3; t <= at + 3; t++)
+            CHECK_EQ(gdl_ticks_us(t, f), t / f * 1000000u + t % f * 1000000u / f);
+        for (uint64_t t = 0; t < at - at / 1000; t += at / 1000 + 7)
+            CHECK_EQ(gdl_ticks_us(t, f), t / f * 1000000u + t % f * 1000000u / f);
         CHECK_EQ(gdl_ticks_us(f * 86400u * 365u + f / 4, f), 86400ull * 365u * 1000000u + 250000u);
     }
 }

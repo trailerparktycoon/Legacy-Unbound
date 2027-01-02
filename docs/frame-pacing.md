@@ -112,6 +112,21 @@ textures' contents comes back. Solid is what the game draws before its sorted
 see-through things (`gdl_draw_through`): it leaves blending on for both. Nothing does when the camera jumps or the screen
 changes. `GDL_INTERP_EDGE=0` turns this off.
 
+A fire, a burst or a trail is made of blots of light, and the game leaves out
+each one that is off the screen by itself (`DrawPsysSub`): of a fire bowl that
+had swept to the edge only the flame's tip was left half way. The game goes
+over every blot that lives, so one that was told of (`gdl_owner_particle`) and
+then not drawn is known to the renderer too, by the number it has from birth.
+The older frame's own draw of it is drawn once more, in its turn among the
+newer frame's blots, 256 a picture at most (the first ones in the game's order;
+any more are left out). It must be off the newer frame's
+screen and on the in-between one's: one the game left out for being too near,
+too far or too small stays out, and so does one that died or whose fire was
+put out, as the game doesn't tell of those. Where it drifted since isn't
+known, so it is where it was, seen by the half-way camera. None comes back in
+a picture where the level's own pieces reach their limit of 64, or a flame
+could be there without its torch.
+
 What nobody owns, or is drawn more than once, still works: draws of one object
 in a frame are taken in turn, and the rest pair as below.
 

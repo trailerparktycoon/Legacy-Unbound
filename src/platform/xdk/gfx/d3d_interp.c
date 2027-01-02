@@ -349,6 +349,8 @@ void gdl_interp_record_draw(const GdlDraw *d, int same, const GdlStateView *sv)
     r->own = 0;
     if (d->njoints && owners_on()) {
         memcpy(f->joint.a + f->joint.n, d->joints, (size_t)d->njoints * sizeof(GdlJoint));
+        for (i = 0; i < d->njoints; i++)
+            f->joint.a[f->joint.n + (size_t)i].before = f->draw.n;
         f->joint.n += (size_t)d->njoints;
     }
     if (d->owner && owners_on()) {
@@ -1264,11 +1266,31 @@ static int pages(const Frame *older, int x, const Frame *newer, int y, const flo
  * Only what the game tells of (gdl_draw_left): an object that is there still
  * and only outside the view. What died, was picked up or hidden isn't told of
  * and stays gone. And only what stood still, solid and writing depth, so that
- * the order it is drawn in doesn't matter. */
+ * the order it is drawn in doesn't matter.
+ *
+ * And a particle. A fire is some twenty blots of light, and the game leaves
+ * out each that is off the screen: of a fire the camera swept to the edge
+ * only the tip was left half way. The game goes over all that live and tells
+ * of each (gdl_draw_particle), also of one it then doesn't draw, by a number
+ * that is its own from birth; what died, or whose fire was put out, isn't
+ * told of. One the older frame drew is drawn again in its turn among the
+ * others, when it is off the newer frame's screen: one left out for another
+ * reason stays out. Where it went since isn't known (half a tick's way), so
+ * it is where it was. And none where the view left more of the level behind
+ * than is drawn again (D4's stairs took all of it, and two flames were there
+ * without their torches). */
 #define LEFT_MOST 64
+#define BLOTS_MOST 256
+#define GAME_BLOTS 0x800 /* DrawPsysSub draws no more in a frame */
 
 static int left[LEFT_MOST], nleft; /* draws of the older frame */
 static float left_at[3][4];        /* from where they were seen to half way */
+static struct {
+    int draw;        /* of the older frame */
+    uint64_t before; /* which of the newer's it goes before */
+    float at[3][4];
+} blot[BLOTS_MOST]; /* in the newer frame's order */
+static int nblots;
 static uint32_t left_u;            /* the newer frame's uniforms for what stands in the world */
 
 /* The sides of the screen p is past. */
@@ -1291,12 +1313,23 @@ static int covers(const DWORD *rs)
             (rs[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA && rs[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA));
 }
 
+/* Whether the older frame's draw a still looks as it did: a texture that
+ * holds another picture by now would show that one. */
+static int looks_same(const Frame *older, const IDraw *a)
+{
+    uint64_t state[3];
+
+    state[0] = hash_bytes(&older->key.a[a->key], sizeof(GdlShaderKey), 0xCBF29CE484222325ull);
+    state[1] = hash_bytes(older->rs.a + a->rs, D3DRS_MAX * sizeof(DWORD), 0xCBF29CE484222325ull);
+    state[2] = hash_bytes(older->ts.a + a->ts, GDL_MAX_STAGES * D3DTSS_MAX * sizeof(DWORD), 0xCBF29CE484222325ull);
+    return a->sig && mesh_of(older, a, state) == a->mesh;
+}
+
 /* Whether the older frame's draw a can be drawn once more, as it was, and
  * is on the screen half way. */
 static int left_fits(const Frame *older, const IDraw *a, const Frame *newer, const float *was_mvp)
 {
     const DWORD *rs = older->rs.a + a->rs;
-    uint64_t state[3];
     unsigned out = 31;
     int i;
 
@@ -1312,13 +1345,73 @@ static int left_fits(const Frame *older, const IDraw *a, const Frame *newer, con
                                                               a->layout.pos_off), p);
         out &= past(newer->u.a[left_u].mvp, p);
     }
-    if (out)
-        return 0;
-    /* A texture that holds another picture by now would show that one. */
-    state[0] = hash_bytes(&older->key.a[a->key], sizeof(GdlShaderKey), 0xCBF29CE484222325ull);
-    state[1] = hash_bytes(rs, D3DRS_MAX * sizeof(DWORD), 0xCBF29CE484222325ull);
-    state[2] = hash_bytes(older->ts.a + a->ts, GDL_MAX_STAGES * D3DTSS_MAX * sizeof(DWORD), 0xCBF29CE484222325ull);
-    return mesh_of(older, a, state) == a->mesh;
+    return !out && looks_same(older, a);
+}
+
+/* The sides of the screen that corners of the particle a are past, and in
+ * *all those that every one is, when what to moves its middle by is known:
+ * it always faces the camera. 0xFFFF: too near, too far or too small to be
+ * drawn there at all. */
+static unsigned blot_past(const Frame *f, const IDraw *a, const float *m, const float to[3][4], unsigned *all)
+{
+    float c[3], lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+    unsigned some = 0;
+    int i, k;
+
+    place_point(to, a->c, c);
+    *all = 31;
+    for (i = 0; i < a->nverts; i++) {
+        const float *v = (const float *)(f->v.a + a->voff + (size_t)i * (size_t)a->layout.stride + a->layout.pos_off);
+        float p[3], z, w, s[2];
+        unsigned side;
+        for (k = 0; k < 3; k++)
+            p[k] = v[k] + c[k] - a->c[k];
+        side = past(m, p);
+        z = m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14];
+        w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+        if ((side & 1) || z <= 0.0f || z >= w)
+            return 0xFFFF;
+        some |= side;
+        *all &= side;
+        s[0] = (m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]) / w;
+        s[1] = (m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / w;
+        for (k = 0; k < 2; k++)
+            lo[k] = SDL_min(lo[k], s[k]), hi[k] = SDL_max(hi[k], s[k]);
+    }
+    /* A dot of the game's 640x480. */
+    return hi[0] - lo[0] < 2.0f / 640.0f || hi[1] - lo[1] < 2.0f / 480.0f ? 0xFFFFu : some;
+}
+
+/* The older frame's object o, a particle that lives on but that the newer
+ * one didn't draw: kept for the picture when that was for being off its
+ * screen and it is on the in-between one's. step: from where things were
+ * seen to where the newer frame sees them. */
+static void leave_blot(const Frame *older, const Frame *newer, int o, const GdlJoint *j, const float step[3][4],
+                       const float *was_mvp)
+{
+    const IDraw *a = &older->draw.a[own_first[0][o]];
+    const float *m = older->u.a[a->u].mvp;
+    unsigned all, side;
+    float c[3];
+    int k;
+
+    if (nblots == BLOTS_MOST || own_count[0][o] != 1 || a->own != (uint32_t)o + 1 || a->layout.rhw ||
+        !older->rs.a[a->rs + D3DRS_ZENABLE]) /* never through a wall */
+        return;
+    if (memcmp(was_mvp, newer->u.a[left_u].mvp, sizeof(newer->u.a[0].mvp)) != 0)
+        return; /* the lens changed, and how it would be seen now isn't known */
+    side = blot_past(older, a, m, step, &all);
+    if (!side || side == 0xFFFF)
+        return;
+    side = blot_past(older, a, m, (const float(*)[4])left_at, &all);
+    if (side == 0xFFFF || all || !looks_same(older, a))
+        return;
+    place_point((const float(*)[4])left_at, a->c, c);
+    memset(blot[nblots].at, 0, sizeof(blot[0].at));
+    for (k = 0; k < 3; k++)
+        blot[nblots].at[k][k] = 1.0f, blot[nblots].at[k][3] = c[k] - a->c[k];
+    blot[nblots].draw = own_first[0][o];
+    blot[nblots++].before = j->before;
 }
 
 /* After places, whose slots these are: next has the older frame's next entry
@@ -1327,8 +1420,9 @@ static void leave(const Frame *older, const Frame *newer, const int *next, const
 {
     static int on = -1;
     double cn[3][4], co[3][4], ch[3][4], inv[3][4], x[3][4];
-    size_t i;
-    int o, k;
+    float step[3][4];
+    size_t i, blots = 0;
+    int o, k, told = 0;
 
     if (on < 0) /* GDL_INTERP_EDGE=0: off, to compare */
         on = !getenv("GDL_INTERP_EDGE") || atoi(getenv("GDL_INTERP_EDGE")) != 0;
@@ -1341,7 +1435,11 @@ static void leave(const Frame *older, const Frame *newer, const int *next, const
     aff_lerp(ch, co, cn, t);
     aff_mul(x, ch, inv);
     mat_store(left_at, x);
+    aff_mul(x, cn, inv);
+    mat_store(step, x);
     left_u = is->u;
+    for (i = 0; i < newer->own.n; i++)
+        blots += newer->own.a[i].o.model == GDL_PARTICLE;
     for (i = 0; i < newer->joint.n; i++) {
         const GdlJoint *j = &newer->joint.a[i];
         const OSlot *s;
@@ -1350,6 +1448,13 @@ static void leave(const Frame *older, const Frame *newer, const int *next, const
         s = oslot(j->id, 0);
         if (s->newer >= 0) /* drawn after all, in another view */
             continue;
+        if (j->left == GDL_PARTICLE) {
+            o = s->older;
+            if (o >= 0 && next[o] < 0 && older->own.a[o].o.model == GDL_PARTICLE && blots <= GAME_BLOTS)
+                leave_blot(older, newer, o, j, (const float(*)[4])step, older->u.a[was->u].mvp);
+            continue;
+        }
+        told++;
         for (o = s->older; o >= 0; o = next[o]) {
             const IOwner *a = &older->own.a[o];
             if (a->moved > 0 || a->o.through || GDL_LOOSE(a->o.model) || a->o.model != j->left ||
@@ -1363,6 +1468,8 @@ static void leave(const Frame *older, const Frame *newer, const int *next, const
             }
         }
     }
+    if (nleft == LEFT_MOST || told >= LEFT_MOST) /* the game tells of no more either */
+        nblots = 0;
 }
 
 /* Every object's in-between place, t of the way. */
@@ -1375,7 +1482,7 @@ static void places(const Frame *older, Frame *newer, float t)
     static int *link; /* the older frame's next entry for the same object */
     static size_t link_cap;
 
-    places_ok = flats_ok = places_cut = nleft = 0;
+    places_ok = flats_ok = places_cut = nleft = nblots = 0;
     if (!newer->own.n)
         return;
     while (need < (older->own.n + newer->own.n + older->joint.n + newer->joint.n) * 2 + 4)
@@ -2906,56 +3013,63 @@ static size_t know(Frame *older, Frame *newer)
     return n;
 }
 
-/* Draws what the view left behind that belongs in the viewport vp. */
-static void draw_left(const Frame *older, const Frame *newer, const D3DVIEWPORT8 *vp)
+/* Draws the older frame's draw a once more, put there by at and seen with
+ * mvp, if it belongs in the viewport vp. */
+static void draw_again(const Frame *older, const IDraw *a, const float at[3][4], const float *mvp,
+                       const D3DVIEWPORT8 *vp)
 {
     static uint8_t *buf;
     static size_t cap;
-    int k, i;
+    GdlTexture *tex[GDL_MAX_STAGES];
+    GdlPalette *pal[GDL_MAX_STAGES];
+    DWORD rs[D3DRS_MAX];
+    GdlUniforms u = older->u.a[a->u];
+    GdlStateView sv;
+    GdlDraw d;
+    int i;
 
-    for (k = 0; k < nleft; k++) {
-        const IDraw *a = &older->draw.a[left[k]];
-        GdlTexture *tex[GDL_MAX_STAGES];
-        GdlPalette *pal[GDL_MAX_STAGES];
-        DWORD rs[D3DRS_MAX];
-        GdlUniforms u = older->u.a[a->u];
-        GdlStateView sv;
-        GdlDraw d;
-
-        if (memcmp(&older->vp.a[a->vp], vp, sizeof(*vp)) != 0 || !grow((void **)&buf, &cap, a->vbytes, 1))
-            continue;
-        memcpy(buf, older->v.a + a->voff, a->vbytes);
-        for (i = 0; i < a->nverts; i++) {
-            float *p = (float *)(buf + (size_t)i * (size_t)a->layout.stride + a->layout.pos_off);
-            place_point((const float(*)[4])left_at, p, p);
-        }
-        memcpy(u.mvp, newer->u.a[left_u].mvp, sizeof(u.mvp));
-        memcpy(rs, older->rs.a + a->rs, sizeof(rs));
-        rs[D3DRS_CULLMODE] = a->cull;
-        memcpy(tex, a->tex, sizeof(tex));
-        memcpy(pal, a->pal, sizeof(pal));
-        sv.rs = rs;
-        sv.ts = older->ts.a + a->ts;
-        sv.tex = tex;
-        sv.pal = pal;
-        sv.vp = vp;
-        memset(&d, 0, sizeof(d));
-        d.key = &older->key.a[a->key];
-        d.layout = &a->layout;
-        d.u = &u;
-        d.vertices = buf;
-        d.vertex_bytes = a->vbytes;
-        d.gl_mode = a->gl_mode;
-        if (a->nidx) {
-            d.indices = older->idx.a + a->ioff;
-            d.nindices = a->nidx;
-        } else {
-            d.count = a->count;
-        }
-        gdl_glb_draw_in(&d, &sv);
-        stats.draws++;
-        stats.left++;
+    if (memcmp(&older->vp.a[a->vp], vp, sizeof(*vp)) != 0 || !grow((void **)&buf, &cap, a->vbytes, 1))
+        return;
+    memcpy(buf, older->v.a + a->voff, a->vbytes);
+    for (i = 0; i < a->nverts; i++) {
+        float *p = (float *)(buf + (size_t)i * (size_t)a->layout.stride + a->layout.pos_off);
+        place_point(at, p, p);
     }
+    memcpy(u.mvp, mvp, sizeof(u.mvp));
+    memcpy(rs, older->rs.a + a->rs, sizeof(rs));
+    rs[D3DRS_CULLMODE] = a->cull;
+    memcpy(tex, a->tex, sizeof(tex));
+    memcpy(pal, a->pal, sizeof(pal));
+    sv.rs = rs;
+    sv.ts = older->ts.a + a->ts;
+    sv.tex = tex;
+    sv.pal = pal;
+    sv.vp = vp;
+    memset(&d, 0, sizeof(d));
+    d.key = &older->key.a[a->key];
+    d.layout = &a->layout;
+    d.u = &u;
+    d.vertices = buf;
+    d.vertex_bytes = a->vbytes;
+    d.gl_mode = a->gl_mode;
+    if (a->nidx) {
+        d.indices = older->idx.a + a->ioff;
+        d.nindices = a->nidx;
+    } else {
+        d.count = a->count;
+    }
+    gdl_glb_draw_in(&d, &sv);
+    stats.draws++;
+    stats.left++;
+}
+
+/* Draws what the view left behind that belongs in the viewport vp. */
+static void draw_left(const Frame *older, const Frame *newer, const D3DVIEWPORT8 *vp)
+{
+    int k;
+
+    for (k = 0; k < nleft; k++)
+        draw_again(older, &older->draw.a[left[k]], (const float(*)[4])left_at, newer->u.a[left_u].mvp, vp);
 }
 
 /* Whether b is a solid piece of the world. */
@@ -2986,6 +3100,7 @@ static int render_between(float t, const D3DVIEWPORT8 *now_vp)
     size_t i, paired;
     uint64_t left_before;
     int s, helper, left_now = 0; /* 1: the world's solid pieces are being drawn */
+    int next_blot = 0;
 
     if (!newer->draw.n || older->bad || newer->bad)
         return 0;
@@ -3086,6 +3201,11 @@ static int render_between(float t, const D3DVIEWPORT8 *now_vp)
             vp = want;
             st_vp = newer->vp.a[vp];
             gdl_glb_viewport(&st_vp);
+        }
+        for (; c->type == CMD_DRAW && next_blot < nblots && blot[next_blot].before <= c->i; next_blot++) {
+            const IDraw *b = &older->draw.a[blot[next_blot].draw];
+            draw_again(older, b, (const float(*)[4])blot[next_blot].at, older->u.a[b->u].mvp, &st_vp);
+            prev = NULL;
         }
         if (c->type == CMD_CLEAR) {
             const IClear *k = &newer->clear.a[c->i];

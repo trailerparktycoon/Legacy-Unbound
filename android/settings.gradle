@@ -1,0 +1,18 @@
+// Android (docs/android.md): the APK around libmain.so, built by the
+// repository's own CMakeLists.txt.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "LegacyUnbound"
+include ":app"

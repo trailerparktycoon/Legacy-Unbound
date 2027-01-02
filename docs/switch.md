@@ -305,6 +305,14 @@ The same can happen in any level where the player's own settings are too heavy, 
 as a higher resolution. It then lasts until the next level too, even if the player
 lowers the resolution in between.
 
+**LAN and online games** keep their pace by the clock, 34 ms a frame, not by the vblanks.
+A scene that just fits the GPU then loses whole refreshes waiting for one of the
+window's three pictures, and slows every console. So a Switch that is 12 ms or more
+behind, with the game waiting for its own render thread, leaves out the next picture in
+between, never two in a row, until it has caught up. Waiting for another console, the
+network or a load doesn't count. The log says how many of the last 600 frames that was,
+and `GDL_NET_LATE=0` leaves it out (`=1` turns it on elsewhere).
+
 A late frame never moves the next one, so the timing can't drift. On a Switch
 OLED, handheld, A1 and D3 hold 33.33 ms a frame, with the worst at 33.55 ms.
 

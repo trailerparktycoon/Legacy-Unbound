@@ -212,6 +212,7 @@ typedef struct Peer {
      * (ms, -1 not known); mesh_heard once one came. */
     int mesh_ms[PORTS];
     int mesh_heard;
+    int knows;             /* its last T_INPUT's NETW_KNOWS_*: 0 none came yet, -1 an older build's */
     /* Joined mid-game (below, "Joining mid-game"): its first frame (0 for
      * a player from the start), and 1 until its first pads say it heard
      * when. */
@@ -245,6 +246,8 @@ static struct {
     uint32_t vote_ft[4];      /* ... and its last final frame then */
     int handoff_to;           /* the host's HANDOFF heard: the port it hands its place to, + 1 (0 none) */
     int answered;             /* this console answered cand's claim with its last final frame */
+    unsigned alone;           /* the old host (a bit) this console goes on without, alone: it may play on too */
+    unsigned handed;          /* the new host: the old one (a bit), when that one gave its place up and plays on */
 } mig = {0, 0, 0, 0, {0}, -1};
 /* Best connection hosts (below, "Host migration"): the host's handover in
  * progress (to: the port, ft: the last frame it merges, acked: each port's
@@ -751,6 +754,9 @@ enum { S_CREATE = 1, S_ROOM, S_JOIN, S_PEER, S_ERROR, S_KEEPALIVE, S_LEAVE, S_ST
  * the request really came from here (docs/online.md). */
 static uint64_t server_cookie;
 static int keep_echo; /* the server echoed a keepalive (rejoin_restore) */
+static uint64_t keep_echo_us; /* ... when, the last time */
+static uint64_t keep_run_us;  /* ... and since when no answer was late (KEEP_RUN_US) */
+#define KEEP_RUN_US 7000000u
 /* This console's round trip to the server, which the host tells it in its
  * settings and keepalives for Find a game's estimates: the least of the
  * last SRV_RTT_N answers (a CREATE's, a keepalive's in the lobby), as an
@@ -802,6 +808,8 @@ typedef struct Link {
     uint64_t intro_us;           /* the server's last INTRO for it (reconnect) */
     uint64_t reintro_us;         /* this side's last REINTRO while it was lost */
     uint64_t other_us;           /* the last answer to a punch from an address the server didn't give */
+    uint64_t direct_us;          /* heard last over the direct path */
+    uint64_t half_us;            /* punch_half's last punch */
 } Link;
 static Link links[PORTS];  /* by the other side's port: the host's 1-3, a joiner's 0 */
 static int relay_only;     /* GDL_NET_RELAY_ONLY=1: never try a direct path (tests) */
@@ -809,6 +817,7 @@ static int drop_punch;     /* GDL_NET_DROP_PUNCH=1: ignore every punch (tests: t
 static int fake_addrs;     /* GDL_NET_FAKE_ADDRS=1: the server's addresses for the others replaced by
                             * ones that lead nowhere, so only a punch from elsewhere can make a path (tests) */
 #define PUNCH_OTHER_US 1000000u /* answers to a punch from an address the server didn't give: one a second a link */
+#define PUNCH_HALF_US 250000u   /* ... and punches to one that only hears (punch_half) */
 
 /* The relay's packet rate (server/relay.go, Config.PacketsPerSec: 200 a
  * second from each member, past a burst of 400, dropped unanswered). In a
@@ -986,6 +995,11 @@ static void send_raw(const struct sockaddr_in *to, const void *data, size_t n)
 static void online_control(const unsigned char *p, size_t n);
 static int punch_from_peer(const struct sockaddr_in *from);
 static void punch_got(int k, const NetHeader *h, const struct sockaddr_in *from);
+static int same_addr(const struct sockaddr_in *a, const struct sockaddr_in *b);
+static int mesh_in(int k);
+static void punch_half(int k, const NetHeader *h, const struct sockaddr_in *from);
+static void old_host_straight(unsigned port, const struct sockaddr_in *from);
+static void new_console_at(int k);
 
 static void send_to(const struct sockaddr_in *to, const Buf *o)
 {
@@ -1085,10 +1099,15 @@ static int recv_one(Buf *in, NetHeader *h, struct sockaddr_in *from, uint64_t us
                  * or with another adapter reports an address the others
                  * can't reach, and sends from the one they can). A peer
                  * is known by its port and key, not its address. */
-                if (netw_parse(in, raw, (size_t)n, h) == 1 && (h->type == T_PUNCH || h->type == T_PUNCH_ACK) &&
-                    room_key && h->key == room_key && h->peer < PORTS && links[h->peer].known &&
-                    h->peer != room_peer)
-                    punch_got((int)h->peer, h, from);
+                if (netw_parse(in, raw, (size_t)n, h) == 1 && room_key && h->key == room_key && h->peer < PORTS &&
+                    links[h->peer].known && h->peer != room_peer) {
+                    if (h->type == T_PUNCH || h->type == T_PUNCH_ACK)
+                        punch_got((int)h->peer, h, from);
+                    else if (mode == 1 && term && h->type == T_MERGED)
+                        old_host_straight(h->peer, from);
+                    else
+                        punch_half((int)h->peer, h, from);
+                }
                 return -2;
             }
             if (netw_parse(in, raw, (size_t)n, h) != 1)
@@ -1103,6 +1122,8 @@ static int recv_one(Buf *in, NetHeader *h, struct sockaddr_in *from, uint64_t us
                 punch_got(k, h, from);
                 return -2;
             }
+            if (links[k].path == GDL_NET_PATH_DIRECT && same_addr(from, &links[k].direct))
+                links[k].direct_us = now_us();
             stand_in(from, (unsigned)k);
             return 1;
         }
@@ -1430,6 +1451,11 @@ static void got_intro(int k, const unsigned char *b)
     read_addr(b + 6, &loc);
     if (!addr_ok(&pub) && !addr_ok(&loc))
         return;
+    /* Another console with the room's key had the server move this place to
+     * it (the one that had the place before, woken): the player heard here
+     * straight all along stays where it is. */
+    if (l->path == GDL_NET_PATH_DIRECT && t - l->direct_us < LOST_US / 2 && !same_addr(&pub, &l->pub))
+        return;
     l->intro_us = t;
     l->pub = pub;
     l->loc = loc;
@@ -1505,6 +1531,8 @@ static void online_control(const unsigned char *p, size_t n)
                 memset(&links[k], 0, sizeof(links[k]));
                 say("%s: a new console at its place; finding a path to it afresh", link_name(k));
             }
+            if (!(peers[k].used && !peers[k].dropped))
+                new_console_at(k);
             got_addrs(k, p + 3);
         }
         return;
@@ -1519,6 +1547,9 @@ static void online_control(const unsigned char *p, size_t n)
         return;
     case S_KEEPALIVE:
         keep_echo = 1;
+        if (!keep_run_us || now_us() - keep_echo_us > KEEP_RUN_US)
+            keep_run_us = now_us();
+        keep_echo_us = now_us();
         /* In the lobby only: in a game the answer waits for the frame. */
         if (keep_sent_us && !room_in_game)
             srv_rtt_sample(now_us() - keep_sent_us);
@@ -1688,9 +1719,56 @@ static void punch_got(int k, const NetHeader *h, const struct sockaddr_in *from)
     if (l->path == GDL_NET_PATH_DIRECT)
         return;
     l->direct = *from;
+    l->direct_us = now_us();
     l->path = GDL_NET_PATH_DIRECT;
     say("%s: a direct path (to its %s address)", link_name(k),
         other ? "other" : addr_ok(&l->loc) && same_addr(from, &l->loc) ? "local" : "public");
+}
+
+/* The host, having taken the place over: merged pads straight from an address
+ * of nobody's. The old host slept, and its place has another player by now.
+ * Told it was replaced, once a second, before it asks the server for its
+ * place again. */
+static void old_host_straight(unsigned port, const struct sockaddr_in *from)
+{
+    static uint64_t last;
+    Buf o;
+
+    /* One that handed the game over says its last frames until it hears this
+     * console, and plays on. */
+    if (((mig.handed >> port) & 1) || now_us() - last < 1000000u)
+        return;
+    last = now_us();
+    header(&o, T_BYE);
+    p8(&o, NETW_BYE_DROPPED);
+    net_send(from, o.b, o.n);
+}
+
+/* A joiner: the console at place k sends its game's packets straight here,
+ * from an address this one doesn't know. Its punch was answered, but this
+ * side's own, sent once with that answer, was lost (a player in a place
+ * another one had, whose addresses only the host was given); or the path
+ * here is still that of the player before. Punched again every 250 ms:
+ * without the answer nothing it says straight is heard, its vote for a new
+ * host neither. Only a player in the game, saying what joiners say to each
+ * other (the old host, woken, sends merged pads), and never in place of a
+ * path that is in use. */
+static void punch_half(int k, const NetHeader *h, const struct sockaddr_in *from)
+{
+    Link *l = &links[k];
+    uint64_t t = now_us();
+
+    if (drop_punch || relay_only || mode != 2 || (l->half_us && t - l->half_us < PUNCH_HALF_US))
+        return;
+    if (k != (int)host_port && (!mesh_in(k) || (h->type != T_PEERPADS && h->type != T_MIGRATE)))
+        return;
+    if (l->path == GDL_NET_PATH_DIRECT) {
+        if (t - l->direct_us < LOST_US)
+            return;
+        l->path = GDL_NET_PATH_RELAYED;
+    }
+    l->half_us = t;
+    punch_send(T_PUNCH, from);
 }
 
 /* Online, link k is lost (nothing heard for LOST_US): this side goes on
@@ -1768,8 +1846,6 @@ static void wake_check(void)
         }
     }
 }
-
-static int mesh_in(int k);
 
 /* Every pass of the lobby and frame loops: punches while a link tries,
  * the fallback after PUNCH_FOR_US, and (the host) asking the server again
@@ -2788,7 +2864,7 @@ static void mesh_send(int k)
 /* Each frame (join_frame), with this console's pads: to every other joiner. */
 static void mesh_send_all(void)
 {
-    for (int k = 1; k < PORTS; k++)
+    for (int k = 0; k < PORTS; k++)
         mesh_send(k);
 }
 
@@ -2948,7 +3024,7 @@ static void mesh_say_one(int k)
  * was said then (late_seat_out). */
 static void mesh_say(void)
 {
-    for (int k = 1; k < PORTS; k++)
+    for (int k = 0; k < PORTS; k++)
         mesh_say_one(k);
 }
 
@@ -3391,7 +3467,8 @@ static void host_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *f
 
     if (!online && h->key == key && h->peer < PORTS && peers[h->peer].used && !peers[h->peer].dropped &&
         same_addr(from, &out_addr[h->peer]) && !same_addr(from, &peers[h->peer].addr)) {
-        tell_dropped(from);
+        if (!((mig.alone >> h->peer) & 1))
+            tell_dropped(from);
         return;
     }
     i = peer_of(h, from);
@@ -3422,6 +3499,8 @@ static void host_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *f
     if (p->dropped) {
         if (late_packet(in, h, from))
             return;
+        if (((mig.alone >> i) & 1) && !p->join_frame)
+            return; /* the old host, having given this console up too: each has its own game now */
         if (h->type == T_BYE && in->left && in->r[0] == NETW_BYE_DROPPED)
             host_replaced(i);
         tell_dropped(&p->addr);
@@ -3494,6 +3573,7 @@ static void host_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *f
                 p->mesh_ms[k] = mesh_ms_read(g16(in));
             p->mesh_heard = !in->bad;
         }
+        p->knows = in->left >= 6 && in->r[5] ? in->r[5] : -1;
         if (in->left >= 5) {
             unsigned done = g8(in);
             uint32_t after = g32(in);
@@ -4009,6 +4089,7 @@ static void join_send(void)
     /* Resyncing: the last ask done, and its last hash frame sent before. */
     p8(&o, rs_done);
     p32(&o, rs_done_after);
+    p8(&o, NETW_KNOWS_FIRST_SEAT);
     send_to(&host_addr, &o);
 }
 
@@ -4288,6 +4369,8 @@ static void seat_recv_new_host(void);
 #define MIG_ACK_WAIT_US 2000000u  /* a joiner that doesn't answer the claim in this long is out from S */
 #define MIG_TELL_US 120000000u    /* the new host tells the old one it was replaced, this long */
 #define MIG_SAY_US 4000000u
+#define MIG_ALONE_US 500000u      /* one player left: it goes on alone this long before the timeout */
+#define MIG_SERVER_US 5500000u    /* ... online only once the server has answered this long (asked every 3 s) */
 
 static int mig_possible(void)
 {
@@ -4403,6 +4486,21 @@ static void mig_start(const char *why)
 
 static void promote_begin(void);
 
+/* The silent host had one other player, this console. Nobody is left to
+ * agree with, so it waits as long as the session would have lasted anyway:
+ * the host may come back until then. Then it goes on alone. Online only
+ * once the server has answered it for a while: else the lost link is this console's own,
+ * and the host still has the game. The server moves the room here
+ * (S_PROMOTE), so a host that was only cut off ends when it is back. On a
+ * LAN nothing says whose link it was, and each goes on alone. */
+static int mig_alone(unsigned left, uint64_t t)
+{
+    return mig.silent && left == 1u << local_port && t - host_heard_us + MIG_ALONE_US > timeout_us &&
+           (!online || (room_state == 1 && srv_ver >= 2 && t - keep_echo_us < KEEP_RUN_US && keep_run_us &&
+                        keep_echo_us - keep_run_us >= MIG_SERVER_US &&
+                        keep_echo_us >= host_heard_us + MIG_SERVER_US));
+}
+
 /* This console is the host from S = the frame after its last final one. */
 static void mig_become_host(int planned)
 {
@@ -4430,6 +4528,7 @@ static void mig_become_host(int planned)
             p->addr = mates[i].addr;
         if (i == (int)old)
             p->addr = host_addr; /* the old host's own (a LAN: as this console reached it) */
+        out_addr[i] = p->addr;
         if (planned)
             continue; /* everyone plays on, the old host too */
         if (i == (int)old || !answered) {
@@ -4440,11 +4539,15 @@ static void mig_become_host(int planned)
                 say("player %d didn't answer the claim: out from frame %u too", i + 1, (unsigned)s);
         }
     }
+    mig.handed = planned ? 1u << old : 0;
     if (!planned) {
         mig.old_addr = host_addr;
         if (online)
             stand_in(&mig.old_addr, old);
-        mig.old_until_us = t + MIG_TELL_US;
+        mig.alone = mig.silent && (in & ~(1u << old)) == 1u << local_port ? 1u << old : 0;
+        /* Gone on alone: the server tells the old host online, and on a LAN
+         * its game goes on too. */
+        mig.old_until_us = mig.alone ? 0 : t + MIG_TELL_US;
         mig.old_told_us = 0;
     }
     for (int f = 0; f < RING; f++)
@@ -4533,6 +4636,8 @@ static void mig_tick(void)
     }
     if (!mig.on)
         return;
+    if (mig.silent)
+        online_keepalive(1); /* whether the server still hears this console (mig_alone) */
     /* A console that only just joined: the others may not have its first
      * frame, and then choose without it. */
     if (only_just_in() && t - mig.since_us > AGAIN_MIG_US && again_can(mig.silent ? 2 : 1))
@@ -4600,7 +4705,7 @@ static void mig_tick(void)
              * one-to-one split never makes two hosts. */
             unsigned all_mask = left | (mig.silent ? 1u << host_port : 0u);
             unsigned have = bits4(mig.acked & left), all = bits4(all_mask), low = all_mask & (0u - all_mask);
-            if (have * 2 < all || (have * 2 == all && !(mig.acked & low))) {
+            if ((have * 2 < all || (have * 2 == all && !(mig.acked & low))) && !mig_alone(left, t)) {
                 if (!mig.small_said) {
                     say("only %u of the %u players%s answered: not enough to go on as the host", have, all,
                         mig.silent ? " (the silent host counted)" : " left");
@@ -4771,6 +4876,10 @@ static void host_replaced(int i)
             i + 1);
     else
         say("the server moved the room's host to another console; the session is over here");
+    /* No LEAVE: another player may have this place by now, and the server,
+     * which last heard the place from here, would take that one out. Its
+     * next keepalive moves the place back to it. */
+    room_state = 0;
     stats_end();
     say_sizes();
     active = 0;
@@ -5311,6 +5420,14 @@ static void join_notice(uint64_t waited, const char *who)
     if (host_lost)
         snprintf(line, sizeof(line), "The connection was lost; the game ends after %u s.",
                  (unsigned)(timeout_us / 1000000u));
+    if (mig.on && mig.silent && mig_left() == 1u << local_port) {
+        /* Nobody to choose from: the host may still come back (mig_alone). */
+        if (!online || now_us() - keep_echo_us < KEEP_RUN_US)
+            snprintf(line, sizeof(line), "The connection was lost; it drops out after %u s.",
+                     (unsigned)(timeout_us / 1000000u));
+        notice(waited, "Waiting for the host", line);
+        return;
+    }
     if (mig.on)
         snprintf(line, sizeof(line), "Choosing a new host among the players left.");
     notice(waited, mig.on ? "The host left" : shown, line);
@@ -5658,7 +5775,7 @@ static int copy_wanted(int port, uint32_t frame)
 
     if (!copy_on || !gdl_net_image || !gdl_net_image_put || !gdl_net_image_hash || !gdl_net_image_digest ||
         !gdl_net_image_delta || !gdl_net_image_apply || gdl_net_rollback_window <= 0 ||
-        port < 1 || port >= PORTS || cu.on || mig.on || hand.on)
+        port < 0 || port == (int)host_port || port >= PORTS || cu.on || mig.on || hand.on)
         return 0;
     p = &peers[port];
     if (cp.open) {
@@ -6597,6 +6714,25 @@ static int host_ready_all(void)
  * ROSTER_EVERY_US the same to each joiner. */
 static uint64_t roster_last_us;
 
+/* T_ROSTER: port i's two addresses. A LAN: where the host hears it from.
+ * Online: its public and local ones as the server gave them (S_JOINED), for
+ * the joiners' punch to each other. */
+static void roster_addrs(Buf *o, int i)
+{
+    struct sockaddr_in none;
+    const struct sockaddr_in *pub = &none, *loc = &none;
+
+    memset(&none, 0, sizeof(none));
+    if (peers[i].used && !online) {
+        pub = &peers[i].addr;
+    } else if (peers[i].used && links[i].known) {
+        pub = &links[i].pub;
+        loc = &links[i].loc;
+    }
+    put_addr(o, pub);
+    put_addr(o, loc);
+}
+
 static void host_roster(void)
 {
     uint64_t t = now_us();
@@ -6621,6 +6757,9 @@ static void host_roster(void)
         if (!online)
             lobby.path[i] = GDL_NET_PATH_LAN;
     }
+    /* After a takeover port 0 may be a joiner's (late_seat_open). */
+    if (host_port && peers[0].used)
+        lobby.in_mask |= 1u;
     lobby.all_ready = host_ready_all();
     if (t - roster_last_us < ROSTER_EVERY_US)
         return;
@@ -6635,29 +6774,17 @@ static void host_roster(void)
     }
     p8(&o, (unsigned)lobby.rollback);
     room_put(&o);
-    for (int i = 1; i < PORTS; i++) {
-        /* A LAN: where the host hears it from. Online: its public and
-         * local addresses as the server gave them (S_JOINED), for the
-         * joiners' punch to each other. */
-        struct sockaddr_in none;
-        const struct sockaddr_in *pub = &none, *loc = &none;
-        memset(&none, 0, sizeof(none));
-        if (peers[i].used && !online)
-            pub = &peers[i].addr;
-        else if (peers[i].used && links[i].known) {
-            pub = &links[i].pub;
-            loc = &links[i].loc;
-        }
-        put_addr(&o, pub);
-        put_addr(&o, loc);
-    }
+    for (int i = 1; i < PORTS; i++)
+        roster_addrs(&o, i);
     for (int i = 1; i < PORTS; i++)
         for (int k = 1; k < PORTS; k++) {
             int ms = lobby.mesh_ping[i][k];
             p16(&o, mesh_ms_wire(ms));
         }
-    for (int i = 1; i < PORTS; i++)
-        if (peers[i].used)
+    if (host_port)
+        roster_addrs(&o, 0);
+    for (int i = 0; i < PORTS; i++)
+        if (peers[i].used && i != (int)host_port)
             send_to(&peers[i].addr, &o);
 }
 
@@ -6720,6 +6847,34 @@ static void join_ready_tick(void)
     send_to(&host_addr, &o);
 }
 
+/* T_ROSTER: where joiner i is, for the mesh. */
+static void roster_mate(Buf *in, int i, unsigned in_mask)
+{
+    unsigned char b[12];
+    struct sockaddr_in pub, loc;
+
+    for (int j = 0; j < 12; j++)
+        b[j] = (unsigned char)g8(in);
+    read_addr(b, &pub);
+    read_addr(b + 6, &loc);
+    if (in->bad || i == local_port || ((in_mask >> i) & 1) == 0 || !mesh_on)
+        return;
+    if (!online && addr_ok(&pub) && !mates[i].known) {
+        mates[i].addr = pub;
+        mates[i].known = 1;
+        say("player %d is at %s: sending it this console's pads too", i + 1, addr_str(&pub));
+    } else if (online && !links[i].known && (addr_ok(&pub) || addr_ok(&loc))) {
+        /* Online: a punch to it as to the host (punch_tick); its
+         * pads come only over a direct path. */
+        links[i].pub = pub;
+        links[i].loc = loc;
+        links[i].known = 1;
+        links[i].path = GDL_NET_PATH_TRYING;
+        links[i].punch_from = links[i].last_punch = 0;
+        say("player %d: trying a direct path to it for the pads", i + 1);
+    }
+}
+
 /* A joiner: the host's roster. Its own link's path stays its own. */
 static void join_roster(Buf *in)
 {
@@ -6738,36 +6893,16 @@ static void join_roster(Buf *in)
     room_get(in);
     if (in->left >= NETW_ROSTER_MESH_BYTES) {
         /* The other joiners' addresses, and their round trips. */
-        for (int i = 1; i < PORTS; i++) {
-            unsigned char b[12];
-            struct sockaddr_in pub, loc;
-            for (int j = 0; j < 12; j++)
-                b[j] = (unsigned char)g8(in);
-            read_addr(b, &pub);
-            read_addr(b + 6, &loc);
-            if (in->bad || i == local_port || ((in_mask >> i) & 1) == 0 || !mesh_on)
-                continue;
-            if (!online && addr_ok(&pub) && !mates[i].known) {
-                mates[i].addr = pub;
-                mates[i].known = 1;
-                say("player %d is at %s: sending it this console's pads too", i + 1, addr_str(&pub));
-            } else if (online && !links[i].known && (addr_ok(&pub) || addr_ok(&loc))) {
-                /* Online: a punch to it as to the host (punch_tick); its
-                 * pads come only over a direct path. */
-                links[i].pub = pub;
-                links[i].loc = loc;
-                links[i].known = 1;
-                links[i].path = GDL_NET_PATH_TRYING;
-                links[i].punch_from = links[i].last_punch = 0;
-                say("player %d: trying a direct path to it for the pads", i + 1);
-            }
-        }
+        for (int i = 1; i < PORTS; i++)
+            roster_mate(in, i, in_mask);
         for (int i = 1; i < PORTS; i++)
             for (int k = 1; k < PORTS; k++) {
                 unsigned ms = g16(in);
                 if (!in->bad && i != local_port)
                     lobby.mesh_ping[i][k] = i == k ? -1 : mesh_ms_read(ms);
             }
+        if (in->left >= NETW_ROSTER_FIRST_BYTES)
+            roster_mate(in, 0, in_mask);
         mesh_lobby_row();
     }
     /* The host's lobby.rollback; a joiner that asked for rollback and hears
@@ -6845,7 +6980,7 @@ static void rejoin_drop(int i, int removed)
         server_send(S_DROP, b, sizeof(b), 32);
         return;
     }
-    if (!online && i > 0 && !removed && peers[i].addr.sin_addr.s_addr) {
+    if (!online && i != (int)host_port && !removed && peers[i].addr.sin_addr.s_addr) {
         kept[i].ip = peers[i].addr.sin_addr.s_addr;
         kept[i].until_us = now_us() + KEEP_US;
     }
@@ -6962,7 +7097,7 @@ static int late_pend_set(unsigned seat, const unsigned char *u, uint32_t len)
     LateRecs *p = &late_pend[seat < PORTS ? seat : 0];
     unsigned char *copy;
 
-    if (seat < 1 || seat >= PORTS || n < 0 || gdl_store_seat_check(seat, u + 5, n) != 0 ||
+    if (seat >= PORTS || n < 0 || gdl_store_seat_check(seat, u + 5, n) != 0 ||
         !(copy = (unsigned char *)malloc(len)))
         return -1;
     memcpy(copy, u, len);
@@ -7050,7 +7185,7 @@ static void late_seats_in(void)
         const Merged *m = slot(late_in_next);
         if (final_through - late_in_next >= RING || m->frame != late_in_next || !m->final)
             continue;
-        for (unsigned i = 1; i < PORTS; i++)
+        for (unsigned i = 0; i < PORTS; i++)
             if ((m->mask & ~late_in_mask) >> i & 1)
                 late_seat_in(i, late_in_next);
             else if ((late_in_mask & ~m->mask) >> i & 1)
@@ -7087,7 +7222,7 @@ static int late_unpack(uint32_t start_len, int resuming)
         len = x[5] | (uint32_t)x[6] << 8 | (uint32_t)x[7] << 16 | (uint32_t)x[8] << 24;
         x += LATE_ENTRY;
         left -= LATE_ENTRY;
-        if (len > left || len > UP_MAX || seat < 1 || seat >= PORTS || recs_count(x, len) < 0)
+        if (len > left || len > UP_MAX || seat >= PORTS || recs_count(x, len) < 0)
             return -1;
         if (frame == LATE_NO_FRAME) {
             if (resuming || seat != (unsigned)local_port || late_pend_set(seat, x, len) != 0)
@@ -7113,7 +7248,7 @@ static int late_unpack(uint32_t start_len, int resuming)
  * dropped out, and it isn't kept for them to take back (resume_until). */
 static int late_seat_open(int i)
 {
-    return i >= 1 && i < PORTS && i != (int)host_port && !(peers[i].used && !peers[i].dropped) &&
+    return i >= 0 && i < PORTS && i != (int)host_port && !(peers[i].used && !peers[i].dropped) &&
            !(resume_until[i] && now_us() < resume_until[i]);
 }
 
@@ -7128,13 +7263,123 @@ static int late_seat_for(const struct sockaddr_in *from)
         int i = is_stand_in(from) ? (int)ntohl(from->sin_addr.s_addr) - 1 : -1;
         return late_seat_open(i) ? i : -1;
     }
+    /* The first host's seat last: not every build can take it (knows). */
+    if (late_seat_open(0) && kept[0].ip == from->sin_addr.s_addr && t < kept[0].until_us)
+        return 0;
     for (int pass = 0; pass < 3; pass++)
         for (int i = 1; i < PORTS; i++) {
             int held = kept[i].ip && t < kept[i].until_us, its = held && kept[i].ip == from->sin_addr.s_addr;
             if (late_seat_open(i) && (pass == 0 ? its : pass == 1 ? !held : 1))
                 return i;
         }
-    return -1;
+    return late_seat_open(0) ? 0 : -1;
+}
+
+/* The first host's seat ---------------------------------------------------------
+ *
+ * Its player 1 isn't the host: only builds from 0.9.10 on can have one that
+ * came mid-game (NETW_KNOWS_FIRST_SEAT), and 0.9.9 plays with them under the
+ * same net id. So the seat is given only while every console in the game
+ * says it can, and once it was given, no older build gets in any more: it
+ * would have to play that player's frames from the log too. A console joins
+ * alone (late.on), so none comes in between unseen. */
+
+/* T_KNOWS heard lately: from where, what, when. */
+static struct {
+    struct sockaddr_in from;
+    unsigned what;
+    uint64_t us;
+} knows[PORTS];
+#define KNOWS_US 1500000u
+
+static void knows_heard(Buf *in, const struct sockaddr_in *from)
+{
+    unsigned what = g8(in);
+    int at = 0;
+
+    if (in->bad)
+        return;
+    for (int i = 0; i < PORTS; i++) {
+        if (knows[i].us && same_addr(&knows[i].from, from)) {
+            at = i;
+            break;
+        }
+        if (knows[i].us < knows[at].us)
+            at = i;
+    }
+    knows[at].from = *from;
+    knows[at].what = what;
+    knows[at].us = now_us();
+}
+
+static int knows_first(const struct sockaddr_in *from)
+{
+    for (int i = 0; i < PORTS; i++)
+        if (knows[i].us && now_us() - knows[i].us < KNOWS_US && same_addr(&knows[i].from, from))
+            return knows[i].what >= NETW_KNOWS_FIRST_SEAT;
+    return 0;
+}
+
+/* Every joiner in the game can: 1; 0 one wasn't heard yet (a new host, a
+ * player just in); -1 one can't. */
+static int knows_all(void)
+{
+    int all = 1;
+
+    for (int i = 0; i < PORTS; i++)
+        if (peers[i].used && !peers[i].dropped) {
+            if (peers[i].knows < 0)
+                return -1;
+            if (!peers[i].knows)
+                all = 0;
+        }
+    return all;
+}
+
+/* The seat had a player who came mid-game. */
+static int first_given(void)
+{
+    for (int i = 0; i < late_list_n; i++)
+        if (late_list[i].seat == 0)
+            return 1;
+    return late_pend[0].u && late_pend[0].frame != LATE_NO_FRAME;
+}
+
+/* The console saying hello from `from` didn't say what it knows, and that
+ * decides its answer: 1 for its first second (T_KNOWS goes out with every
+ * hello and may have been lost), then 0, an older build. */
+static struct {
+    struct sockaddr_in who;
+    uint64_t since, last;
+} unsaid;
+
+static int knows_wait(const struct sockaddr_in *from)
+{
+    uint64_t t = now_us();
+
+    if (!unsaid.since || !same_addr(&unsaid.who, from) || t - unsaid.last > 2000000u) {
+        unsaid.who = *from;
+        unsaid.since = t;
+    }
+    unsaid.last = t;
+    return t - unsaid.since < 1000000u;
+}
+
+/* Online: the server gave place k, where nobody plays, to another console.
+ * It comes from the same stand-in address as the one before it, so what was
+ * known of that one goes: what it could, and that it was the old host. */
+static void new_console_at(int k)
+{
+    struct sockaddr_in at;
+
+    stand_in(&at, (unsigned)k);
+    for (int i = 0; i < PORTS; i++)
+        if (knows[i].us && same_addr(&knows[i].from, &at))
+            knows[i].us = 0;
+    if (same_addr(&unsaid.who, &at))
+        unsaid.since = 0;
+    if (mig.old_until_us && same_addr(&mig.old_addr, &at))
+        mig.old_until_us = 0;
 }
 
 /* A console joining, not a player yet: the host's goodbye goes to it too. */
@@ -7287,6 +7532,24 @@ static int late_hello(Buf *in, const struct sockaddr_in *from)
         return 1;
     }
     seat = late_seat_for(from);
+    if (seat == 0 || (seat > 0 && first_given())) {
+        int can = knows_first(from), all = seat ? 1 : knows_all();
+        if (!all || (!can && all > 0 && knows_wait(from)))
+            return 1; /* it says hello again */
+        if (seat > 0 && !can) {
+            late_reject(from, NETW_REJECT_BUILD);
+            return 1;
+        }
+        if (seat == 0 && (!can || all < 0)) {
+            static uint64_t noted;
+            if (now_us() - noted > 2000000u) {
+                noted = now_us();
+                say("only player 1's place is free, and %s can't have another player there: an older version",
+                    can ? "a console in the game" : "the one joining");
+            }
+            seat = -1;
+        }
+    }
     if (seat < 0 && online && !term && is_stand_in(from) && resume_read_hello(in, proof)) {
         int returning = (int)ntohl(from->sin_addr.s_addr) - 1;
         /* A seat of the start's or one first taken mid-game alike: its
@@ -7320,7 +7583,8 @@ static int late_hello(Buf *in, const struct sockaddr_in *from)
             return 1;
         }
     }
-    /* No seat but the one the first host had, which isn't given again. */
+    /* No seat but the one the first host had, and a console here or there
+     * that can't have another player in it. */
     if (seat < 0 && term && (!online || (is_stand_in(from) && from->sin_addr.s_addr == htonl(1)))) {
         late_reject(from, NETW_REJECT_FULL);
         return 1;
@@ -7376,7 +7640,7 @@ static void late_chars_done(void)
      * but not final yet too, then its own. */
     for (int i = 0; i < late_list_n; i++)
         give[cnt++] = &late_list[i];
-    for (int k = 1; k < PORTS; k++)
+    for (int k = 0; k < PORTS; k++)
         if (k != late.seat && late_pend[k].u && late_pend[k].frame != LATE_NO_FRAME)
             give[cnt++] = &late_pend[k];
     if (!late.resuming && late_pend[late.seat].u)
@@ -7653,6 +7917,10 @@ static int late_packet(Buf *in, const NetHeader *h, const struct sockaddr_in *fr
                              : lobby_removed(from);
         return !removed && late_hello(in, from);
     }
+    if (h->type == T_KNOWS && h->peer == NETW_NO_PEER) {
+        knows_heard(in, from);
+        return 1;
+    }
     if (!late.on || late.on == 4 || h->key != key || h->peer != (unsigned)late.seat)
         return 0;
     if (late.reused && !same_addr(from, &late.addr))
@@ -7745,7 +8013,7 @@ static void seat_recv(Buf *in)
     uint32_t total = g32(in), c = g16(in), cn = g16(in), len = g16(in);
     Buf o;
 
-    if (in->bad || seat < 1 || seat >= PORTS || (int)seat == local_port || total < 5 || total > UP_MAX ||
+    if (in->bad || seat >= PORTS || (int)seat == local_port || total < 5 || total > UP_MAX ||
         len > CHUNK || len > in->left || cn != (total + CHUNK - 1) / CHUNK)
         return;
     if ((int)seat != srx.seat || serial != srx.serial) {
@@ -9068,6 +9336,16 @@ static int host_lobby(int want)
     }
 }
 
+/* A hello, or what goes with it, to the host. Joining again on a LAN: any of
+ * them may be the host now, and only the host answers. */
+static void hello_to_all(const Buf *o)
+{
+    send_to(&host_addr, o);
+    for (int k = 0; k < again.at_n && !online && again.n; k++)
+        if (!same_addr(&again.at[k], &host_addr))
+            send_to(&again.at[k], o);
+}
+
 static int join_lobby(const char *address)
 {
     struct sockaddr_in bcast[10];
@@ -9192,6 +9470,9 @@ static int join_lobby(const char *address)
             mesh_lobby_tick();
         }
         if (found && !welcomed && t - last_hello > 250000u) {
+            header(&o, T_KNOWS);
+            p8(&o, NETW_KNOWS_FIRST_SEAT);
+            hello_to_all(&o);
             header(&o, T_HELLO);
             p8(&o, (unsigned)strlen(GDL_NET_BUILD));
             pbytes(&o, GDL_NET_BUILD, strlen(GDL_NET_BUILD));
@@ -9207,12 +9488,7 @@ static int join_lobby(const char *address)
                     pbytes(&o, resume_local, sizeof resume_local);
                 }
             }
-            send_to(&host_addr, &o);
-            /* Joining again on a LAN: any of them may be the host now, and
-             * only the host answers. */
-            for (int k = 0; k < again.at_n && !online && again.n; k++)
-                if (!same_addr(&again.at[k], &host_addr))
-                    send_to(&again.at[k], &o);
+            hello_to_all(&o);
             last_hello = t;
         }
         if (t - last_note > 5000000u) {
@@ -9280,6 +9556,8 @@ static int join_lobby(const char *address)
             }
             if (type == T_BYE && !welcomed && again.n)
                 continue; /* the old host's, said more than once */
+            if (type == T_BYE && !welcomed && online && in.left && in.r[0] == NETW_BYE_DROPPED)
+                continue; /* for the host that had this place before, still on its way */
             if (type == T_BYE && welcomed) {
                 unsigned why = g8(&in);
                 if (why == NETW_BYE_REMOVED) {
@@ -9371,7 +9649,8 @@ static int join_lobby(const char *address)
             }
             if (type == T_WELCOME && !welcomed) {
                 local_port = (int)g8(&in);
-                if (in.bad || local_port < 1 || local_port >= PORTS || !h.key)
+                /* Player 1 only from a host that took the place over. */
+                if (in.bad || local_port < 0 || local_port >= PORTS || local_port == (int)h.peer || !h.key)
                     continue;
                 {
                     unsigned sn = in.left ? g8(&in) : 0;

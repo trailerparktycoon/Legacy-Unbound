@@ -100,12 +100,14 @@ def self_test():
     assert got == ["audio_options", "gdl_gfx_options"], got
     text = render(["a_menu", "b_menu"])
     assert "extern OPTMENU a_menu;" in text and '{"b_menu", &b_menu},' in text and "{0, 0}," in text
-    # The real tree: the game's menus and the port's two pages.
+    # The real tree: the game's menus and the port's two pages. The public
+    # tree has no src/data: there the game's are made from the player's disc.
     found = scan(sources())
-    for name in ("title_options", "audio_options", "controls_options", "compass_options", "quitgame_question",
-                 "gdl_gfx_options", "gdl_btn_options"):
+    data = os.path.isdir(os.path.join(decomp_dir(), "src", "data"))
+    game = ("title_options", "audio_options", "controls_options", "compass_options", "quitgame_question")
+    for name in (game if data else ()) + ("gdl_gfx_options", "gdl_btn_options"):
         assert name in found, "%s not found (found %s)" % (name, sorted(found))
-    assert len(found) >= 23, sorted(found)
+    assert len(found) >= 23 or not data, sorted(found)
 
 
 def main():

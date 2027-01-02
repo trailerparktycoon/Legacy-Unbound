@@ -52,9 +52,9 @@ already playing them. Joining again costs the seconds the catch-up takes
 in a case that is rare, and uses only code every join uses.
 
 When the host goes silent without a goodbye, one player alone can't go on
-(netplay.md, "Host migration": the larger part of the players does). With
-one player and a newcomer there is then no game to join, and both see
-"Connection lost", as before.
+before the timeout (netplay.md, "Host migration", step 4). With one player
+and a newcomer, that player has the game from then on, and the newcomer,
+whose own wait for the host is as long, joins it again there.
 
 ## 2. Two consoles in one house
 
@@ -104,11 +104,26 @@ player in a place of the others' that is free. The new host tells the server
 that it keeps no seat for the old one, so the server doesn't offer it the
 place it had.
 
-**Still open: the first host's own place.** Player 1's place isn't given
-again after its host is gone. So a game that has lost its first host holds
-three players at most; the next one reads that it is full. Opening the place
-means a player 1 who isn't the host, which has never been tried with the
-real game.
+**The first host's own place** (since 0.9.10). Player 1's place is given
+again like any other once its host is gone, as the last one free; its player
+then isn't the host. 0.9.9 can't play with a player 1 who came mid-game.
+0.9.10 was released with a net id of its own, so the two never meet. But the
+change was made so that builds with and without it could share a net id, and
+that is still in the code:
+
+- Each joiner says at the end of every `T_INPUT` what its build knows
+  (`NETW_KNOWS_FIRST_SEAT`), and a newcomer says so with every hello
+  (`T_KNOWS`). 0.9.9 reads neither.
+- The host gives the place only when the newcomer and every player in the
+  game can have it so. The host asks nobody else: what it knows of a player
+  goes with the player, and a new host starts with nothing and waits for
+  each one's next pads. With a 0.9.9 console among them the game holds three
+  players, as in 0.9.9, and the next one reads that it is full.
+- Once the place has been given in a session, a 0.9.9 console can't come in
+  any more, also at another place: it would have to play that player's
+  frames from the log. It reads that the host has another build.
+- The options stay the first host's: a later player 1 doesn't save them as
+  its own (savestore.c, `options_mine`).
 
 **Not chosen: letting a player who left take the place back the way a
 dropped player does.** It would work only online, with the same host, and
@@ -125,6 +140,9 @@ for that player alone.
 | Game: T_WELCOME | One more byte at the end, 1: the game is under way. |
 | Game: T_ROSTER | Sent to a newcomer during its whole join, not only while it gets the saves, and without players who dropped out. |
 | Game: T_BYE | Sent to a newcomer too. |
+| Game: T_INPUT (0.9.10) | One more byte at the end: what the joiner's build knows. 0.9.9 doesn't read it. |
+| Game: T_KNOWS, 33 (0.9.10) | New: one byte, the same, just before each hello. 0.9.9 drops it as a type it doesn't know. |
+| Game: T_ROSTER (0.9.10) | From a host that took the place over, port 0's two addresses at the end. 0.9.9 doesn't read them. |
 
 The network protocol stays 7. These changes are between consoles of one
 build, which is all a game takes (the hello's build check), so they need a
@@ -150,3 +168,5 @@ updated before or after the release.
   through a local relay. It needs no game files. For 1 the host crashes or
   leaves at each stage of a join (`GDL_NET_LATE_END`, netplay.md), stands
   still for 12 seconds, or loses only the newcomer.
+  `--other` takes the `xapi_session` of another version with the same net
+  id, and `--other-is` the consoles that run it, for games of two versions.

@@ -33,8 +33,8 @@ B on the Switch, A or Z on the PC; Enter or + works too).
   own disk. Nothing another console sends is ever written to this one's
   storage; see "Each player's own characters" below. Alone, the host's
   saves keep their own slots, as outside a session.
-- Every console needs a version that plays with the others' (0.9.9 plays
-  only with 0.9.9). A joiner whose host
+- Every console needs a version that plays with the others' (0.9.10 plays
+  only with 0.9.10). A joiner whose host
   has another one (or whose host is full) shows "The host is on a
   different version" ("The game is full") with what to do, until a button
   is pressed; then it goes back to the start screen. Started straight into
@@ -743,6 +743,15 @@ rollback session; `GDL_NET_MESH=0` turns both off).
    of the players left (on a tie, the half with the lowest-numbered one),
    so a network split never makes two games; a smaller part waits for the
    timeout. A claimant that goes quiet isn't chosen again but still counts.
+   **One player left.** A silent host with one other player has nobody else
+   to be outvoted by, so that player waits out the timeout (the host may come
+   back until then) and goes on alone instead of ending with "Connection
+   lost" (`mig_alone`). Online only when the server has answered it for a
+   few seconds: otherwise its own link is the lost one and its session ends
+   as before. The server then has the room's new host, and an old one that
+   was only cut off ends when it is back. On a LAN nothing tells whose link
+   it was: each goes on with its own game, and neither is told that it was
+   replaced. Nothing new is sent, so it works with a 0.9.9 host too.
 5. **Take over.** The claimant is the host from S, the frame after the last
    final one any of them had. The old host, and a joiner that didn't
    answer within 2 seconds, are out from S, as a joiner the host drops is:
@@ -760,7 +769,7 @@ rollback session; `GDL_NET_MESH=0` turns both off).
 6. **The old host.** The new host sends it `T_BYE` "dropped" once a second
    for two minutes; an old host that comes back (a long cut) stops with
    "Connection lost", whether or not it had dropped the others itself. It may
-   then join again as a new player, at a free place that isn't its old one
+   then join again as a new player, at any free place, its old one last
    (netplay-joining.md, 3); the telling stops when its hello comes.
 7. **Online.** The new host sends PROMOTE (control version 2) and the
    server moves the room's host there (docs/online.md, "Host migration").

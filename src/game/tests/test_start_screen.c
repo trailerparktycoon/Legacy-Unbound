@@ -150,6 +150,30 @@ static void pad_and_keys(GdlNetPad *p)
         p->ly = pad.ly;
 }
 
+/* The text a key press types, one entry for each press sent and not read
+ * yet, 0 for none. It isn't pushed as an event of its own: sdl2-compat (SDL 3
+ * under SDL 2's name) crashes on a pushed SDL_TEXTINPUT. */
+static char typed[256];
+static unsigned typed_in, typed_out;
+static char typed_now; /* the next event's */
+
+/* SDL_PollEvent, with each press's text after it. */
+static int next_event(SDL_Event *ev)
+{
+    if (typed_now) {
+        SDL_zerop(ev);
+        ev->type = SDL_TEXTINPUT;
+        ev->text.text[0] = typed_now;
+        typed_now = 0;
+        return 1;
+    }
+    if (!SDL_PollEvent(ev))
+        return 0;
+    if (ev->type == SDL_KEYDOWN && typed_out != typed_in)
+        typed_now = typed[typed_out++ % sizeof typed];
+    return 1;
+}
+
 static void key_event(Uint32 type, SDL_Scancode sc, Uint16 mod, int repeat)
 {
     SDL_Event e;
@@ -161,15 +185,14 @@ static void key_event(Uint32 type, SDL_Scancode sc, Uint16 mod, int repeat)
     e.key.keysym.scancode = sc;
     e.key.keysym.sym = SDL_GetKeyFromScancode(sc);
     e.key.keysym.mod = mod;
-    SDL_PushEvent(&e);
     /* A key that types also sends its text, where text is asked for. */
-    if (type == SDL_KEYDOWN && !(mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)) && e.key.keysym.sym >= ' ' &&
-        e.key.keysym.sym < 0x7F && SDL_IsTextInputActive()) {
-        SDL_zero(e);
-        e.type = SDL_TEXTINPUT;
-        e.text.text[0] = (char)SDL_GetKeyFromScancode(sc);
-        SDL_PushEvent(&e);
-    }
+    if (type == SDL_KEYDOWN)
+        typed[typed_in++ % sizeof typed] =
+            !(mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)) && e.key.keysym.sym >= ' ' && e.key.keysym.sym < 0x7F &&
+                    SDL_IsTextInputActive()
+                ? (char)e.key.keysym.sym
+                : 0;
+    SDL_PushEvent(&e);
 }
 
 static const struct {
@@ -357,7 +380,7 @@ static int poll_pass(void)
     }
     clock_ms += pass_ms;
     player();
-    while (SDL_PollEvent(&ev)) {
+    while (next_event(&ev)) {
         if (ev.type == SDL_QUIT)
             return 0;
         if (gdl_event_hook && gdl_event_hook(&ev))
@@ -1260,6 +1283,8 @@ static void begin(const char *name, const char *what_they_do)
     SDL_SetModState(KMOD_NONE);
     while (SDL_PollEvent(&ev))
         ;
+    typed_in = typed_out = 0;
+    typed_now = 0;
     memset(passed_on, 0, sizeof passed_on);
     clock_ms += 10000;
     pass_ms = 40;
@@ -1437,6 +1462,8 @@ static void code_filled_in(void)
     page_code[0] = 0;
     act("+Return"); /* it went down in the menu, whose events are read */
     SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    typed_out = typed_in;
+    typed_now = 0;
     CHECK(run(join_page) == NOT_LEFT);
     CHECK(page_answer == 1);
     SAME(page_code, "K7QX2M");

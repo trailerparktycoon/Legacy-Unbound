@@ -8,14 +8,18 @@ host is refused by name instead of playing in the wrong game.
 import os
 import random
 import socket
-import time
 
 
-def free_udp_base(span, lo=20000, hi=60000, tries=200):
+# Below the ports a system hands out by itself (Linux from 32768, the Mac and
+# Windows from 49152), or another program may get one before the game opens it.
+LO, HI = 15000, 32768
+
+
+def free_udp_base(span, lo=LO, hi=HI, tries=200):
     """A port p with p .. p + span - 1 all free for UDP on 127.0.0.1."""
-    rng = random.Random(os.getpid() ^ int(time.time() * 1000))
+    rng = random.SystemRandom()  # two picks at the same moment differ
     for _ in range(tries):
-        base = rng.randrange(lo, hi - span)
+        base = rng.randrange(lo, hi - span, span)
         socks = []
         try:
             for p in range(base, base + span):

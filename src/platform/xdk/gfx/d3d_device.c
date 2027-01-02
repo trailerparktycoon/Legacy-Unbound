@@ -502,8 +502,11 @@ static struct {
 static GdlOwner owner_now;
 static int owned;
 
-static GdlJoint joints_now[320]; /* and what the view left behind, 64 at most */
-static int njoints_now;
+#define JOINTS_MOST 320 /* and what the view left behind, 64 at most */
+#define UNDRAWN_MOST 512
+static GdlJoint joints_now[JOINTS_MOST + UNDRAWN_MOST]; /* between two draws */
+static int njoints_now, nundrawn_now;
+static int drew; /* since the owner was told */
 static unsigned through_frame; /* whose see-through things are being drawn */
 
 unsigned gdl_draw_owners(void)
@@ -511,8 +514,25 @@ unsigned gdl_draw_owners(void)
     return gdl_config.interpolate ? (unsigned)g_dev.swaps + 1u : 0u;
 }
 
+/* A particle was told of and never drawn: off the screen, most often. */
+static void undrawn(void)
+{
+    GdlJoint *j = &joints_now[njoints_now];
+
+    if (!owned || drew || owner_now.model != GDL_PARTICLE || gdl_frame_replaying || gdl_frame_unshown ||
+        nundrawn_now == UNDRAWN_MOST || njoints_now == JOINTS_MOST + UNDRAWN_MOST)
+        return;
+    memset(j, 0, sizeof(*j));
+    j->id = owner_now.id;
+    j->left = GDL_PARTICLE;
+    njoints_now++;
+    nundrawn_now++;
+}
+
 void gdl_draw_flat(unsigned long long id)
 {
+    undrawn();
+    drew = 0;
     owned = id != 0;
     memset(&owner_now, 0, sizeof(owner_now));
     owner_now.id = id;
@@ -531,12 +551,12 @@ void gdl_draw_joint(unsigned long long id, unsigned long long parent, const floa
 {
     GdlJoint *j = &joints_now[njoints_now];
 
-    if (njoints_now == (int)(sizeof(joints_now) / sizeof(joints_now[0])))
+    if (njoints_now - nundrawn_now == JOINTS_MOST)
         return; /* what it carries is drawn as the newer frame has it */
     j->id = id;
     j->parent = parent;
     memcpy(j->on_parent, on_parent, sizeof(j->on_parent));
-    j->left = 0;
+    j->left = j->before = 0;
     njoints_now++;
 }
 
@@ -599,6 +619,7 @@ static void draw_common_body(DWORD prim, const uint8_t *verts, uint32_t vbytes, 
     int expand, s, fw, same;
     float sq;
 
+    drew = 1;
     if (gdl_frame_replaying || gdl_frame_unshown)
         return; /* a replayed frame draws nothing (D3DDevice_Clear) */
     if (!verts || count <= 0 || gdl_prim_gl_mode(prim, &mode, &expand) != 0)
@@ -655,7 +676,7 @@ static void draw_common_body(DWORD prim, const uint8_t *verts, uint32_t vbytes, 
     dr.owner = owned ? &owner_now : NULL;
     dr.joints = joints_now;
     dr.njoints = njoints_now;
-    njoints_now = 0;
+    njoints_now = nundrawn_now = 0;
     dr.key = &last.key;
     dr.layout = &lay;
     dr.u = &last.u;

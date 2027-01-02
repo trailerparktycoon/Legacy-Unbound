@@ -841,7 +841,8 @@ static int present_body(int width, int height)
     if (gdl_interp_on()) {
         /* A frame held at the last frame end and never shown means the
          * game didn't wait for this one (a load): no frame in between. Nor
-         * in a level that can't keep up with two (timer.c). */
+         * in a level that can't keep up with two (timer.c), or in a
+         * session this console holds up (platform.c). */
         int ok = !B.held && !gdl_glb_single;
         B.held = 0;
         if (gdl_interp_frame_end(ok, cur_vp())) {

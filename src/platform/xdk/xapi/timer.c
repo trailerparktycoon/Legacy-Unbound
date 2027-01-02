@@ -1011,6 +1011,7 @@ static DWORD tick_count(void)
  * slower sound side would; with waits free the run must not change. */
 static int waits_env = -1, wait_spin, hold_depth;
 static uint64_t hold_frame, hold_ms;
+static uint64_t wait_began_us; /* gdl_timer_wait_over */
 
 static int waits_free(void)
 {
@@ -1033,6 +1034,13 @@ void gdl_timer_wait_begin(void)
     }
     for (int i = 0; i < wait_spin; i++)
         tick_count();
+    wait_began_us = gdl_clock_us();
+}
+
+int gdl_timer_wait_over(void)
+{
+    uint64_t now = gdl_clock_us();
+    return !gdl_config.fixed_clock && now > wait_began_us && now - wait_began_us >= GDL_WAIT_LINES_US;
 }
 
 /* Rollback (src/game/rollback.c): a jump back to the main loop's top may

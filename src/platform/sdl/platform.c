@@ -1302,13 +1302,89 @@ uint64_t gdl_gpu_wait_us;
 typedef struct FrameGl {
     int w, h;
     int behind; /* gdl_vsync_behind */
-    int single; /* gdl_vsync_single */
+    int single; /* gdl_vsync_single, session_single */
     uint64_t frame;
 } FrameGl;
 
 static void end_frame_gl(void *p);
 
 void gdl_glb_flush(void); /* gl_d3d.c */
+
+/* A LAN or online game keeps its pace by the clock, 34 ms a frame, not by
+ * the vblanks. On the Switch a scene whose two pictures just fit the GPU
+ * (the Tower after a death) then loses whole refreshes waiting for a
+ * picture of the window's to be free, and every console plays slower with
+ * it (39 ms a frame). So a console that holds its own game up leaves out
+ * the next picture in between, whose drawing is half the work, until it
+ * has caught up; never two in a row. gap_us: since the last frame end;
+ * waited_us: how much of it the game waited for the render thread. Without
+ * that wait something else took the time (another console, the network, a
+ * load), and leaving pictures out wouldn't help. */
+#define SESSION_FRAME_US 34000
+#define SESSION_LATE_US 12000
+#define SESSION_WAIT_US 2000
+typedef struct SessionLate {
+    int late_us; /* behind the pace so far */
+    int left_out; /* the last frame's picture was */
+} SessionLate;
+
+static int session_leaves_out(SessionLate *s, uint64_t gap_us, uint64_t waited_us)
+{
+    if (waited_us < SESSION_WAIT_US || gap_us > 3 * SESSION_FRAME_US) {
+        s->late_us = 0;
+        s->left_out = 0;
+        return 0;
+    }
+    s->late_us += (int)gap_us - SESSION_FRAME_US;
+    if (s->late_us < 0)
+        s->late_us = 0;
+    if (s->late_us > 2 * SESSION_FRAME_US)
+        s->late_us = 2 * SESSION_FRAME_US;
+    s->left_out = !s->left_out && s->late_us >= SESSION_LATE_US;
+    return s->left_out;
+}
+
+/* At a frame end in a session. GDL_NET_LATE=0 leaves it out on the Switch,
+ * the one console found to need it; 1 turns it on elsewhere. */
+static int session_single(void)
+{
+    static int on = -1;
+    static SessionLate s;
+    static uint64_t last_us, last_wait;
+    static unsigned frames, n;
+    uint64_t now, wait, gap;
+    int out;
+
+    if (on < 0) {
+        const char *e = getenv("GDL_NET_LATE");
+#ifdef __SWITCH__
+        on = !(e && e[0] == '0');
+#else
+        on = e && e[0] == '1';
+#endif
+    }
+    if (!on || !gdl_config.interpolate || !gdl_rt_engaged() || !gdl_net_active()) {
+        last_us = 0;
+        memset(&s, 0, sizeof(s));
+        return 0;
+    }
+    now = gdl_ticks_us(SDL_GetPerformanceCounter(), SDL_GetPerformanceFrequency());
+    wait = gdl_rt_frame_wait_us();
+    gap = last_us ? now - last_us : 0;
+    out = last_us && session_leaves_out(&s, gap, wait - last_wait);
+    last_us = now;
+    last_wait = wait;
+    n += (unsigned)out;
+    if (++frames >= 600) {
+        if (n)
+            printf("gdl: frame %llu: this console fell behind the session: %u of the last %u frames without a "
+                   "picture in between\n",
+                   (unsigned long long)gdl_clock_frame(), n, frames);
+        frames = n = 0;
+    }
+    return out;
+}
+
 void gdl_glb_gpu_frame(void);
 int gdl_glb_gpu_done(uint64_t us);
 extern int gdl_glb_single;
@@ -1326,7 +1402,7 @@ void gdl_platform_end_frame(void)
         f.h = h;
         f.frame = gdl_clock_frame();
         f.behind = gdl_rt_engaged() ? gdl_vsync_behind() : 0; /* which start, not just whether */
-        f.single = gdl_vsync_single();
+        f.single = gdl_vsync_single() | session_single();
         if (gdl_rt_engaged()) {
             gdl_glb_flush();
             realtime_hold(1.0);

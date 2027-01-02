@@ -158,8 +158,10 @@ static void saves_the_position(void)
     /* Beside the left Shift, a position SDL 2 has no name for, and a name
      * that would read as a list: the number, which the game reads
      * (bindings.c, key_by_name). */
-    CHECK_STR(bind(SDL_SCANCODE_NONUSBACKSLASH), "Key 100");
-    CHECK_STR(page(960), "Key 100");
+    if (!*SDL_GetScancodeName(SDL_SCANCODE_NONUSBACKSLASH)) { /* SDL 3 has one, under sdl2-compat */
+        CHECK_STR(bind(SDL_SCANCODE_NONUSBACKSLASH), "Key 100");
+        CHECK_STR(page(960), "Key 100");
+    }
     CHECK_STR(bind(SDL_SCANCODE_KP_COMMA), "Key 133");
 }
 

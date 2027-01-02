@@ -238,9 +238,14 @@ int gdl_gl_back_buffer_size(int *w, int *h);
 
 /* Ticks of a counter that makes freq a second (SDL_GetPerformanceCounter's)
  * in us. ticks * 1000000 passes 64 bits after 5 hours of a 1 GHz counter,
- * which is Linux's and Android's and counts from the system's start. */
+ * which is Linux's and Android's and counts from the system's start; only
+ * then are the whole seconds taken apart. That costs two divisions for one,
+ * and before a level the game looks at the clock up to 50 million times
+ * while its queued spoken lines play (BGMusicStart), three reads a look. */
 static inline uint64_t gdl_ticks_us(uint64_t ticks, uint64_t freq)
 {
+    if (ticks <= UINT64_MAX / 1000000u)
+        return ticks * 1000000u / freq;
     return ticks / freq * 1000000u + ticks % freq * 1000000u / freq;
 }
 
@@ -349,6 +354,12 @@ const uint8_t *gdl_vpad_keys(int *nkeys);
  * in a netplay session or with GDL_WAITS_FREE=1 it takes no game time. */
 void gdl_timer_wait_begin(void);
 void gdl_timer_wait_end(void);
+/* 1 once the wait begun last has taken GDL_WAIT_LINES_US on the live clock,
+ * the most a level's start waits for queued spoken lines: what 50 million
+ * looks took on the Switch in 0.9.8. Never on the fixed clock (netplay,
+ * tests). */
+#define GDL_WAIT_LINES_US 7350000u
+int gdl_timer_wait_over(void);
 /* timer: once per frame before the clock advances (timeSetEvent). */
 void gdl_timer_frame(void);
 /* timer: MBEndFrame (src/game/patches.txt) is about to wait for the tick
@@ -394,7 +405,9 @@ void gdl_draw_through(void);
 void gdl_draw_flat(unsigned long long id);
 /* The same for a particle, a little picture that faces the camera in the
  * world. With none before, it was born since: it goes with the joint
- * `parent`, what gave it off. cam as gdl_draw_owner's. */
+ * `parent`, what gave it off. cam as gdl_draw_owner's. With no draw before
+ * the next call of these, the game left it out though it lives on: the
+ * in-between picture can need it at the screen's edge. */
 void gdl_draw_particle(unsigned long long id, unsigned long long parent, const float cam[3][4]);
 /* 0: nobody asks for any of it; else a number of this frame's own. */
 unsigned gdl_draw_owners(void);

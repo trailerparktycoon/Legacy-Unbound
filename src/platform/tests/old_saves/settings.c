@@ -73,6 +73,7 @@ static const struct {
     {"GDL_PAD3_BUTTONS", "start=back; back=start"},
     {"GDL_PAD4_BUTTONS", "black=rightstick; rs=rightshoulder"},
     {"GDL_START_SCREEN", NULL},
+    {"GDL_CONTROLS_SEEN", NULL},
     {"GDL_NET", "join"},
     {"GDL_NET_ADDRESS", "192.0.2.17"},
     {"GDL_NET_DELAY", "5"},

@@ -277,6 +277,11 @@ def build(tag):
                               (("archive", decomp), os.path.join(ROOT, "decomp"), os.path.join(tree, "decomp"))):
             os.makedirs(to, exist_ok=True)
             subprocess.run(["tar", "-x", "-f", "-", "-C", to], input=git(*args, cwd=cwd), check=True)
+        # From 0.9.9 on a release has this check itself, whose programs have the
+        # same names as the writer's.
+        own = os.path.join(tree, "src", "platform", "tests", "old_saves", "CMakeLists.txt")
+        if os.path.exists(own):
+            open(own, "w").close()
     steps = [["cmake", "-S", tree, "-B", out, "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
               "-DGDL_NET_BUILD=%s/%s" % (port[:10], decomp[:10]),
               "-DCMAKE_PROJECT_INCLUDE=" + os.path.join(HERE, "release.cmake").replace(os.sep, "/")]]

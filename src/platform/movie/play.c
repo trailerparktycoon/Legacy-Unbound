@@ -27,6 +27,12 @@
  * sound, or sound that stops moving, the platform clock alone. Under the
  * fixed clock (headless runs) a run is the same frame for frame.
  *
+ * A pass that took over a fifth of a second is time away (Home on Android,
+ * where the game and its sound stop inside the pass; a window being dragged
+ * on Windows): the movie's clock skips all of it but one frame, and the
+ * movie goes on where it was. Not when pass after pass is that slow: then
+ * late pictures are dropped as ever and the movie still ends on time.
+ *
  * GDL_MOVIES (gdl.ini [video] movies): 1 plays the movies, 0 skips them,
  * and a comma-separated list of names plays only those (movieA1,opening).
  * Headless runs skip them unless GDL_MOVIES says otherwise: pad scripts
@@ -67,6 +73,8 @@ int any_level(int mask);
 #define AUDIO_RING_MS 1000    /* the looping buffer it is written into */
 #define AUDIO_STALL_US 500000 /* no progress for this long: the clock alone */
 #define AUDIO_CARRY_US 100000 /* how far the clock carries the audio position */
+#define AWAY_US 200000        /* a pass that took longer: time away */
+#define AWAY_PASSES 3         /* more of them in a row: a slow machine, not away */
 
 /* s: GDL_MOVIES, or in a session the session's (the host's). */
 static int movies_on(const char *name, const char *s)
@@ -260,7 +268,8 @@ void PlayVQMovie(char *strFilename)
     RECT src, dst;
     int16_t *pcm = NULL;
     int pcm_frames = 0, shown = 0, dropped = 0, skipped = 0, audio_dead = 0, decoded = 0, ended = 0;
-    uint64_t t0, last_progress, anchor_clock = 0, start_frame;
+    int slow_passes = 0;
+    uint64_t t0, last_pass, last_progress, anchor_clock = 0, start_frame;
     int64_t t = 0, anchor_audio = 0, max_drift = 0, limit_us = 0, decode_us = 0, convert_us = 0;
     const char *why = NULL;
     FILE *f;
@@ -358,11 +367,24 @@ void PlayVQMovie(char *strFilename)
     ReadControls();
     ControlsUpdate();
     start_frame = gdl_clock_frame();
-    t0 = last_progress = gdl_clock_us();
+    t0 = last_pass = last_progress = gdl_clock_us();
     for (;;) {
         uint64_t now = gdl_clock_us();
         int64_t pts;
 
+        /* Away: counted, that time made the sound look stopped, and the
+         * clock that then took over was ahead by all of it. */
+        slow_passes = now - last_pass > AWAY_US ? slow_passes + 1 : 0;
+        if (slow_passes > 0 && slow_passes <= AWAY_PASSES) {
+            uint64_t away = now - last_pass - 1000000u / GDL_FRAME_RATE;
+
+            fprintf(stderr, "gdl: movie: %.1f s away skipped\n", (double)away / 1e6);
+            t0 += away;
+            last_progress += away;
+            if (anchor_clock)
+                anchor_clock += away;
+        }
+        last_pass = now;
         if (skip_held(MOVIE_SKIP)) {
             skipped = 1;
             break;
@@ -403,11 +425,13 @@ void PlayVQMovie(char *strFilename)
                 shown++;
             }
             sound_feed(&snd, m, pcm, pcm_frames);
-            /* Every picture shown: done once the sound has played out. */
+            /* Every picture shown: done once the sound has played out. With
+             * no sound playing, done at once: nothing takes what sound the
+             * decoder still holds, so it never says the movie is over. */
             gdl_movie_fill(m, 0, 1);
             if (t > limit_us ||
-                (!gdl_movie_peek_video(m, 0, NULL) && gdl_movie_fill(m, 0, 1) != 0 &&
-                 (!snd.buf || audio_dead || snd.played >= snd.sound_end))) {
+                (!gdl_movie_peek_video(m, 0, NULL) &&
+                 (!snd.buf || audio_dead || (gdl_movie_fill(m, 0, 1) != 0 && snd.played >= snd.sound_end)))) {
                 if (!net)
                     break;
                 /* Done here; the last picture stays up until every

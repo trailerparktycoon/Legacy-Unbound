@@ -246,6 +246,45 @@ static void drivers(void)
     accepts = 100;
 }
 
+/* A session's frames (session_leaves_out): n of them, every `every`th
+ * taking odd; how many pictures were left out. */
+static int late_run(SessionLate *s, int n, unsigned us, int every, unsigned odd, unsigned waited)
+{
+    int out = 0;
+    for (int i = 1; i <= n; i++)
+        out += session_leaves_out(s, every && i % every == 0 ? odd : us, waited);
+    return out;
+}
+
+static void session_late(void)
+{
+    SessionLate s = {0, 0};
+
+    /* On the pace, and frames that only come unevenly. */
+    CHECK_EQ(late_run(&s, 600, 34000, 0, 0, 20000), 0);
+    CHECK_EQ(late_run(&s, 600, 26000, 2, 42000, 20000), 0);
+    /* Slow because of another console, the network or the game's own work:
+     * the render thread was done. */
+    CHECK_EQ(late_run(&s, 600, 40000, 0, 0, 500), 0);
+    CHECK_EQ(s.late_us, 0);
+    /* A load. */
+    CHECK_EQ(session_leaves_out(&s, 900000, 20000), 0);
+    CHECK_EQ(s.late_us, 0);
+    /* The Tower after a death: a frame of 50 or 64 ms now and then. One
+     * picture, and none once the time is made up. */
+    CHECK_EQ(session_leaves_out(&s, 50000, 20000), 1);
+    CHECK_EQ(session_leaves_out(&s, 33000, 20000), 0);
+    CHECK_EQ(session_leaves_out(&s, 20000, 2000), 0);
+    CHECK_EQ(session_leaves_out(&s, 33000, 20000), 0);
+    /* Never two in a row, however late. */
+    CHECK_EQ(late_run(&s, 100, 50000, 0, 0, 20000), 50);
+    CHECK_EQ(s.late_us, 2 * SESSION_FRAME_US);
+
+    /* Outside a session, or without pictures in between, never. */
+    gdl_config.interpolate = 1;
+    CHECK_EQ(session_single(), 0);
+}
+
 /* The held picture goes to the render thread once a frame: at once where
  * nothing else spaces it from the next (vsync off, a phone, a PC), with the
  * frame end's batch where the vblanks do. */
@@ -315,6 +354,7 @@ int main(void)
     displays();
     another_screen();
     drivers();
+    session_late();
     held_picture();
     which_start();
     return check_result("platform_vsync");

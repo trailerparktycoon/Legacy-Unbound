@@ -1,14 +1,17 @@
 # Legacy Unbound
 
-**Legacy Unbound** is an unofficial, fan-made port of **Gauntlet Dark Legacy**
-for the original Xbox (Midway, 2002). It runs natively on **Windows**,
-**Linux and the Steam Deck**, **Mac** (Apple Silicon), a homebrew **Nintendo
-Switch** and **Android**.
+Legacy Unbound is an unofficial, fan-made port of Gauntlet Dark Legacy for the
+original Xbox (Midway, 2002). It runs natively on Windows, Linux, the Steam
+Deck, Mac, a homebrew Switch and Android.
 
-It is code only. No game files come with it: you play with your own copy of
-the game.
+[![Watch the trailer: a blue genie boss with two swords above a wall of fire](https://github.com/user-attachments/assets/8280d13c-f52b-4021-a6ce-a2dc576386dc)](https://youtu.be/8UswaDdVYvA)
 
-> **Beta (version 0.9.9).** The game is playable, but expect rough edges.
+It is code only. No game files come with it: you play with your own copy of the
+game. Downloads are on the
+[Releases page](https://github.com/trailerparktycoon/Legacy-Unbound/releases/latest),
+and the steps for each platform are below.
+
+> **Beta (version 0.9.10).** The game is playable, but expect rough edges.
 > Please [report what you find](#reporting-a-problem).
 
 **Install:** [Windows](#play-on-windows) ·
@@ -23,21 +26,51 @@ the game.
 **Help:** [Known issues](#known-issues) · [Troubleshooting](#troubleshooting) ·
 [Reporting a problem](#reporting-a-problem)
 
-## Features
+## About the port
 
-- **Widescreen** that shows more of the world, with nothing stretched.
-- **60 fps**, while the game itself plays exactly as the original.
-- **Higher resolutions**, anti-aliasing and texture filtering, changed as you
-  play.
-- **HD textures**, made from your own disc.
-- **The game's movies**, in single-player and multiplayer.
-- **Up to four players** on one screen, on a LAN or online, in any mix of
-  platforms.
-- **Rollback netcode** on every platform, so LAN and online games respond
-  quickly even with some lag.
-- **Button remapping** for each player, with on-screen prompts to match.
-- **Cross-save** between devices, with a code, sync or a file.
-- **Built-in updates** and problem reports.
+The port is built on a decompilation of the Xbox game, and I try to keep it
+close to the original. The levels, enemies, bosses and timing are the game's
+own, and so are the movies and the players' panels. When I change how the game
+plays, to fix a bug for example, the release notes say so.
+
+![Four heroes fight the slime boss](https://github.com/user-attachments/assets/af0e2d22-4a3c-4ea8-bfc8-7d4c1006d9aa)
+
+### Graphics
+
+Widescreen, 60 fps and HD textures can each be turned off in
+**Options > Graphics**.
+
+- Widescreen shows more of the world, with nothing stretched.
+- 60 fps is drawn between the game's own frames, so its speed doesn't change.
+- HD textures are made on your own computer, from your own disc.
+- Resolution, anti-aliasing and texture filtering can be changed as you play.
+
+![The same moment twice: Legacy Unbound with HD textures on the left, the original look on the right](https://github.com/user-attachments/assets/6c9a066d-f929-4e52-9716-28dabe921389)
+
+*The same moment in the port: on the left with HD textures, widescreen and a
+higher resolution, on the right with the original textures, shape and
+resolution.*
+
+### Playing together
+
+- Up to four players, on one screen, on a LAN or online.
+- All platforms can play together.
+- LAN and online games use rollback netcode.
+- The host gets a six-character room code to share with the others.
+- Everyone plays and keeps their own saved characters.
+
+![Four heroes hold off a crowd of enemies](https://github.com/user-attachments/assets/33fb257a-96fd-4aed-8339-6344ef71d952)
+
+![The same online game on a PC, a Mac, a Steam Deck and the Switch build](https://github.com/user-attachments/assets/4325e8c3-d841-45e8-a71a-45cb8a51a510)
+
+*One online game on a PC, a Mac and a Steam Deck, with the Switch build running
+on a PC.*
+
+### Other features
+
+- Saves can move between devices with a code, sync or a file.
+- Buttons can be remapped for each player, and the on-screen prompts match.
+- Updates and problem reports are built in.
 
 ## What you need
 
@@ -353,7 +386,7 @@ download is checked before anything is replaced.
 
 ## Known issues
 
-- **Version 0.9.9 plays online and on a LAN with 0.9.9 only.** Update every
+- **Version 0.9.10 plays online and on a LAN with 0.9.10 only.** Update every
   device first.
 - **A Switch that sleeps for more than 20 seconds** drops out of a multiplayer
   game.

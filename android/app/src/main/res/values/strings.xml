@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Legacy Unbound</string>
+    <string name="change_disc_short">Game files</string>
+    <string name="change_disc_long">Change game files</string>
+    <string name="import_hd_short">HD textures</string>
+    <string name="import_hd_long">Import HD textures</string>
+    <!-- The release feed (CMakeLists.txt's GDL_UPDATE_FEED); gdl.ini's
+         [update] url replaces it. -->
+    <string name="update_feed" translatable="false">https://api.github.com/repos/trailerparktycoon/Legacy-Unbound/releases/latest</string>
+</resources>

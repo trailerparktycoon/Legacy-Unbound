@@ -165,7 +165,7 @@ def cmd_build(a):
         fail("--release needs GDL_ANDROID_KEYSTORE and GDL_ANDROID_KEYSTORE_PASSWORD_FILE (docs/android.md)")
     cmd = gradle_cmd(gradle(), a, python, ndk, ver.group(1) if ver else "3.22.1+")
     env = dict(os.environ, ANDROID_HOME=sdk)
-    if not env.get("JAVA_HOME"):
+    if sys.platform == "darwin" and not env.get("JAVA_HOME"):
         jh = subprocess.run(["/usr/libexec/java_home", "-v", "17+"], capture_output=True, text=True)
         if jh.returncode == 0:
             env["JAVA_HOME"] = jh.stdout.strip()

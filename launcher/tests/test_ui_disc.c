@@ -717,8 +717,10 @@ static void crowded_folder(void)
     CHECK_STR(name_of(lit()), "Folder 001");
     snprintf(want, sizeof want, "2 of %d", last + 1);
     CHECK_HAS(words(), want);
-    /* The path is long too: cut, its end kept, clear of the count. */
-    CHECK_HAS(where(), "...");
+    /* The path is long too: cut, its end kept, clear of the count. In a
+     * build folder with a short path it can fit, and is there whole. */
+    if (!strstr(where(), own("home/Documents/" CROWD)))
+        CHECK_HAS(where(), "...");
     CHECK(ends_with(where(), "all of them"));
     CHECK(widest_gap(40, 106, W, 128) >= 7);
     press(UI_DISC_B_UP);

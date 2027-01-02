@@ -251,7 +251,8 @@ isn't installed).
   6. the one whose keeping ends first.
 
   Of several that fit it gets the lowest, but in a game place 0 last: that is
-  the first host's, which the game gives to nobody once that host is gone.
+  the first host's, which the game gives to somebody else only when every
+  console in it has 0.9.10 or newer.
 
   A member that stayed under 30 seconds (one the game turned away) uses up
   no place, and the place is kept again for the player it was kept for
@@ -538,6 +539,34 @@ peer is known by its place and key, not its address. A punch from such an
 address gets one answer a second per link, so it can't be used to reflect
 traffic at someone.
 
+Once one side has its path it stops punching, and the other side's own
+punch, sent back with its answer, may have been lost. That side then hears
+the game's packets from an address it doesn't know and drops them. So a
+joiner punches back to such an address (every 250 ms), when the packet has
+the room's key and the place of a player in the game, and is one joiners
+send each other; the answer opens the path. A path to the player who had
+the place before goes the same way, once nothing came over it for 2
+seconds. It matters for a player in a place another one had: only the host
+was given the addresses, and until 0.9.10 a punch lost there left the two
+deaf to each other, which could end the game once the host was gone.
+
+A host that slept still sends as the host when it wakes, and its place may
+have another player by then. The server moves a place to whoever asks with
+the room's key, so for a moment the place is the old host's again. Since
+0.9.10 the new host tells it straight that it was replaced, the others keep
+a straight path they hear the new player on whatever the server says, and
+the old host goes without a LEAVE, which would take the new player out of
+the room. That player's next keepalive moves the place back to it. 0.9.9
+still sent the LEAVE, so there the new player could lose the connection
+while the others played on.
+
+The host knows a newcomer online by its place, not its address. When the
+server announces another console at a place, the host forgets what it knew
+of the one before: whether its build can have player 1's place (T_KNOWS),
+and that the old host was there, which it tells once a second that it was
+replaced. A newcomer not in yet ignores that message, which may still be on
+its way to the place.
+
 Between two joiners (the mesh) the addresses come from the host instead:
 its roster (`T_ROSTER`) carries each joiner's public and local addresses
 as JOINED gave them, and each joiner punches to the others the same way.
@@ -681,6 +710,8 @@ server (src/platform/xdk/xapi/net.c, "Online").
 | 2026-11-28 | `-limits` on the PC, server `-max-rooms 60 -relay-mbit 50` (the bandwidth stage now makes enough rooms to offer twice the cap: 31 here) | 8 members, the ninth "too many"; 599 of 30,400 packets through (400 and 200 a second); 87.1 Mbit/s offered, 66.5 relayed (50 for 3 s and a second's burst; at most 66.7), a new room meanwhile "busy"; 60 rooms, the 61st "busy". All ok. |
 | 2026-11-28 | Load on a spare A1 VM (1 OCPU: one vCPU, shared by the load and the relay), the unit's limits (50 Mbit/s) | 200 rooms, 60 s: 97.3% back, p50 5.3 ms, p99 9.8 ms; the relay used 6 s of CPU in the minute (a tenth of the core) and 9 MB. 500 rooms: 84% back, p99 26 ms: the generator takes the rest of the one core, so this is the load test's limit, not the relay's (500 rooms on the PC lost 0.37%). |
 | 2026-12-23 | netfuzz, clang ASan, UBSan and leak check on Linux, three runs of 4 minutes from the built-in seeds | 1,714,384 inputs over ten scenarios (the new ones: taking the host's place, a live copy, a late joiner catching up); no report. |
+| 2027-01-01 | netfuzz, gcc ASan and UBSan on Linux, four runs of 8 minutes from different seeds (`NETFUZZ_SEED`) | 28,931,974 inputs over thirteen scenarios (the new ones: a host that took the place over with player 1's place free, its joiner, the saves a new player 1 gets); 47,564,884 game packets handled, player 1's place given 108,106 times; no report. Before, an empty datagram or a session's end left the harness deaf after a few hundred inputs or more, so most of a run reached nothing; both fixed. |
+| 2027-01-01 | net_rejoin.py with three of four punches lost, online: a place given again, then the host crashes | 0.9.9: the game ended in 3 of 5 runs of `place_reused_online`. Before the punch back, `first_seat_crash_online` lost a player or the game in 7 of 8. With it, neither happened in 5 and 12 runs (two of those ended before the last console was in). |
 
 ## Checking it headless
 

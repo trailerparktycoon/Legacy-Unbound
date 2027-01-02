@@ -43,6 +43,14 @@ Later, reading HD textures ahead cut the Switch's loads further
 - **Texture decoding** is about three times faster, with the same result (`texfmt_test.c` compares
   the two).
 
+## The wait for spoken lines
+
+Before a level starts, the game lets its queued spoken lines play, which with four players who just
+joined is most of the load. The original gives up after 50 million looks at the clock, so the wait
+depends on what a look costs: 7.35 s on the Switch in 0.9.8, 9.2 s in 0.9.9, 2.25 s on a Mac. It now
+also gives up after 7.35 s (`GDL_WAIT_LINES_US`), whichever comes first. In LAN and online games the
+lines run out within milliseconds.
+
 ## What didn't help
 
 - **Decompression:** there is none. The game's zlib code is never used.

@@ -568,6 +568,7 @@ static void copy_packets(void)
     CHECK_EQ(T_CHAT, 28);
     CHECK_EQ(T_PAGEHASH, 29);
     CHECK_EQ(T_COPYDONE, 32);
+    CHECK_EQ(T_KNOWS, 33);
     CHECK_EQ(NETW_BYE_REGROUP, 9);
     memset(&o, 0, sizeof(o));
     netw_header(&o, T_PAGES, 0, 42);

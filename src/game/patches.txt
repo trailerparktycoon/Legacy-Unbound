@@ -1174,14 +1174,25 @@ int GauntletMain(int argc, char **argv)
 # GDL_WAITS_FREE=1 (src/platform/xdk/xapi/timer.c): each loop below spins
 # until a bank has loaded or the music stream has stopped, and on the fixed
 # clock how long that took became game time.
+#
+# The first, before a level, lets the queued spoken lines play. The original
+# gives up after 50 million looks, so a slower look was a longer load. On the
+# live clock it also gives up after a set time (gdl_timer_wait_over), by the
+# same way out. Only every 4,096th look asks, as asking costs time too.
 @@ src/code/game/sounds_8.c
 <<<
     while (AudioStillPlaying(1))
         DefunctThreads(-1);
 ===
+    extern int AudioPlayTimeout;
+    unsigned looks = 0;
+
     gdl_timer_wait_begin();
-    while (AudioStillPlaying(1))
+    while (AudioStillPlaying(1)) {
         DefunctThreads(-1);
+        if (!(++looks & 0xFFF) && gdl_timer_wait_over())
+            AudioPlayTimeout = 50000000;
+    }
     gdl_timer_wait_end();
 >>>
 @@ src/code/game/sounds_8.c
@@ -1207,6 +1218,7 @@ int sprintf(char *buf, const char *fmt, ...);
 char LevelLetter(int testok);
 void gdl_timer_wait_begin(void); /* src/platform/xdk/xapi/timer.c */
 void gdl_timer_wait_end(void);
+int gdl_timer_wait_over(void);
 >>>
 @@ src/code/game/gamemain.3.c
 <<<

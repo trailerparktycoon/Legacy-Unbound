@@ -54,6 +54,7 @@ int gdl_vpad_on(void)
 static int SDLCALL rumble(void *u, Uint16 low, Uint16 high)
 {
     int n = (int)(intptr_t)u;
+    SDL_version v;
 
     /* Every change, and a count: the game sends the same values again. */
     vpad_rumble_n[n]++;
@@ -62,7 +63,11 @@ static int SDLCALL rumble(void *u, Uint16 low, Uint16 high)
                (unsigned long long)gdl_clock_frame());
     vpad_last_low[n] = low;
     vpad_last_high[n] = high;
-    return 0;
+    /* 0 is SDL 2's "done". sdl2-compat (2.32.50 on: SDL 3 under SDL 2's
+     * name) hands this to SDL 3, whose "done" is true; after a 0 there it
+     * takes the motors as never started, and never sends the stop. */
+    SDL_GetVersion(&v);
+    return v.major == 2 && v.minor == 32 && v.patch >= 50;
 }
 
 static int device_of(SDL_Joystick *j)

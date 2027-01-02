@@ -249,7 +249,9 @@ typedef struct GdlJoint {
     uint64_t id, parent;
     float on_parent[3][4];
     uint64_t left; /* not 0: no joint, but an object of this shape that is there still and that the view
-                    * left behind since the last frame (gdl_draw_left); on_parent: its place in the world */
+                    * left behind since the last frame (gdl_draw_left); on_parent: its place in the world.
+                    * GDL_PARTICLE: a particle that lives on but wasn't drawn; only id counts */
+    uint64_t before; /* the draw it was told of before (d3d_interp.c fills it in) */
 } GdlJoint;
 
 typedef struct GdlDraw {

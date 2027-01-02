@@ -43,8 +43,8 @@ NOWIN = 0x08000000 if os.name == "nt" else 0
 BELOW = 0x00004000 if os.name == "nt" else 0
 
 # Ports for these runs only: netrun.py and lobbyrun.py (and so ci.py) pick
-# theirs in 20000-59999 (netports.free_udp_base's defaults).
-PORT_LO, PORT_HI = 60000, 64900
+# theirs in 15000-32767 (netports.free_udp_base's defaults).
+PORT_LO, PORT_HI = 10000, 14900
 
 # Wave codes (GDL_START_WAVE): the world in the high byte (A=1 .. K=11,
 # 12 the secret levels), the level from 0 in the low byte.

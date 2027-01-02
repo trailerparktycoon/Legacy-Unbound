@@ -4,7 +4,8 @@ name: build
 # runner: no game files, FFmpeg off, the data filled at run time
 # (.github/scripts/build_linux.sh). Runs on pull_request (never
 # pull_request_target) with a read-only token and no secrets. No actions
-# beyond checkout.
+# beyond checkout. The system is named, not ubuntu-latest, so its compiler
+# changes only when this file does.
 
 on:
   push:
@@ -16,10 +17,10 @@ permissions:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Build and test

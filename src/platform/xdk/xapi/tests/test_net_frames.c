@@ -1004,6 +1004,31 @@ static void host_leaves_one(void)
     CHECK(!over[1] && look(1).host && out_from(1) == 0 && out_from(0) > 100);
 }
 
+/* The network between two players is cut past the timeout. The joiner can't
+ * tell a dead host from a cut wire: it waits for the host until then, and
+ * goes on alone, as the host does. The network back, neither ends the
+ * other's game. */
+static void split_of_two(void)
+{
+    start("the network splits between two", 2, 3, 4);
+    how.timeout_s = 6;
+    links_all(10000, 5000, 5, 0);
+    begin();
+    play_to(200);
+    wire[0][1].cut = wire[1][0].cut = 1;
+    cut_off = 1; /* the host's frames are its own from here */
+    pass(5000);
+    CHECK(!over[1] && !look(1).host && look(1).term == 0);
+    play_to(400);
+    CHECK(!over[1] && look(1).host && look(1).term == 1);
+    CHECK(out_from(1) == 0 && out_from(0) > 200 && out_from(0) < 220);
+    wire[0][1].cut = wire[1][0].cut = 0;
+    pass(5000);
+    play_to(600);
+    CHECK(!over[0] && look(0).host && look(0).term == 0);
+    CHECK(!over[1] && look(1).host && look(1).term == 1);
+}
+
 /* The network splits, neither side hearing the other. Never two games go on:
  * of two against two only the part with the host does, and the others,
  * who can't tell a dead host from a cut wire, end after their timeout. */
@@ -1011,7 +1036,7 @@ static void network_split(int players, int side)
 {
     uint32_t gone;
 
-    start(side ? "the network splits, two and two" : "the network splits between two", players, 3, 4);
+    start("the network splits, two and two", players, 3, 4);
     how.timeout_s = 6;
     links_all(10000, 5000, 5, 0);
     begin();
@@ -1253,7 +1278,7 @@ int main(void)
     host_cut_off(1);
     host_back_mid_choice();
     host_leaves_one();
-    network_split(2, 0);
+    split_of_two();
     network_split(4, 1);
     better_host();
     loads(0);
