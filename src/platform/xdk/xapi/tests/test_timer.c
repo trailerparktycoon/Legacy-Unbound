@@ -257,6 +257,12 @@ int main(int argc, char **argv)
     CHECK_EQ(gdl_vsync_next_vblank(100000, 133334, 16667), 116667);
     CHECK_EQ(gdl_vsync_next_vblank(100000, 105000, 16667), 105000);
     CHECK_EQ(gdl_vsync_next_vblank(100000, 90000, 0), 100000);
+    /* A start a period on, two at most past the vblank to come: after a
+     * movie, which waits for none of them, the vblank itself. */
+    CHECK_EQ(gdl_vsync_least_start_us(100000, 116667, 33333, 16667), 133334);
+    CHECK_EQ(gdl_vsync_least_start_us(150000, 116667, 33333, 16667), 183335);
+    CHECK_EQ(gdl_vsync_least_start_us(151000, 116667, 33333, 16667), 116667);
+    CHECK_EQ(gdl_vsync_least_start_us(12000000, 116667, 33333, 16667), 116667);
     /* While frames keep coming late (the Switch): the vblank just past, one
      * or more after the due one, or the due one for a frame that is early. */
     CHECK_EQ(gdl_vsync_behind_start_us(100000, 150000, 33333, 16667), 133333);

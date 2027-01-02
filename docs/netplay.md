@@ -33,8 +33,8 @@ B on the Switch, A or Z on the PC; Enter or + works too).
   own disk. Nothing another console sends is ever written to this one's
   storage; see "Each player's own characters" below. Alone, the host's
   saves keep their own slots, as outside a session.
-- Every console needs a version that plays with the others' (0.9.10 plays
-  only with 0.9.10). A joiner whose host
+- Every console needs a version that plays with the others' (0.9.10 and
+  0.9.11 play together, but not with older ones). A joiner whose host
   has another one (or whose host is full) shows "The host is on a
   different version" ("The game is full") with what to do, until a button
   is pressed; then it goes back to the start screen. Started straight into

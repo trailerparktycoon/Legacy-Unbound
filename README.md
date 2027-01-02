@@ -11,7 +11,7 @@ game. Downloads are on the
 [Releases page](https://github.com/trailerparktycoon/Legacy-Unbound/releases/latest),
 and the steps for each platform are below.
 
-> **Beta (version 0.9.10).** The game is playable, but expect rough edges.
+> **Beta (version 0.9.11).** The game is playable, but expect rough edges.
 > Please [report what you find](#reporting-a-problem).
 
 **Install:** [Windows](#play-on-windows) ·
@@ -386,8 +386,8 @@ download is checked before anything is replaced.
 
 ## Known issues
 
-- **Version 0.9.10 plays online and on a LAN with 0.9.10 only.** Update every
-  device first.
+- **Versions 0.9.10 and 0.9.11 play together online and on a LAN, but not with
+  older ones.** Update every device first.
 - **A Switch that sleeps for more than 20 seconds** drops out of a multiplayer
   game.
 - **Android** has no touch controls in the game yet, and exported save files

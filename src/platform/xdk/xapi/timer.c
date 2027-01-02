@@ -238,6 +238,10 @@ uint64_t gdl_vsync_least_start_us(uint64_t start_us, uint64_t next_us, uint64_t 
 {
     if (!start_us || !display_us)
         return next_us;
+    /* Two periods ahead: nothing waits for the starts (a movie ends a frame
+     * each refresh), and the count would hold until they come. */
+    if (start_us + period_us > next_us + 2 * period_us)
+        return next_us;
     while (next_us + display_us / 2 < start_us + period_us)
         next_us += display_us;
     return next_us;

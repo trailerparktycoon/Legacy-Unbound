@@ -3,6 +3,16 @@
 What changed for players in each Legacy Unbound release. Bring your own
 disc: no release holds any of the game's files.
 
+## v0.9.11 (beta)
+
+A fix for the Switch. Plays online and on LAN with 0.9.10, but not with 0.9.9
+or older.
+
+### Fixes
+- **Watching a movie to the end on the Switch.** The game stood still after a
+  movie for about as long as the movie had played. After the whole intro that
+  was long enough for it to close with an error. It goes straight on now.
+
 ## v0.9.10 (beta)
 
 Bug fixes only. Doesn't play online or on LAN with 0.9.9 or older: update every

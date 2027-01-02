@@ -440,7 +440,7 @@ uint64_t gdl_vsync_next_start_us(uint64_t start_us, uint64_t now_us, uint64_t pe
 uint64_t gdl_vsync_next_vblank(uint64_t now_us, uint64_t vblank_us, uint64_t interval_us);
 /* next_us, or the first vblank after it (display_us apart) that is a whole
  * period after start_us: no frame is shorter, however early it ended (the
- * Switch). */
+ * Switch). next_us again once that would be over two periods past it. */
 uint64_t gdl_vsync_least_start_us(uint64_t start_us, uint64_t next_us, uint64_t period_us, uint64_t display_us);
 /* GDL_INTERPOLATE paced by the vblanks (the Switch): how long before the
  * vblank the game's wait ends now, or 0 when not paced that way. */

@@ -1310,6 +1310,36 @@ static void behind_the_display(void)
     SEEN(!behind);
 }
 
+/* A movie (play.c) ends a frame each refresh, without the game's wait. Each
+ * start was still put a whole game frame after the last, so the count got
+ * ahead by as long as the movie, and play after it stood still that long:
+ * the Switch's watchdog (20 s) stopped the game after the intro. */
+static void after_a_movie(void)
+{
+    static const Setup at[] = {
+        {"the Switch, after a movie", 1, 60, 2, SWAP_GPU, 0, 1, 0, 0, 3000, 5000, 9000, 9000},
+        {"the Switch at 30, after a movie", 1, 60, 2, SWAP_GPU, 0, 0, 0, 0, 3000, 5000, 9000, 9000},
+    };
+
+    for (size_t i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
+        uint64_t end;
+
+        failing = at[i].name;
+        settled(&at[i]);
+        for (int k = 0; k < 25 * 60; k++) {
+            spend(vblank_at(vblank_after(W.now)) - W.now);
+            frame_end();
+            SEEN(vsync_start_us <= W.now + 3 * period_us());
+        }
+        end = W.now;
+        play(0);
+        SEEN(!W.hung && W.now - end < 200000u);
+        play_frames(SETTLED);
+        steady(W.frames - 20);
+        SEEN(!W.back);
+    }
+}
+
 /* Whatever the scene and the hitch in it, each frame is back to its two
  * vblanks in a moment. The hitch can leave the game's wait ending a little
  * before its deadline; with that end missed, the lead never grew to the
@@ -1734,6 +1764,7 @@ int main(void)
     level_too_slow();
     any_hitch();
     held_with_the_count_ahead();
+    after_a_movie();
 #endif
     held_keeps_its_time();
     slow_frame();
